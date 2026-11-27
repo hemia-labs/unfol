@@ -1,0 +1,13 @@
+import { defineConfig, devices } from "@playwright/test";
+
+export default defineConfig({
+  testDir: "./e2e",
+  reporter: "list",
+  use: { baseURL: "http://localhost:5183" },
+  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  webServer: {
+    command: "pnpm dev",
+    url: "http://localhost:5183",
+    reuseExistingServer: true,
+  },
+});

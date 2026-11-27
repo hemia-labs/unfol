@@ -1,0 +1,126 @@
+.orders-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 1rem 1.5rem;
+  margin-bottom: 1.25rem;
+}
+
+.orders-count {
+  margin: 0.25rem 0 0;
+  color: #695f78;
+  font-size: 0.875rem;
+}
+
+.status-filter {
+  display: grid;
+  gap: 0.375rem;
+  color: #514568;
+  font-size: 0.8rem;
+  font-weight: 650;
+}
+
+.status-filter select {
+  min-width: 10.5rem;
+  min-height: 2.5rem;
+  padding: 0.375rem 0.625rem;
+  border: 1px solid #ddd6ec;
+  border-radius: 0.5rem;
+  background: #fff;
+  color: #191725;
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.status-filter select:focus-visible {
+  outline: 2px solid #6241ac;
+  outline-offset: 2px;
+}
+
+.table-scroll {
+  overflow-x: auto;
+  border: 1px solid #e5e1ed;
+  border-radius: 1rem;
+  background: #fff;
+  box-shadow: 0 0.5rem 1.5rem rgb(41 28 70 / 5%);
+}
+
+.orders-empty {
+  margin: 0;
+  padding: 1.5rem;
+  color: #695f78;
+  text-align: center;
+}
+
+table {
+  width: 100%;
+  min-width: 30rem;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 0.9rem;
+}
+
+th,
+td {
+  padding: 0.95rem clamp(0.75rem, 2.5vw, 1.375rem);
+}
+
+thead {
+  background: #f1eef8;
+  color: #514568;
+}
+
+thead span,
+.order-date {
+  font-size: 0.78rem;
+  font-weight: 400;
+}
+
+tbody tr {
+  border-top: 1px solid #edeaf3;
+}
+
+.order-date {
+  display: block;
+  margin-top: 0.25rem;
+  color: #695f78;
+  white-space: nowrap;
+}
+
+tr > :last-child {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+
+.status {
+  display: inline-block;
+  padding: 0.25rem 0.625rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.status[data-status="preparing"] {
+  color: #804818;
+  background: #fff1dc;
+}
+
+.status[data-status="shipped"] {
+  color: #284987;
+  background: #eaf0ff;
+}
+
+.status[data-status="delivered"] {
+  color: #216143;
+  background: #e5f5eb;
+}
+
+.status[data-status="cancelled"] {
+  color: #8b3746;
+  background: #fbecef;
+}

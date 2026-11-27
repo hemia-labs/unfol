@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="es-MX">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Dos vistas · Unfol Playground</title>
+    <link rel="stylesheet" href="/src/style.css" />
+    <link rel="stylesheet" href="/src/search.css" />
+  </head>
+  <body>
+    <main class="playground-wide">
+      <header class="playground-header">
+        <p class="eyebrow">Unfol Playground</p>
+        <nav aria-label="Ejemplos del playground">
+          <a href="/">Hito 1</a>
+          <a href="/consulta/">Consulta de pedidos</a>
+          <a href="/dos-vistas/" aria-current="page">Dos vistas</a>
+          <a href="/pedidos/">Pedidos de ejemplo</a>
+        </nav>
+      </header>
+      <div class="views-grid">
+        <section class="view-panel" aria-label="Vista A">
+          <p class="eyebrow">Vista A</p>
+          <div id="view-a"></div>
+        </section>
+        <section class="view-panel" aria-label="Vista B">
+          <p class="eyebrow">Vista B</p>
+          <div id="view-b"></div>
+        </section>
+      </div>
+      <div id="dos-vistas-errors" class="search-errors" role="alert" hidden></div>
+    </main>
+    <script type="module" src="/src/dos-vistas.ts"></script>
+  </body>
+</html>
