@@ -29,6 +29,7 @@ Open the [playground](http://localhost:5183/) and try these examples.
 | `/consulta/` | Enter `A-17` and run the registered order search action. |
 | `/dos-vistas/` | Search for `A-17` and `B-22` in independent views. |
 | `/pedidos/` | Filter sample orders by status. |
+| `/react/` | Search for an order using React components registered by the host. |
 
 ## Mount a view
 
@@ -59,6 +60,23 @@ Use `view.unmount()` when the host screen closes. The [interactive search exampl
 
 `createGenerator(complete)` in `@unfol/generator` accepts a model adapter that returns a JSON object or string. Call the returned `generate` function with `prompt`, `schemaVersion: "1.0"`, `catalog`, and `dataShape`. The result contains either a validated `spec` or a diagnostic with `MISSING_CAPABILITY`, `INVALID_SPEC`, or `MODEL_ERROR`. The catalog describes the host's registered components and actions. Current data stays with the host and is supplied when mounting the view or applying a patch.
 
+## Render a view with React
+
+The optional `@unfol/react` workspace package renders Unfol specs in the
+application’s React tree. The host registers its components and actions.
+Use `defineReactComponent` to declare each component’s props and events
+and return host elements from its `render` callback. Use `writeBinding` to
+write an editable prop to view state and `emit` to dispatch a spec event.
+
+Pass the spec, components, and actions to `<UnfolView />`. Supply current
+host data through its `data` prop. Update it with a new object containing
+all data fields used by the spec. Keep the spec object stable for the
+lifetime of a view. A new spec object starts a new view. Components keep
+their React identity during data updates, including the sample input’s focus.
+
+See the [React search example](apps/playground/src/react-demo.tsx) and
+its [browser tests](e2e/react-adapter.spec.ts).
+
 ## Run the Fevex sales dashboard
 
 Use a sibling checkout of `fevex` containing the dashboard integration. Install its Bun workspace dependencies and build its packages following the Fevex setup. Prepare Unfol from this checkout.
@@ -78,6 +96,7 @@ To run the Chromium acceptance suite against the two checkouts, run `pnpm test:e
 | [`packages/core`](packages/core) | TypeScript types, the versioned JSON schema, and validation. |
 | [`packages/runtime`](packages/runtime) | DOM mounting, bindings, action dispatch, data patches, and cleanup. |
 | [`packages/generator`](packages/generator) | Provider-neutral generation and validation against host capabilities. |
+| [`packages/react`](packages/react) | Optional React renderer, component registration, and view state. |
 | [`apps/playground`](apps/playground) | Vite host and runnable examples. |
 | [`e2e`](e2e) | Playwright acceptance tests in Chromium. |
 | [`e2e-fevex`](e2e-fevex) | Playwright acceptance tests for the Fevex chat integration. |

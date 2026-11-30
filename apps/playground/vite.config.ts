@@ -9,6 +9,7 @@ export default defineConfig({
         "consulta/index.html",
         "dos-vistas/index.html",
         "pedidos/index.html",
+        "react/index.html",
       ],
     },
   },
