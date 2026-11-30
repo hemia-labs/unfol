@@ -45,7 +45,7 @@ jobs:
         with:
           repository: hemia-labs/fevex
           # Update this commit when the demo contract changes.
-          ref: 9790e0d012d0c0d74c2090a96c1e50f0ee928fb9
+          ref: 00782494b6229ef91fb7a9a4d8ae2f10fe1604fa
           path: fevex
           persist-credentials: false
       - uses: actions/setup-node@v6
