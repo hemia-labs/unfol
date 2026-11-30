@@ -1,0 +1,25 @@
+{
+  "name": "@unfol/generator",
+  "version": "0.0.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "publishConfig": {
+    "exports": {
+      ".": { "types": "./dist/index.d.mts", "import": "./dist/index.mjs" }
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsdown --dts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": { "@unfol/core": "workspace:*" },
+  "devDependencies": {
+    "tsdown": "^0.23.7",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

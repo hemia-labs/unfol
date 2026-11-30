@@ -8,7 +8,7 @@ Write a spec by hand, generate it in an agent workflow, or reopen a saved spec w
 
 ## Status
 
-The web runtime is an early prototype. It supports nested components, state and data bindings, registered actions, data patches, and independent view lifecycles. Run it from this workspace while the packages and API are being prepared for release. The first-party generator, Fevex integration, and npm publication are planned.
+The web runtime is an early prototype. It supports nested components, state and data bindings, registered actions, data patches, and independent view lifecycles. The first-party Generator validates model proposals against a host catalog. The Fevex playground can save those specs as artifacts and reopen interactive dashboards from chat history. The packages are currently distributed through workspace builds and local tarballs.
 
 ## Quick start
 
@@ -55,14 +55,32 @@ const view = runtime.mount("#app", {
 
 Use `view.unmount()` when the host screen closes. The [interactive search example](apps/playground/src/search-core.ts) shows how an input writes to `state.query`, a button dispatches a host action, and `view.updateData()` updates a table bound to `data.orders`.
 
+## Generate a view
+
+`createGenerator(complete)` in `@unfol/generator` accepts a model adapter that returns a JSON object or string. Call the returned `generate` function with `prompt`, `schemaVersion: "1.0"`, `catalog`, and `dataShape`. The result contains either a validated `spec` or a diagnostic with `MISSING_CAPABILITY`, `INVALID_SPEC`, or `MODEL_ERROR`. The catalog describes the host's registered components and actions. Current data stays with the host and is supplied when mounting the view or applying a patch.
+
+## Run the Fevex sales dashboard
+
+Use a sibling checkout of `fevex` containing the dashboard integration. Install its Bun workspace dependencies and build its packages following the Fevex setup. Prepare Unfol from this checkout.
+
+```bash
+pnpm prepare:fevex ../fevex/examples/nest-api/.fevex/unfol
+```
+
+Set `FEVEX_UNFOL_DIR` to the absolute path of that directory when starting `bun run dev:nest` in Fevex with a configured model provider. Run `bun run dev:next` and open the [sales dashboard chat](http://localhost:3000/?agent=sales-dashboard). The demo uses sample monthly sales and stores artifact bytes, message history, and the last loaded month on disk.
+
+To run the Chromium acceptance suite against the two checkouts, run `pnpm test:e2e:fevex` from Unfol after installing Chromium. Set `FEVEX_REPO` if the Fevex checkout is elsewhere. The suite starts both hosts with temporary data and deterministic model gateways. It covers the dashboard and the two-operator ERP flow, including zero model calls when the saved tool is used. GitHub Actions runs the same suite against a pinned Fevex commit without API keys.
+
 ## Repository layout
 
 | Path | Responsibility |
 | --- | --- |
 | [`packages/core`](packages/core) | TypeScript types, the versioned JSON schema, and validation. |
 | [`packages/runtime`](packages/runtime) | DOM mounting, bindings, action dispatch, data patches, and cleanup. |
+| [`packages/generator`](packages/generator) | Provider-neutral generation and validation against host capabilities. |
 | [`apps/playground`](apps/playground) | Vite host and runnable examples. |
 | [`e2e`](e2e) | Playwright acceptance tests in Chromium. |
+| [`e2e-fevex`](e2e-fevex) | Playwright acceptance tests for the Fevex chat integration. |
 
 ## Runtime behavior
 
@@ -82,7 +100,7 @@ pnpm exec playwright install chromium
 pnpm test:e2e
 ```
 
-Run the browser installation command when setting up Playwright for the first time. `pnpm build` produces ESM and TypeScript declarations for the packages and a production build of the playground. The workspace currently imports the TypeScript source directly.
+Run the browser installation command when setting up Playwright for the first time. `pnpm build` produces ESM and TypeScript declarations for the packages and a production build of the playground. Workspace imports resolve to TypeScript source. After a build, `pnpm pack` in a package directory exports the compiled ESM and its declarations.
 
 ## Community
 
