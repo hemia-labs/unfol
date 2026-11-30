@@ -102,6 +102,21 @@ pnpm test:e2e
 
 Run the browser installation command when setting up Playwright for the first time. `pnpm build` produces ESM and TypeScript declarations for the packages and a production build of the playground. Workspace imports resolve to TypeScript source. After a build, `pnpm pack` in a package directory exports the compiled ESM and its declarations.
 
+## Runtime benchmark
+
+Run `pnpm exec playwright install chromium` once, then run
+`pnpm benchmark:runtime`. The benchmark reports the byte size of the
+self-contained, minified browser bundle using gzip level 9. The bundle
+includes the runtime, core, and validation dependencies.
+
+Headless Chromium mounts 100 and 1,000 nodes, counting one stack and its
+text children. Each update changes a shared data binding on every text
+child. The report includes the median and the 95th percentile for
+synchronous mount and update times. It excludes browser startup, paint,
+and the DOM checks that verify the result. GitHub Actions includes these
+measurements in the job summary. CI checks rendering and cleanup while
+reporting timings without fixed cutoffs for shared runners.
+
 ## Community
 
 - [Contributing guide](CONTRIBUTING.md)

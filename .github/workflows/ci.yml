@@ -27,6 +27,9 @@ jobs:
       - run: pnpm build
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:e2e
+      - name: Benchmark the runtime
+        run: pnpm benchmark:runtime
+        timeout-minutes: 5
 
   fevex:
     name: Fevex acceptance
