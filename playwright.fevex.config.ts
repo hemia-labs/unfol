@@ -8,6 +8,9 @@ const apiPort = process.env.UNFOL_E2E_API_PORT ?? "3191";
 const webPort = process.env.UNFOL_E2E_WEB_PORT ?? "3190";
 const api = `http://127.0.0.1:${apiPort}`;
 const web = `http://127.0.0.1:${webPort}`;
+const playgroundPort = process.env.UNFOL_E2E_PLAYGROUND_PORT ?? "3192";
+const playground = `http://127.0.0.1:${playgroundPort}`;
+process.env.UNFOL_E2E_PLAYGROUND = playground;
 process.env.UNFOL_E2E_API = api;
 
 export default defineConfig({
@@ -35,6 +38,11 @@ export default defineConfig({
         FEVEX_UNFOL_REVIEWS_DB: join(temporary, "erp-reviews.sqlite"),
         FEVEX_UNFOL_ERP_DB: join(temporary, "mock-erp.sqlite"),
       },
+    },
+    {
+      command: `pnpm dev --host 127.0.0.1 --port ${Number(playgroundPort)}`,
+      url: playground,
+      env: { VITE_FEVEX_API_URL: api },
     },
     {
       command: `bun run dev --hostname 127.0.0.1 --port ${Number(webPort)}`,
