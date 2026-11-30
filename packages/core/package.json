@@ -7,6 +7,11 @@
   "exports": {
     ".": "./src/index.ts"
   },
+  "publishConfig": {
+    "exports": {
+      ".": { "types": "./dist/index.d.mts", "import": "./dist/index.mjs" }
+    }
+  },
   "files": [
     "dist"
   ],

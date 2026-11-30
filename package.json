@@ -13,10 +13,13 @@
     "build": "pnpm -r --if-present build",
     "typecheck": "tsc && pnpm -r --if-present typecheck",
     "test": "pnpm -r --if-present test",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "prepare:fevex": "node scripts/prepare-fevex.mjs",
+    "test:e2e:fevex": "node scripts/test-fevex.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",
+    "@types/node": "^24.19.4",
     "typescript": "^5.9.3"
   }
 }
