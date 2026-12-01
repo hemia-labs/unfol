@@ -5,18 +5,20 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./view-model": "./src/view-model.ts"
   },
   "publishConfig": {
     "exports": {
-      ".": { "types": "./dist/index.d.mts", "import": "./dist/index.mjs" }
+      ".": { "types": "./dist/index.d.mts", "import": "./dist/index.mjs" },
+      "./view-model": { "types": "./dist/view-model.d.mts", "import": "./dist/view-model.mjs" }
     }
   },
   "files": [
     "dist"
   ],
   "scripts": {
-    "build": "tsdown --dts",
+    "build": "tsdown src/index.ts src/view-model.ts --dts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
