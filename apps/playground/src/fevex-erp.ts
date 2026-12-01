@@ -54,3 +54,9 @@ export async function requestErp<T = Review>(
   }
   return response.json();
 }
+
+export type Decision = { status: "confirmed"; selections: unknown } | { status: "dismissed" };
+
+export function decideErpReview(id: string, revision: number, decision: Decision) {
+  return requestErp(`${reviewPath(id)}/decision`, "POST", { revision, ...decision });
+}

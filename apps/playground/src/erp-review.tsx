@@ -7,10 +7,19 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { assigneeName, erpReviewComponents, ReviewViewBoundary } from "./erp-review-components";
-import { operatorTwo, requestErp, reviewPath, reviewsPath, toolsPath, type ErpTool, type Review } from "./fevex-erp";
+import {
+  decideErpReview, operatorTwo, requestErp, reviewPath, reviewsPath, toolsPath,
+  type Decision, type ErpTool, type Review,
+} from "./fevex-erp";
 import "./erp-review.css";
 
-type Decision = "confirmed" | "dismissed";
+type Draft = {
+  revision: number;
+  pending?: { selections: unknown };
+  saving?: Promise<void>;
+  saved: boolean;
+  deciding: boolean;
+};
 const savedMessage = "Borrador guardado";
 
 function message(error: unknown) {
@@ -18,7 +27,7 @@ function message(error: unknown) {
 }
 
 function ReviewForm({ review, onDecided }: { review: Review; onDecided(result: Review): void }) {
-  const draft = useRef({ revision: review.revision, queue: Promise.resolve(), edit: 0, saved: true, deciding: false });
+  const draft = useRef<Draft>({ revision: review.revision, saved: true, deciding: false });
   const focusBeforeConfirm = useRef<HTMLElement>(null);
   const [status, setStatus] = useState(savedMessage);
   const [error, setError] = useState("");
@@ -26,28 +35,36 @@ function ReviewForm({ review, onDecided }: { review: Review; onDecided(result: R
   const [deciding, setDeciding] = useState(false);
   const [confirmation, setConfirmation] = useState<{ selections: unknown }>();
 
-  const path = reviewPath(review.id);
+  async function flushDraft(current: Draft) {
+    while (current.pending) {
+      const update = current.pending;
+      current.pending = undefined;
+      try {
+        const result = await requestErp(reviewPath(review.id), "PATCH", { revision: current.revision, ...update });
+        current.revision = result.revision;
+        if (!current.pending) {
+          current.saved = true;
+          setStatus(savedMessage);
+        }
+      } catch (error) {
+        if (!current.pending) {
+          setError(message(error));
+          setStatus("");
+        }
+      }
+    }
+  }
+
   const actions: Record<string, ReactActionHandler> = {
     "review.saveDraft": ({ selections }) => {
       const current = draft.current;
       if (current.deciding) return;
-      const edit = ++current.edit;
+      current.pending = { selections };
       current.saved = false;
       setError("");
       setStatus("Guardando borrador…");
-      current.queue = current.queue.then(async () => {
-        const result = await requestErp(path, "PATCH", { revision: current.revision, selections });
-        current.revision = result.revision;
-        if (edit === current.edit) {
-          current.saved = true;
-          setStatus(savedMessage);
-        }
-      }).catch((error) => {
-        if (edit === current.edit) {
-          setError(message(error));
-          setStatus("");
-        }
-      });
+      // A pending snapshot replaces older unsent edits while Fevex saves the current one.
+      current.saving ??= flushDraft(current).finally(() => { current.saving = undefined; });
     },
     "review.confirm": ({ selections }) => {
       if (draft.current.deciding) return;
@@ -56,27 +73,25 @@ function ReviewForm({ review, onDecided }: { review: Review; onDecided(result: R
       setDecisionError("");
       setConfirmation({ selections });
     },
-    "review.dismiss": () => decide("dismissed"),
+    "review.dismiss": () => decide({ status: "dismissed" }),
   };
 
-  async function decide(status: Decision, selections?: unknown) {
+  async function decide(decision: Decision) {
     const current = draft.current;
     if (current.deciding) return;
     current.deciding = true;
     setDeciding(true);
     setDecisionError("");
     try {
-      await current.queue;
-      if (status === "confirmed" && !current.saved) {
+      await current.saving;
+      if (decision.status === "confirmed" && !current.saved) {
         setDecisionError("El último cambio sigue pendiente de guardar. Edita el borrador o recarga antes de confirmar.");
         return;
       }
-      if (status === "dismissed") setError("");
-      onDecided(await requestErp(`${path}/decision`, "POST", {
-        status, revision: current.revision, ...(status === "confirmed" ? { selections } : {}),
-      }));
+      if (decision.status === "dismissed") setError("");
+      onDecided(await decideErpReview(review.id, current.revision, decision));
     } catch (error) {
-      (status === "confirmed" ? setDecisionError : setError)(message(error));
+      (decision.status === "confirmed" ? setDecisionError : setError)(message(error));
     } finally {
       current.deciding = false;
       setDeciding(false);
@@ -105,7 +120,7 @@ function ReviewForm({ review, onDecided }: { review: Review; onDecided(result: R
           <AlertDialogFooter>
             <AlertDialogClose render={<Button variant="outline" disabled={deciding} />}>Volver al borrador</AlertDialogClose>
             <Button type="button" disabled={deciding}
-              onClick={() => confirmation && void decide("confirmed", confirmation.selections)}>
+              onClick={() => confirmation && void decide({ status: "confirmed", selections: confirmation.selections })}>
               {deciding ? "Aplicando…" : "Aplicar reasignaciones"}
             </Button>
           </AlertDialogFooter>
@@ -197,6 +212,23 @@ function ErpReviewPlayground() {
     }
   }
 
+  const awaitingOutcome = review && (review.status === "confirmed" || review.status === "dismissed") && !review.outcome;
+
+  async function recoverDecision(current: Review) {
+    if (current.status !== "confirmed" && current.status !== "dismissed") return;
+    setBusy(true);
+    setError("");
+    try {
+      setReview(await decideErpReview(current.id, current.revision, current.status === "confirmed"
+        ? { status: "confirmed", selections: current.selections }
+        : { status: "dismissed" }));
+    } catch (error) {
+      setError(message(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <main className="mx-auto grid max-w-3xl grid-cols-1 gap-6 px-5 py-8 sm:px-8 sm:py-12">
       <a href="/" className="w-fit text-sm underline underline-offset-4">Volver al playground</a>
@@ -237,7 +269,13 @@ function ErpReviewPlayground() {
         )}
         {review && (
           <>
-            <h2 className="text-lg font-semibold">{reviewTitles[review.status]}</h2>
+            <h2 className="text-lg font-semibold">{awaitingOutcome ? "Decisión registrada" : reviewTitles[review.status]}</h2>
+            {awaitingOutcome && (
+              <div className="grid justify-items-start gap-3">
+                <p className="text-sm text-muted-foreground">Fevex aún no ha devuelto el resultado del ERP.</p>
+                <Button variant="outline" disabled={busy} onClick={() => void recoverDecision(review)}>Verificar resultado</Button>
+              </div>
+            )}
             {review.tool && <p className="text-sm text-muted-foreground">{review.tool.name} · Versión {review.tool.version}</p>}
             {review.status === "pending" && <ReviewForm key={review.id} review={review} onDecided={setReview} />}
             {review.outcome && (
@@ -249,7 +287,7 @@ function ErpReviewPlayground() {
             )}
             <p className="text-sm text-muted-foreground">Reasignaciones registradas en el ERP: <strong>{review.erp.writes.length}</strong></p>
             {review.outcome?.permissionDenied && <p role="alert" className="text-sm text-destructive">El permiso de reasignación cambió durante la ejecución.</p>}
-            {review.status === "confirmed" && review.runStatus === "completed" && !review.outcome?.permissionDenied &&
+            {review.status === "confirmed" && review.runStatus === "completed" && review.outcome && !review.outcome.permissionDenied &&
               <div><SaveAsTool key={review.id} review={review} /></div>}
           </>
         )}

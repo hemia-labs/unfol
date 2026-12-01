@@ -18,9 +18,20 @@ test("saves a procedure and lets another operator run it on fresh orders with th
   const originalId = new URL(page.url()).searchParams.get("review");
   expect(originalId).toBeTruthy();
   const originalUrl = `${reviews}/${originalId}`;
-  await page.getByRole("button", { name: "Confirmar reasignaciones" }).click();
-  await page.getByRole("alertdialog").getByRole("button", { name: "Aplicar reasignaciones" }).click();
-  await expect(page.getByText("A-17 · Ana · Reasignado")).toBeVisible();
+  await test.step("a recorded decision can recover its ERP outcome", async () => {
+    await page.route(`${originalUrl}/decision`, async (route) => {
+      const response = await route.fetch();
+      expect(response.ok()).toBeTruthy();
+      const result = await response.json();
+      await route.fulfill({ response, json: { ...result, runStatus: "running", outcome: undefined } });
+    }, { times: 1 });
+    await page.getByRole("button", { name: "Confirmar reasignaciones" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Aplicar reasignaciones" }).click();
+    await expect(page.getByRole("heading", { name: "Decisión registrada" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Guardar como herramienta" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Verificar resultado" }).click();
+    await expect(page.getByText("A-17 · Ana · Reasignado")).toBeVisible();
+  });
   const original = await (await request.get(originalUrl)).json();
   expect(original).toMatchObject({ status: "confirmed", runStatus: "completed", generations: 1 });
   expect(original.erp.writes).toHaveLength(1);
@@ -86,12 +97,30 @@ test("saves a procedure and lets another operator run it on fresh orders with th
     await expect(otherPage.getByLabel("Responsable de A-17")).toHaveCount(0);
     expect((await request.get(runUrl)).status()).toBe(404);
 
-    await picker.selectOption("ana");
-    await expect(otherPage.getByRole("status")).toHaveText("Borrador guardado");
+    await test.step("rapid edits send the current request and only the latest queued draft", async () => {
+      let releaseDraft!: () => void;
+      const delayedDraft = new Promise<void>((resolve) => { releaseDraft = resolve; });
+      await otherPage.route(runUrl, async (route) => {
+        await delayedDraft;
+        await route.continue();
+      }, { times: 1 });
+      const firstPatch = otherPage.waitForRequest((request) => request.url() === runUrl && request.method() === "PATCH");
+      try {
+        await picker.selectOption("ana");
+        await firstPatch;
+        const nextPicker = otherPage.getByLabel(/^Responsable de E-/);
+        await nextPicker.selectOption("marta");
+        await nextPicker.selectOption("luis");
+        await expect(otherPage.getByRole("status")).toHaveText("Guardando borrador…");
+      } finally {
+        releaseDraft();
+      }
+      await expect(otherPage.getByRole("status")).toHaveText("Borrador guardado");
+    });
     await otherPage.reload();
     await expect(picker).toHaveValue("ana");
     const persisted = await read();
-    expect(persisted).toMatchObject({ revision: 1, generations: 0, runStatus: "paused", erp: { writes: [] } });
+    expect(persisted).toMatchObject({ revision: 2, generations: 0, runStatus: "paused", erp: { writes: [] } });
     expect(persisted.selections).toContainEqual({ orderId, assigneeId: "ana", expectedVersion });
 
     const decisionUrl = `${runUrl}/decision`;
