@@ -1,0 +1,21 @@
+{
+  "style": "base-nova",
+  "rsc": false,
+  "tsx": true,
+  "tailwind": {
+    "config": "",
+    "baseColor": "neutral",
+    "cssVariables": true,
+    "css": "src/erp-review.css"
+  },
+  "aliases": {
+    "components": "@/components",
+    "ui": "@/components/ui",
+    "utils": "@/lib/utils",
+    "lib": "@/lib",
+    "hooks": "@/hooks"
+  },
+  "registries": {
+    "@zuno": "https://zunoui.dev/r/{name}.json"
+  }
+}

@@ -87,7 +87,38 @@ pnpm prepare:fevex ../fevex/examples/nest-api/.fevex/unfol
 
 Set `FEVEX_UNFOL_DIR` to the absolute path of that directory when starting `bun run dev:nest` in Fevex with a configured model provider. Run `bun run dev:next` and open the [sales dashboard chat](http://localhost:3000/?agent=sales-dashboard). The demo uses sample monthly sales and stores artifact bytes, message history, and the last loaded month on disk.
 
-To run the Chromium acceptance suite against the two checkouts, run `pnpm test:e2e:fevex` from Unfol after installing Chromium. Set `FEVEX_REPO` if the Fevex checkout is elsewhere. The suite starts both hosts with temporary data and deterministic model gateways. It covers the dashboard and the two-operator ERP flow, including zero model calls when the saved tool is used. GitHub Actions runs the same suite against a pinned Fevex commit without API keys.
+## Review ERP orders with Fevex and ZUNO
+
+The [ERP review example](apps/playground/revision-erp/) lives in Unfol's Vite
+playground. It uses `@unfol/react` with Button, Native Select, Table, and Alert
+Dialog from the [ZUNO registry](https://zunoui.dev/docs). The Fevex Nest demo
+provides the existing review and saved-tool endpoints. Fevex owns the drafts,
+approval, and simulated ERP writes.
+
+Start the existing Fevex Nest example with the prepared `FEVEX_UNFOL_DIR` above
+and set `FEVEX_DEMO_AUTH=1` for its built-in demo identities. From Unfol, run
+`pnpm dev` and open [Revisión de pedidos con Fevex](http://localhost:5183/revision-erp/).
+The playground uses `http://127.0.0.1:3001` by default. Set `VITE_FEVEX_API_URL`
+before starting Vite to use a different Fevex URL.
+
+1. As **Operador 1**, start a review, change an assignee, confirm, and publish it
+   with **Guardar como herramienta**.
+2. In a second browser session, choose **Operador 2** and run the same tool from
+   **Herramientas guardadas**. Fevex opens a fresh review with current orders.
+   The draft survives reloads and can be retried if confirmation fails.
+
+The ZUNO files and their fingerprints are versioned in the playground. To
+review and apply an upstream change, run the official CLI from `apps/playground`.
+
+```sh
+npx zunoui@0.1.0-alpha.6 diff button --pm pnpm
+npx zunoui@0.1.0-alpha.6 update button --pm pnpm
+```
+
+Commit the updated files together with `zuno.lock.json`. The registry files
+are distributed under the [ZUNO MIT license](apps/playground/ZUNO-LICENSE).
+
+To run the Chromium acceptance suite against the two checkouts, run `pnpm test:e2e:fevex` from Unfol after installing Chromium. Set `FEVEX_REPO` if the Fevex checkout is elsewhere. The suite starts the Fevex demos and the Unfol playground with temporary data and deterministic model gateways. It covers the dashboard and the two-operator ERP flow, including recovery after a failed confirmation and zero model calls when the saved tool is used. GitHub Actions runs the same suite against a pinned Fevex commit without API keys.
 
 ## Repository layout
 
