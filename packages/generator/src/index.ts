@@ -1,4 +1,4 @@
-import { validateSpec, type UINode, type UISpec } from "@unfol/core";
+import { missingRequiredProp, validateSpec, type UINode, type UISpec } from "@unfol/core";
 
 export type Shape =
   | { type: "string" | "number" | "boolean" }
@@ -7,7 +7,7 @@ export type Shape =
 
 export type Catalog = {
   components: Record<string, {
-    props?: Record<string, Shape & { editable?: boolean }>;
+    props?: Record<string, Shape & { editable?: boolean; required?: boolean }>;
     events?: readonly string[];
     acceptsChildren?: boolean;
   }>;
@@ -86,20 +86,30 @@ function hasFields(actual: unknown, required: unknown): boolean {
   );
 }
 
+function localProp(node: UINode, prop: string, state: UISpec["state"]): unknown {
+  const binding = node.bind?.[prop];
+  if (!binding) return own(node.props, prop);
+  return binding.startsWith("state.") ? own(state, binding.slice("state.".length)) : undefined;
+}
+
 function checkTableColumns(node: UINode, state: UISpec["state"], dataShape: GenerateRequest["dataShape"]): boolean {
-  const rows = node.bind?.rows;
-  if (node.type !== "Table" || !rows?.startsWith("data.")) return true;
+  if (node.type !== "Table") return true;
+  const columns = localProp(node, "columns", state);
+  const rows = localProp(node, "rows", state);
+  if ((!node.bind?.columns && columns === undefined) || (!node.bind?.rows && rows === undefined)) return true;
+  if (!Array.isArray(columns) || !columns.every((column) => typeof column === "string")) return false;
 
-  const binding = node.bind?.columns;
-  if (binding && !binding.startsWith("state.")) return false;
-  const columns = binding ? own(state, binding.slice("state.".length)) : node.props?.columns;
-  if (!binding && columns === undefined) return true;
-  if (!Array.isArray(columns)) return false;
+  const rowBinding = node.bind?.rows;
+  if (rowBinding?.startsWith("data.")) {
+    const shape = own(dataShape, rowBinding.slice("data.".length));
+    if (shape?.type !== "array" || shape.items?.type !== "object") return false;
+    const { properties } = shape.items;
+    return columns.every((column) => own(properties, column) !== undefined);
+  }
 
-  const shape = own(dataShape, rows.slice("data.".length));
-  if (shape?.type !== "array" || shape.items?.type !== "object") return false;
-  const { properties } = shape.items;
-  return columns.every((column: unknown) => typeof column === "string" && own(properties, column) !== undefined);
+  const fields = new Set(columns);
+  return Array.isArray(rows) && rows.every((row) => isRecord(row)
+    && Object.keys(row).filter((field) => fields.has(field)).length === fields.size);
 }
 
 function checkSpec(spec: UISpec, { catalog, dataShape }: GenerateRequest): string | undefined {
@@ -110,6 +120,8 @@ function checkSpec(spec: UISpec, { catalog, dataShape }: GenerateRequest): strin
     if (!component) return `${path}.type: unknown component ${node.type}.`;
     nodes.push(node);
     if (node.children?.length && !component.acceptsChildren) return `${path}.children: ${node.type} rejects children.`;
+    const missing = missingRequiredProp(node, component.props);
+    if (missing !== undefined) return `${path}.props.${missing}: required property.`;
 
     for (const [prop, value] of Object.entries(node.props ?? {})) {
       const shape = own(component.props, prop);

@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { validateSpec } from "./index";
 
@@ -30,6 +31,43 @@ describe("validateSpec", () => {
 
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.diagnostic.code).toBe("INVALID_SPEC");
+  });
+
+  it.each([
+    ["a function", () => {}],
+    ["an out-of-range JSON number", JSON.parse("1e999")],
+    ["NaN", Number.NaN],
+    ["a bigint", 1n],
+    ["a date", new Date(0)],
+    ["an undefined entry", undefined],
+    ["a sparse array", Array(1)],
+  ])("rejects %s in literal state or props", (_, value) => {
+    expect(validateSpec({ ...spec, state: { nested: { value } } })).toMatchObject({
+      ok: false, diagnostic: { code: "INVALID_SPEC", reference: "json" },
+    });
+    expect(validateSpec({ ...spec, root: { ...spec.root, props: { value } } })).toMatchObject({
+      ok: false, diagnostic: { code: "INVALID_SPEC", reference: "json" },
+    });
+  });
+
+  it("rejects accessors without reading them", () => {
+    const state = { get value() { throw new Error("Spec validation executed an accessor"); } };
+    expect(validateSpec({ ...spec, state })).toMatchObject({
+      ok: false, diagnostic: { code: "INVALID_SPEC", reference: "json" },
+    });
+  });
+
+  it("preserves JSON literals and accepts omitted optional fields", () => {
+    const state = { values: [0, false, null, { text: "A-17" }] };
+    const input = { ...spec, state, id: undefined };
+    const validated = validateSpec(input);
+    expect(validated.ok).toBe(true);
+    expect(JSON.parse(JSON.stringify(validated.ok && validated.spec))).toEqual({ ...spec, state });
+  });
+
+  it("accepts plain JSON objects from another realm", () => {
+    const input = runInNewContext("({ schemaVersion: '1.0', root: { type: 'Heading' }, state: { value: { text: 'A-17' } } })");
+    expect(validateSpec(input)).toMatchObject({ ok: true, spec: { state: { value: { text: "A-17" } } } });
   });
 
   it("accepts the depth limit and rejects deeper values before parsing the spec", () => {

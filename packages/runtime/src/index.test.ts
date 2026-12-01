@@ -356,6 +356,22 @@ describe("mount", () => {
     expect(error).toMatchObject({ code: "UNKNOWN_COMPONENT", reference: "toString" });
   });
 
+  it("checks required props before mounting and accepts both literals and bindings", () => {
+    const mount = vi.fn(Heading.mount);
+    const runtime = createUnfol({ components: { Heading: {
+      ...Heading, props: { text: { type: "string", required: true } }, mount,
+    } } });
+    const container = document.createElement("div");
+    expect(captureError(() => runtime.mount(container, { ...spec, root: { type: "Heading" } }))).toMatchObject({
+      code: "MISSING_PROP", path: "root.props.text",
+    });
+    expect(mount).not.toHaveBeenCalled();
+    runtime.mount(container, spec);
+    expect(container.textContent).toBe("Mis pedidos");
+    runtime.mount(container, { ...spec, root: { type: "Heading", bind: { text: "data.title" } } }, { data: { title: "A-17" } });
+    expect(container.textContent).toBe("A-17");
+  });
+
   it("rejects inherited prop names with UNKNOWN_PROP", () => {
     const runtime = createUnfol({ components: { Heading } });
 

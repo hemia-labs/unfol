@@ -60,6 +60,8 @@ Use `view.unmount()` when the host screen closes. The [interactive search exampl
 
 `createGenerator(complete)` in `@unfol/generator` accepts a model adapter that returns a JSON object or string. Call the returned `generate` function with `prompt`, `schemaVersion: "1.0"`, `catalog`, and `dataShape`. The result contains either a validated `spec` or a diagnostic with `MISSING_CAPABILITY`, `INVALID_SPEC`, or `MODEL_ERROR`. The catalog describes the host's registered components and actions. Current data stays with the host and is supplied when mounting the view or applying a patch.
 
+Set `required: true` on a prop contract in the Generator catalog and the host component registry when a component needs that prop to render. A literal in `props` or a valid entry in `bind` satisfies the requirement. The Generator also checks supplied table columns against literal rows, state rows, or the declared shape of host data.
+
 ## Render a view with React
 
 The optional `@unfol/react` workspace package renders Unfol specs in the
@@ -138,7 +140,9 @@ Each mount copies its initial state with `structuredClone`. Supply cloneable val
 
 If a component throws while rendering a data patch, `updateData()` propagates the error and the runtime pauses action dispatch for that view. A successful `updateData()` call retries the pending renders and resumes dispatch. Another mount cannot replace a view in the same container while a mount is already in progress.
 
-UI specs allow up to 64 levels of nesting from the document root, 50,000 JSON values, and 1,000,000 UTF-16 code units across property names and strings. Specs that exceed these limits return `INVALID_SPEC`.
+Keep component update callbacks focused on rendering. Calls to `updateData()` or `writeBinding()` for that view while a component is updating throw before applying the nested write.
+
+UI specs accept JSON literals with finite numbers and plain objects. They allow up to 64 levels of nesting from the document root, 50,000 JSON values, and 1,000,000 UTF-16 code units across property names and strings. Invalid literals and specs that exceed these limits return `INVALID_SPEC`.
 
 ## Development
 
