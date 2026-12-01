@@ -5,6 +5,7 @@ export const SUPPORTED_SCHEMA_VERSION = "1.0";
 const MAX_SPEC_DEPTH = 64;
 const MAX_SPEC_VALUES = 50_000;
 const MAX_SPEC_CHARACTERS = 1_000_000;
+const objectConstructor = Function.prototype.toString.call(Object);
 
 export type UIAction = {
   action: string;
@@ -39,6 +40,12 @@ export type ValidateResult =
   | { ok: true; spec: UISpec }
   | { ok: false; diagnostic: Diagnostic };
 
+export function missingRequiredProp(node: UINode, declared?: Readonly<Record<string, { required?: boolean }>>): string | undefined {
+  for (const [name, contract] of Object.entries(declared ?? {})) {
+    if (contract.required && !Object.hasOwn(node.props ?? {}, name) && !Object.hasOwn(node.bind ?? {}, name)) return name;
+  }
+}
+
 const ActionSchema = v.object({
   action: v.string(),
   args: v.optional(v.record(v.string(), v.object({ from: v.string() }))),
@@ -65,13 +72,13 @@ export function validateSpec(input: unknown): ValidateResult {
     return fail("", undefined, "A UI spec must be an object.");
   }
 
-  const schemaVersion = (input as Record<string, unknown>).schemaVersion;
+  const schemaVersion = Object.getOwnPropertyDescriptor(input, "schemaVersion")?.value;
   if (typeof schemaVersion !== "string") {
     return fail("schemaVersion", undefined, 'The spec must declare a string "schemaVersion".');
   }
 
-  const limit = checkSpecSize(input);
-  if (limit) return fail("", limit.reference, limit.message);
+  const problem = checkDocument(input);
+  if (problem) return fail("", problem.reference, problem.message);
 
   if (schemaVersion !== SUPPORTED_SCHEMA_VERSION) {
     return {
@@ -98,8 +105,8 @@ export function validateSpec(input: unknown): ValidateResult {
   return { ok: true, spec: result.output };
 }
 
-function checkSpecSize(input: object): Pick<Diagnostic, "reference" | "message"> | undefined {
-  const pending: { value: unknown; depth: number }[] = [{ value: input, depth: 0 }];
+function checkDocument(input: object): Pick<Diagnostic, "reference" | "message"> | undefined {
+  const pending: { value: unknown; depth: number; literal: boolean }[] = [{ value: input, depth: 0, literal: false }];
   let values = 1;
   let characters = 0;
 
@@ -111,9 +118,13 @@ function checkSpecSize(input: object): Pick<Diagnostic, "reference" | "message">
     reference: "characters",
     message: `The keys and strings of a UI spec can contain at most ${MAX_SPEC_CHARACTERS} characters in total.`,
   };
+  const invalidValue = {
+    reference: "json",
+    message: "A UI spec must contain only JSON values, with finite numbers and plain objects.",
+  };
 
   while (pending.length > 0) {
-    const { value, depth } = pending.pop()!;
+    const { value, depth, literal } = pending.pop()!;
     if (depth > MAX_SPEC_DEPTH) {
       return { reference: "depth", message: `A UI spec can be at most ${MAX_SPEC_DEPTH} levels deep.` };
     }
@@ -121,24 +132,48 @@ function checkSpecSize(input: object): Pick<Diagnostic, "reference" | "message">
     if (typeof value === "string") {
       characters += value.length;
       if (characters > MAX_SPEC_CHARACTERS) return characterLimit;
+    } else if (typeof value === "number") {
+      if (!Number.isFinite(value)) return invalidValue;
+    } else if (value === null || typeof value === "boolean") {
+      continue;
     } else if (Array.isArray(value)) {
       values += value.length;
       if (values > MAX_SPEC_VALUES) return valueLimit;
+      if ("toJSON" in value || Reflect.ownKeys(value).length !== value.length + 1) return invalidValue;
       for (let index = 0; index < value.length; index += 1) {
-        pending.push({ value: value[index], depth: depth + 1 });
+        const field = Object.getOwnPropertyDescriptor(value, String(index));
+        if (!field || !("value" in field)) return invalidValue;
+        pending.push({ value: field.value, depth: depth + 1, literal });
       }
-    } else if (typeof value === "object" && value !== null) {
-      const record = value as Record<string, unknown>;
-      for (const key in record) {
-        if (!Object.hasOwn(record, key)) continue;
-        values += 1;
+    } else if (typeof value === "object") {
+      if (!isPlainObject(value)) return invalidValue;
+      const keys = Reflect.ownKeys(value);
+      values += keys.length;
+      if (values > MAX_SPEC_VALUES) return valueLimit;
+      for (const key of keys) {
+        if (typeof key !== "string") return invalidValue;
         characters += key.length;
-        if (values > MAX_SPEC_VALUES) return valueLimit;
         if (characters > MAX_SPEC_CHARACTERS) return characterLimit;
-        pending.push({ value: record[key], depth: depth + 1 });
+        const field = Object.getOwnPropertyDescriptor(value, key);
+        if (!field?.enumerable || !("value" in field)) return invalidValue;
+        // Explicitly undefined schema fields are optional, but literal data must round-trip.
+        if (!literal && field.value === undefined) continue;
+        pending.push({ value: field.value, depth: depth + 1, literal: literal || key === "state" || key === "props" });
       }
+    } else {
+      return invalidValue;
     }
   }
+}
+
+function isPlainObject(value: object): boolean {
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype === null || prototype === Object.prototype) return true;
+  // A document parsed in an iframe has its own Object.prototype.
+  if (Object.getPrototypeOf(prototype) !== null) return false;
+  const constructor = Object.getOwnPropertyDescriptor(prototype, "constructor")?.value;
+  return typeof constructor === "function" && constructor.prototype === prototype
+    && Function.prototype.toString.call(constructor) === objectConstructor;
 }
 
 function fail(path: string, reference: string | undefined, message: string): ValidateResult {

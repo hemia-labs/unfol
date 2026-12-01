@@ -11,8 +11,8 @@ const request: GenerateRequest = {
       Input: { props: { value: { type: "string", editable: true } } },
       Button: { events: ["press"] },
       Table: { props: {
-        columns: { type: "array", items: { type: "string" } },
-        rows: { type: "array", items: { type: "object" } },
+        columns: { type: "array", items: { type: "string" }, required: true },
+        rows: { type: "array", items: { type: "object" }, required: true },
       } },
     },
     actions: { "orders.search": { description: "Search for an order", args: { query: { type: "string" } } } },
@@ -86,6 +86,33 @@ describe("generate", () => {
     expect(await generate(request)).toEqual({
       ok: false, code: "INVALID_SPEC", message: "root.children[2].props.columns: columns must exist in the bound rows.",
     });
+  });
+
+  it("rejects omitted required props before returning a spec", async () => {
+    const proposed = structuredClone(spec);
+    delete proposed.root.children![2]!.props;
+    expect(await createGenerator(async () => proposed)(request)).toEqual({
+      ok: false, code: "INVALID_SPEC", message: "root.children[2].props.columns: required property.",
+    });
+  });
+
+  it.each(["state", "literal"])("checks effective columns against %s rows", async (source) => {
+    const proposed = structuredClone(spec);
+    const table = proposed.root.children![2]!;
+    const rows = [{ number: "A-17", status: "pending" }, { number: "B-22" }];
+    if (source === "state") {
+      proposed.state = { ...proposed.state, rows };
+      table.bind = { rows: "state.rows" };
+    } else {
+      delete table.bind;
+      table.props!.rows = rows;
+    }
+    const generate = createGenerator(async () => proposed);
+    expect(await generate(request)).toMatchObject({
+      ok: false, code: "INVALID_SPEC", message: "root.children[2].props.columns: columns must exist in the bound rows.",
+    });
+    table.props!.columns = ["number"];
+    expect(await generate(request)).toMatchObject({ ok: true });
   });
 
   it.each([

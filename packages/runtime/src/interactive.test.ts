@@ -329,6 +329,40 @@ describe("interactive view", () => {
     expect(action).not.toHaveBeenCalled();
   });
 
+  it.each(["data", "state"])("rejects reentrant %s writes and can retry the interrupted render", (source) => {
+    let view: View;
+    let reenter = true;
+    const update = vi.fn();
+    const runtime = createUnfol({ components: { Field: defineComponent({
+      props: { text: { type: "string" }, value: { type: "string", editable: true } },
+      mount({ props, writeBinding }) {
+        const element = document.createElement("p");
+        element.textContent = String(props.value);
+        return {
+          element,
+          update(props) {
+            update();
+            if (reenter && update.mock.calls.length === 1) {
+              if (source === "data") view.updateData({ text: props.text });
+              else writeBinding("value", "nested update");
+            }
+            element.textContent = `${props.value}: ${props.text}`;
+          },
+        };
+      },
+    }) } });
+    const container = document.createElement("div");
+    view = runtime.mount(container, {
+      schemaVersion: "1.0", state: { value: "original" },
+      root: { type: "Field", bind: { text: "data.text", value: "state.value" } },
+    }, { data: { text: "before" } });
+    expect(() => view.updateData({ text: "after" })).toThrow(/during a component update/);
+    expect(update).toHaveBeenCalledTimes(1);
+    reenter = false;
+    view.updateData({});
+    expect(container.textContent).toBe("original: after");
+  });
+
   it("re-renders a data binding when the patch repeats the same array reference", () => {
     const { container, view } = mountInteractive();
     const orders = [{ numero: "A-17", estado: "En preparación" }];

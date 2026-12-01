@@ -92,8 +92,8 @@ const Button = defineComponent({
 
 const Table = defineComponent({
   props: {
-    columns: { type: "array" },
-    rows: { type: "array" },
+    columns: { type: "array", required: true },
+    rows: { type: "array", required: true },
   },
   mount({ props }) {
     const element = document.createElement("div");

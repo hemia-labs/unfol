@@ -1,4 +1,4 @@
-import { validateSpec, type Diagnostic, type UINode, type UISpec } from "@unfol/core";
+import { missingRequiredProp, validateSpec, type Diagnostic, type UINode, type UISpec } from "@unfol/core";
 
 export type PropType = "string" | "number" | "boolean" | "array" | "object";
 
@@ -6,6 +6,7 @@ export type MountErrorCode =
   | Diagnostic["code"]
   | "UNKNOWN_COMPONENT"
   | "UNKNOWN_PROP"
+  | "MISSING_PROP"
   | "INVALID_PROP"
   | "UNEXPECTED_CHILDREN"
   | "UNKNOWN_EVENT"
@@ -30,6 +31,7 @@ export class MountError extends Error {
 export type PropContract = {
   type: PropType;
   editable?: boolean;
+  required?: boolean;
 };
 
 export type ComponentContract = {
@@ -118,6 +120,15 @@ export function planTree<T extends ComponentContract>(
 
 function assertProps(node: UINode, component: ComponentContract, path: string): void {
   const declared = component.props ?? {};
+  const missing = missingRequiredProp(node, declared);
+  if (missing !== undefined) {
+    throw new MountError({
+      code: "MISSING_PROP",
+      path: `${path}.props.${missing}`,
+      reference: missing,
+      message: `Component "${node.type}" requires prop "${missing}".`,
+    });
+  }
 
   for (const [name, value] of Object.entries(node.props ?? {})) {
     const contract = Object.hasOwn(declared, name) ? declared[name] : undefined;

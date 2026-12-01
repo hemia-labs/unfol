@@ -260,6 +260,7 @@ function writeBinding(
   runtime: MountRuntime,
 ): void {
   if (!runtime.active) return;
+  if (runtime.refreshing) throw new Error("Unfol: cannot write a binding during a component update.");
 
   const key = editableBindingKey(plan, prop, value);
   if (!Object.is(runtime.state[key], value)) {
@@ -304,6 +305,7 @@ function reportActionError(runtime: MountRuntime, action: string, error: unknown
 }
 
 function updateViewData(runtime: MountRuntime, patch: Record<string, unknown>): void {
+  if (runtime.refreshing) throw new Error("Unfol: cannot update data during a component update.");
   const entries = Object.entries(patch);
   const affected = new Set<MountedInstance>();
   for (const [key, value] of entries) {
@@ -318,7 +320,6 @@ function updateViewData(runtime: MountRuntime, patch: Record<string, unknown>): 
 }
 
 function refresh(runtime: MountRuntime): void {
-  if (runtime.refreshing) return;
   runtime.refreshing = true;
   try {
     for (const instance of runtime.pendingUpdates) {

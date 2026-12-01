@@ -9,13 +9,14 @@ import { Button } from "@/components/ui/button";
 import { assigneeName, erpReviewComponents, ReviewViewBoundary } from "./erp-review-components";
 import {
   decideErpReview, operatorTwo, requestErp, reviewPath, reviewsPath, toolsPath,
-  type Decision, type ErpTool, type Review,
+  type Decision, type ErpTool, type Review, type Selection,
 } from "./fevex-erp";
 import "./erp-review.css";
 
 type Draft = {
   revision: number;
-  pending?: { selections: unknown };
+  pending?: Selection[];
+  uncertain?: Selection[];
   saving?: Promise<void>;
   saved: boolean;
   deciding: boolean;
@@ -26,45 +27,79 @@ function message(error: unknown) {
   return error instanceof Error ? error.message : "No se pudo conectar con Fevex.";
 }
 
+function sameSelections(saved: readonly Selection[], sent: readonly Selection[]): boolean {
+  if (saved.length !== sent.length) return false;
+  const byOrder = new Map(sent.map((item) => [item.orderId, item]));
+  return saved.every(({ orderId, assigneeId, expectedVersion }) => {
+    const item = byOrder.get(orderId);
+    return item?.assigneeId === assigneeId && item.expectedVersion === expectedVersion;
+  });
+}
+
 function ReviewForm({ review, onDecided }: { review: Review; onDecided(result: Review): void }) {
   const draft = useRef<Draft>({ revision: review.revision, saved: true, deciding: false });
   const focusBeforeConfirm = useRef<HTMLElement>(null);
   const [status, setStatus] = useState(savedMessage);
   const [error, setError] = useState("");
+  const [conflict, setConflict] = useState(false);
   const [decisionError, setDecisionError] = useState("");
   const [deciding, setDeciding] = useState(false);
   const [confirmation, setConfirmation] = useState<{ selections: unknown }>();
 
+  const path = reviewPath(review.id);
+  async function reconcileDraft(current: Draft, attempted: Selection[]): Promise<boolean> {
+    const latest = await requestErp(path);
+    const matches = sameSelections(latest.selections, attempted);
+    if (latest.status !== "pending" || latest.revision < current.revision
+      || (latest.revision !== current.revision && !matches)) {
+      setConflict(true);
+      throw new Error("La revisión cambió en Fevex. Tus cambios siguen en pantalla.");
+    }
+    current.uncertain = undefined;
+    if (matches) {
+      current.revision = latest.revision;
+      if (current.pending && sameSelections(latest.selections, current.pending)) current.pending = undefined;
+    }
+    return matches;
+  }
+
   async function flushDraft(current: Draft) {
-    while (current.pending) {
-      const update = current.pending;
-      current.pending = undefined;
-      try {
-        const result = await requestErp(reviewPath(review.id), "PATCH", { revision: current.revision, ...update });
-        current.revision = result.revision;
-        if (!current.pending) {
-          current.saved = true;
-          setStatus(savedMessage);
-        }
-      } catch (error) {
-        if (!current.pending) {
-          setError(message(error));
-          setStatus("");
+    try {
+      if (current.uncertain) await reconcileDraft(current, current.uncertain);
+      while (current.pending) {
+        const selections = current.pending;
+        current.pending = undefined;
+        try {
+          const result = await requestErp(path, "PATCH", { revision: current.revision, selections });
+          current.revision = result.revision;
+        } catch (error) {
+          // Keep newer edits while checking whether the failed request actually committed.
+          current.pending ??= selections;
+          current.uncertain = selections;
+          if (!await reconcileDraft(current, selections)) throw error;
         }
       }
+      current.saved = true;
+      setStatus(savedMessage);
+    } catch (error) {
+      setError(message(error));
+      setStatus("");
     }
+  }
+
+  function startSaving(current: Draft) {
+    current.saved = false;
+    setError("");
+    setStatus("Guardando borrador…");
+    current.saving ??= flushDraft(current).finally(() => { current.saving = undefined; });
   }
 
   const actions: Record<string, ReactActionHandler> = {
     "review.saveDraft": ({ selections }) => {
       const current = draft.current;
-      if (current.deciding) return;
-      current.pending = { selections };
-      current.saved = false;
-      setError("");
-      setStatus("Guardando borrador…");
-      // A pending snapshot replaces older unsent edits while Fevex saves the current one.
-      current.saving ??= flushDraft(current).finally(() => { current.saving = undefined; });
+      if (current.deciding || conflict || !Array.isArray(selections)) return;
+      current.pending = selections;
+      startSaving(current);
     },
     "review.confirm": ({ selections }) => {
       if (draft.current.deciding) return;
@@ -100,14 +135,23 @@ function ReviewForm({ review, onDecided }: { review: Review; onDecided(result: R
 
   return (
     <>
-      <fieldset className="min-w-0" disabled={deciding} aria-label="Revisar responsables" data-renderer="unfol-react-zuno">
+      <fieldset className="min-w-0" disabled={deciding || conflict} aria-label="Revisar responsables" data-renderer="unfol-react-zuno">
         <ReviewViewBoundary>
           <UnfolView spec={review.spec} components={erpReviewComponents} actions={actions}
             initialState={{ selections: review.selections }} data={{ proposals: review.proposals }} />
         </ReviewViewBoundary>
       </fieldset>
       <p role="status" className="mt-4 text-sm text-muted-foreground">{status}</p>
-      {error && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
+      {error && (
+        <div className="grid justify-items-start gap-2">
+          <p role="alert" className="text-sm text-destructive">{error}</p>
+          {conflict ? (
+            <Button variant="outline" onClick={() => location.reload()}>Cargar borrador de Fevex</Button>
+          ) : draft.current.pending && (
+            <Button variant="outline" disabled={deciding} onClick={() => startSaving(draft.current)}>Reintentar guardado</Button>
+          )}
+        </div>
+      )}
       <AlertDialog open={!!confirmation} onOpenChange={(open) => {
         if (!open && !deciding) setConfirmation(undefined);
       }}>
