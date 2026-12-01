@@ -6,6 +6,8 @@ This file records user-facing changes to Unfol. The project is in development an
 
 ### Added
 
+- Schema 1.1 keyed collections with per-record state, Generator validation, and native DOM and React rendering. Existing 1.0 specs remain supported.
+
 - Versioned JSON specs and structured diagnostics in `@unfol/core`.
 - A DOM runtime for registered components, nested views, state and data bindings, and host actions.
 - `view.updateData()` patches and `view.unmount()` cleanup for interactive views.

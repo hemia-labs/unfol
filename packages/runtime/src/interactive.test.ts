@@ -611,3 +611,101 @@ describe("interactive view", () => {
     expect(action).not.toHaveBeenCalled();
   });
 });
+
+describe("declarative keyed collections", () => {
+  const record = (id: string) => ({ id, name: id, token: id + "-token" });
+  const spec: UISpec = {
+    schemaVersion: "1.1",
+    root: { type: "Stack", repeat: { from: "data.items", key: "id", state: { text: "" },
+      template: { type: "Stack", children: [
+        { type: "Input", bind: { label: "data.name", value: "state.text" } },
+        { type: "Button", props: { text: "Save" }, on: { press: { action: "save", args: {
+          id: { from: "data.id" }, value: { from: "state.text" }, token: { from: "data.token" },
+        } } } },
+      ] } } },
+  };
+  it("rejects an invalid patch atomically and reads the latest record when saving", () => {
+    const save = vi.fn();
+    const host = document.createElement("div");
+    const runtime = createUnfol({ components: { Stack, Input, Button }, actions: { save } });
+    const a = record("A");
+    const b = record("B");
+    const view = runtime.mount(host, spec, { data: { items: [a, b] } });
+    const input = host.querySelector("input")!;
+    typeQuery(input, "draft for A");
+    for (const bad of [[b, b], [b, { id: "C", name: 1 }], [b, { id: "C", name: "C" }], null]) {
+      expect(() => view.updateData({ items: bad })).toThrow();
+      expect(host.querySelector("input")).toBe(input);
+      expect(input.value).toBe("draft for A");
+    }
+    view.updateData({ items: [b, { ...a, token: "latest" }] });
+    expect(host.querySelectorAll("input")[1]).toBe(input);
+    host.querySelectorAll("button")[1]!.click();
+    expect(save).toHaveBeenCalledExactlyOnceWith({ id: "A", value: "draft for A", token: "latest" }, view);
+  });
+
+  it("checks the template even when empty and invalidates handlers when a key leaves", () => {
+    const emissions: (() => void)[] = [];
+    const cleanup = vi.fn();
+    const save = vi.fn();
+    const Observer = defineComponent({ ...Button, mount({ emit }) {
+      emissions.push(() => emit("press"));
+      return { element: document.createElement("button"), unmount: cleanup };
+    } });
+    const runtime = createUnfol({ components: { Stack, Input, Button: Observer }, actions: { save } });
+    const host = document.createElement("div");
+    const invalid = structuredClone(spec);
+    invalid.root.repeat!.template.type = "Missing";
+    expect(() => runtime.mount(host, invalid, { data: { items: [] } })).toThrow(MountError);
+    const view = runtime.mount(host, spec, { data: { items: [] } });
+    view.updateData({ items: [record("A")] });
+    typeQuery(host.querySelector("input")!, "old draft");
+    view.updateData({ items: [] });
+    view.updateData({ items: [record("A")] });
+    emissions[0]!();
+    expect(save).not.toHaveBeenCalled();
+    expect(host.querySelector("input")!.value).toBe("");
+    view.unmount();
+    emissions[1]!();
+    expect(save).not.toHaveBeenCalled();
+    expect(cleanup).toHaveBeenCalledTimes(2);
+  });
+  it("isolates matching inner keys under different parent records", () => {
+    const nested: UISpec = { schemaVersion: "1.1", root: { type: "Stack", repeat: {
+      from: "data.groups", key: "group", template: spec.root,
+    } } };
+    const host = document.createElement("div");
+    const rowA = { group: "left", items: [record("same")] };
+    const rowB = { group: "right", items: [record("same")] };
+    const view = createUnfol({ components: { Stack, Input, Button }, actions: { save: vi.fn() } })
+      .mount(host, nested, { data: { groups: [rowA, rowB] } });
+    typeQuery(host.querySelector("input")!, "left");
+    view.updateData({ groups: [rowB, rowA] });
+    expect(Array.from(host.querySelectorAll("input"), field => field.value)).toEqual(["", "left"]);
+  });
+
+  it("disposes incomplete row mounts and retries a failed refresh without dispatching stale events", () => {
+    const host = document.createElement("div");
+    const emissions: (() => void)[] = [];
+    const save = vi.fn();
+    let fail = true;
+    const Broken = defineComponent({ ...Button, mount({ emit }) {
+      emissions.push(() => emit("press"));
+      if (fail) throw new Error("mount failed");
+      return { element: document.createElement("button") };
+    } });
+    const single: UISpec = { schemaVersion: "1.1", root: { type: "Stack", repeat: {
+      from: "data.items", key: "id", template: { type: "Button", on: { press: { action: "save" } } },
+    } } };
+    const view = createUnfol({ components: { Stack, Button: Broken }, actions: { save } })
+      .mount(host, single, { data: { items: [] } });
+    expect(() => view.updateData({ items: [record("A")] })).toThrow("mount failed");
+    fail = false;
+    view.updateData({});
+    emissions[0]!();
+    expect(save).not.toHaveBeenCalled();
+    emissions[1]!();
+    expect(save).toHaveBeenCalledExactlyOnceWith({}, view);
+  });
+
+});

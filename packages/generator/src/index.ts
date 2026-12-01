@@ -22,7 +22,7 @@ export type Catalog = {
 
 export type GenerateRequest = {
   prompt: string;
-  schemaVersion: "1.0";
+  schemaVersion: "1.0" | "1.1";
   catalog: Catalog;
   dataShape: Record<string, Shape>;
 };
@@ -67,10 +67,10 @@ function compatible(actual: Shape, expected: Shape): boolean {
   return true;
 }
 
-function sourceMatches(route: string, shape: Shape, spec: UISpec, data: GenerateRequest["dataShape"]): boolean {
+function sourceMatches(route: string, shape: Shape, state: UISpec["state"], data: GenerateRequest["dataShape"]): boolean {
   const [scope, name, ...rest] = route.split(".");
   if (!name || rest.length) return false;
-  if (scope === "state") return matchesValue(own(spec.state, name), shape);
+  if (scope === "state") return matchesValue(own(state, name), shape);
   const source = scope === "data" ? own(data, name) : undefined;
   return source !== undefined && compatible(source, shape);
 }
@@ -115,11 +115,11 @@ function checkTableColumns(node: UINode, state: UISpec["state"], dataShape: Gene
 function checkSpec(spec: UISpec, { catalog, dataShape }: GenerateRequest): string | undefined {
   const nodes: UINode[] = [];
 
-  function checkNode(node: UINode, path: string): string | undefined {
+  function checkNode(node: UINode, path: string, state: UISpec["state"], data: GenerateRequest["dataShape"]): string | undefined {
     const component = own(catalog.components, node.type);
     if (!component) return `${path}.type: unknown component ${node.type}.`;
     nodes.push(node);
-    if (node.children?.length && !component.acceptsChildren) return `${path}.children: ${node.type} rejects children.`;
+    if ((node.children?.length || node.repeat) && !component.acceptsChildren) return `${path}.children: ${node.type} rejects children.`;
     const missing = missingRequiredProp(node, component.props);
     if (missing !== undefined) return `${path}.props.${missing}: required property.`;
 
@@ -129,11 +129,11 @@ function checkSpec(spec: UISpec, { catalog, dataShape }: GenerateRequest): strin
     }
     for (const [prop, route] of Object.entries(node.bind ?? {})) {
       const shape = own(component.props, prop);
-      if (!shape || (shape.editable && !route.startsWith("state.")) || !sourceMatches(route, shape, spec, dataShape)) {
+      if (!shape || (shape.editable && !route.startsWith("state.")) || !sourceMatches(route, shape, state, data)) {
         return `${path}.bind.${prop}: incompatible source ${route}.`;
       }
     }
-    if (!checkTableColumns(node, spec.state, dataShape)) {
+    if (!checkTableColumns(node, state, data)) {
       const source = node.bind?.columns ? "bind" : "props";
       return `${path}.${source}.columns: columns must exist in the bound rows.`;
     }
@@ -144,16 +144,27 @@ function checkSpec(spec: UISpec, { catalog, dataShape }: GenerateRequest): strin
       if (Object.keys(args).length !== Object.keys(action.args).length) return `${path}.on.${event}: invalid arguments.`;
       for (const [name, shape] of Object.entries(action.args)) {
         const arg = own(args, name);
-        if (!arg || !sourceMatches(arg.from, shape, spec, dataShape)) return `${path}.on.${event}.args.${name}: incompatible source.`;
+        if (!arg || !sourceMatches(arg.from, shape, state, data)) return `${path}.on.${event}.args.${name}: incompatible source.`;
       }
     }
     for (const [index, child] of (node.children ?? []).entries()) {
-      const problem = checkNode(child, `${path}.children[${index}]`);
+      const problem = checkNode(child, `${path}.children[${index}]`, state, data);
       if (problem) return problem;
+    }
+    if (node.repeat) {
+      const { from, key, state: localState, template } = node.repeat;
+      const collection = own(data, from.slice("data.".length));
+      if (collection?.type !== "array" || collection.items?.type !== "object") {
+        return `${path}.repeat.from: expected an array of records at ${from}.`;
+      }
+      const fields = collection.items.properties ?? {};
+      const keyType = own(fields, key)?.type;
+      if (keyType !== "number" && keyType !== "string") return `${path}.repeat.key: invalid key field ${key}.`;
+      return checkNode(template, `${path}.repeat.template`, localState, fields);
     }
   }
 
-  const problem = checkNode(spec.root, "root");
+  const problem = checkNode(spec.root, "root", spec.state, dataShape);
   if (problem) return problem;
   for (const required of catalog.required ?? []) {
     if (!nodes.some((node) => hasFields(node, required))) return `Missing required component or links: ${required.type}.`;

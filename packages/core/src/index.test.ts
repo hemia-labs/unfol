@@ -93,3 +93,18 @@ describe("validateSpec", () => {
     });
   });
 });
+
+describe("schema 1.1 collections", () => {
+  const repeat = { from: "data.tasks", key: "uid", state: { text: "" }, template: { type: "Field" } };
+  const collection = { schemaVersion: "1.1", root: { type: "Group", repeat } };
+
+  it("round-trips a declarative collection and keeps version 1.0 documents readable", () => {
+    expect(validateSpec(collection)).toEqual({ ok: true, spec: collection });
+    expect(validateSpec(spec).ok).toBe(true);
+    expect(validateSpec({ ...collection, schemaVersion: "1.0" })).toMatchObject({ ok: false, diagnostic: { path: "root.repeat" } });
+  });
+
+  it.each([{ from: "state.tasks" }, { from: "data.tasks.subset" }, { key: "" }, { template: {} }])("rejects malformed collections", (change) => {
+    expect(validateSpec({ ...collection, root: { ...collection.root, repeat: { ...repeat, ...change } } }).ok).toBe(false);
+  });
+});

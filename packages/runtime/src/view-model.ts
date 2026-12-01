@@ -55,6 +55,15 @@ export type NodePlan<T extends ComponentContract> = {
   component: T;
   bindings: ReadonlyMap<string, Binding>;
   children: NodePlan<T>[];
+  repeat?: RepeatPlan<T>;
+};
+
+export type RepeatPlan<T extends ComponentContract> = {
+  source: string;
+  key: string;
+  state: Sources["state"];
+  template: NodePlan<T>;
+  path: string;
 };
 
 type Source = {
@@ -84,6 +93,7 @@ export function planTree<T extends ComponentContract>(
   sources: Sources,
   registry: { components: Readonly<Record<string, T>>; actions?: Readonly<Record<string, unknown>> },
   path = "root",
+  deferRecordData = false,
 ): NodePlan<T> {
   const { components, actions } = registry;
   const component = Object.hasOwn(components, node.type) ? components[node.type] : undefined;
@@ -97,11 +107,11 @@ export function planTree<T extends ComponentContract>(
   }
 
   assertProps(node, component, path);
-  const bindings = planBindings(node, component, sources, path);
-  assertHandlers(node, component, sources, actions, path);
+  const bindings = planBindings(node, component, sources, path, deferRecordData);
+  assertHandlers(node, component, sources, actions, path, deferRecordData);
 
   const children = node.children ?? [];
-  if (children.length > 0 && !component.acceptsChildren) {
+  if ((children.length > 0 || node.repeat) && !component.acceptsChildren) {
     throw new MountError({
       code: "UNEXPECTED_CHILDREN",
       path: `${path}.children`,
@@ -110,11 +120,22 @@ export function planTree<T extends ComponentContract>(
     });
   }
 
+  let repeat: RepeatPlan<T> | undefined;
+  if (node.repeat) {
+    const state = node.repeat.state ?? {};
+    const repeatPath = `${path}.repeat`;
+    repeat = {
+      source: node.repeat.from.slice("data.".length), key: node.repeat.key, state, path: repeatPath,
+      template: planTree(node.repeat.template, { state, data: {} }, registry, `${repeatPath}.template`, true),
+    };
+    if (!deferRecordData) resolveRows(repeat, sources.data[repeat.source]);
+  }
   return {
     node,
     component,
     bindings,
-    children: children.map((child, index) => planTree(child, sources, registry, `${path}.children[${index}]`)),
+    repeat,
+    children: children.map((child, index) => planTree(child, sources, registry, `${path}.children[${index}]`, deferRecordData)),
   };
 }
 
@@ -158,6 +179,7 @@ function planBindings(
   component: ComponentContract,
   sources: Sources,
   path: string,
+  deferRecordData: boolean,
 ): ReadonlyMap<string, Binding> {
   const declared = component.props ?? {};
   const bindings = new Map<string, Binding>();
@@ -191,6 +213,11 @@ function planBindings(
       });
     }
 
+    if (deferRecordData && source.kind === "data") {
+      bindings.set(prop, { source, route, contract });
+      continue;
+    }
+
     const resolved = readSource(source, sources);
     if (!resolved.found) {
       throw new MountError({
@@ -221,6 +248,7 @@ function assertHandlers(
   sources: Sources,
   actions: Readonly<Record<string, unknown>> | undefined,
   path: string,
+  deferRecordData: boolean,
 ): void {
   for (const [event, handler] of Object.entries(node.on ?? {})) {
     if (!component.events?.includes(event)) {
@@ -242,7 +270,9 @@ function assertHandlers(
     }
 
     for (const [name, arg] of Object.entries(handler.args ?? {})) {
-      if (!readSource(parseSource(arg.from), sources).found) {
+      const source = parseSource(arg.from);
+      if (deferRecordData && source?.kind === "data") continue;
+      if (!readSource(source, sources).found) {
         throw new MountError({
           code: "UNKNOWN_SOURCE",
           path: `${path}.on.${event}.args.${name}`,
@@ -252,6 +282,55 @@ function assertHandlers(
       }
     }
   }
+}
+
+/** A typed identity keeps numeric and text keys distinct in both renderers. */
+export function keyedRecords(items: unknown, key: string, path = "collection"): Map<string, Sources["data"]> {
+  function invalid(message: string): never {
+    throw new MountError({ code: "INVALID_BINDING", path, reference: key, message });
+  }
+  if (!Array.isArray(items)) return invalid(`Expected an array of records at ${path}.`);
+  const records = new Map<string, Sources["data"]>();
+  for (const item of items) {
+    const value = item && typeof item === "object" && !Array.isArray(item) && Object.hasOwn(item, key)
+      ? item[key] : undefined;
+    if (!(typeof value === "string" && value.length > 0) && !(typeof value === "number" && Number.isFinite(value))) {
+      return invalid(`Expected a string or finite number in "${key}" on every item at ${path}.`);
+    }
+    const identity = `${typeof value}:${value}`;
+    if (records.has(identity)) return invalid(`Found a duplicate "${key}" key at ${path}: ${value}.`);
+    records.set(identity, item);
+  }
+  return records;
+}
+
+export function resolveRows<T extends ComponentContract>(repeat: RepeatPlan<T>, items: unknown) {
+  const records = keyedRecords(items, repeat.key, repeat.path);
+  for (const [key, data] of records) validateRecord(repeat.template, data, `${repeat.path}[${key}]`);
+  return records;
+}
+
+function validateRecord<T extends ComponentContract>(plan: NodePlan<T>, data: Sources["data"], path: string) {
+  for (const [prop, binding] of plan.bindings) {
+    if (binding.source.kind === "data") {
+      const key = binding.source.key;
+      if (!Object.hasOwn(data, key) || valueType(data[key]) !== binding.contract.type) {
+        throw new MountError({ code: "INVALID_BINDING", path: `${path}.bind.${prop}`, reference: binding.route,
+          message: `Expected ${binding.contract.type} at "${binding.route}" for "${plan.node.type}".` });
+      }
+    }
+  }
+  for (const [event, handler] of Object.entries(plan.node.on ?? {})) {
+    for (const [name, arg] of Object.entries(handler.args ?? {})) {
+      const source = parseSource(arg.from);
+      if (source?.kind === "data" && !Object.hasOwn(data, source.key)) {
+        throw new MountError({ code: "UNKNOWN_SOURCE", path: `${path}.on.${event}.args.${name}`,
+          reference: arg.from, message: `Missing action argument source "${arg.from}".` });
+      }
+    }
+  }
+  for (const [index, child] of plan.children.entries()) validateRecord(child, data, `${path}.children[${index}]`);
+  if (plan.repeat) resolveRows(plan.repeat, Object.hasOwn(data, plan.repeat.source) ? data[plan.repeat.source] : undefined);
 }
 
 export function resolveProps(plan: NodePlan<ComponentContract>, sources: Sources): Record<string, unknown> {

@@ -76,16 +76,48 @@ all data fields used by the spec. Keep the spec object stable for the
 lifetime of a view. A new spec object starts a new view. Components keep
 their React identity during data updates, including the sample input’s focus.
 
-For an editable collection, give `UnfolCollection` a row spec, `items`, and a
-stable `keyField`, together with the same component and action registries as
-`UnfolView`. Inside that spec, `data.id` reads the current record and
-`state.edit` belongs to just that record. Reordering or replacing records with
-fresh data preserves the draft for each retained key. Removing a key unmounts
-its view. Use a distinct collection key when switching between domains that
-can reuse IDs. Record keys must be unique nonempty strings or finite numbers.
-
 See the [React search example](apps/playground/src/react-demo.tsx) and
 its [browser tests](e2e/react-adapter.spec.ts).
+
+## Repeat a template over records
+
+Schema 1.1 adds `repeat` to any registered component that accepts children.
+The same saved document runs in the native DOM runtime and through `UnfolView`.
+The host supplies fresh data and registers the components and actions.
+
+```json
+{
+  "schemaVersion": "1.1",
+  "root": {
+    "type": "Group",
+    "repeat": {
+      "from": "data.records", "key": "uid", "state": { "draft": "" },
+      "template": {
+        "type": "Group",
+        "children": [
+          { "type": "Field", "bind": { "label": "data.name", "value": "state.draft" } },
+          { "type": "Button", "on": { "press": { "action": "save",
+            "args": { "uid": { "from": "data.uid" }, "value": { "from": "state.draft" } }
+          } } }
+        ]
+      }
+    }
+  }
+}
+```
+
+The parent renders its static children first. Each repeated template reads one
+record through `data` and owns a copy of its initial `state`. Keys are unique
+within each collection and can be nonempty strings or finite numbers. Reordering
+or refreshing a record preserves its draft. Removing the key disposes its
+instance. Adding it again starts a fresh draft. Nested collections have their
+own scopes. Only the host's registered actions can run.
+
+Register the array's item shape, including its key field, in the Generator's
+`dataShape` and request schema `1.1`. The Generator checks the template's
+bindings and action arguments against the item and its local state. Schema
+`1.0` views continue to run. React applications that supply an individual row
+spec directly can also use the existing `UnfolCollection` helper.
 
 ## Run the Fevex sales dashboard
 
