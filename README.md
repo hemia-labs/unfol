@@ -76,6 +76,14 @@ all data fields used by the spec. Keep the spec object stable for the
 lifetime of a view. A new spec object starts a new view. Components keep
 their React identity during data updates, including the sample input’s focus.
 
+For an editable collection, give `UnfolCollection` a row spec, `items`, and a
+stable `keyField`, together with the same component and action registries as
+`UnfolView`. Inside that spec, `data.id` reads the current record and
+`state.edit` belongs to just that record. Reordering or replacing records with
+fresh data preserves the draft for each retained key. Removing a key unmounts
+its view. Use a distinct collection key when switching between domains that
+can reuse IDs. Record keys must be unique nonempty strings or finite numbers.
+
 See the [React search example](apps/playground/src/react-demo.tsx) and
 its [browser tests](e2e/react-adapter.spec.ts).
 

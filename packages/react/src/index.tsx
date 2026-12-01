@@ -67,6 +67,26 @@ export function UnfolView(props: UnfolViewProps) {
   return <RenderView key={view.generation} view={view} {...props} />;
 }
 
+export type UnfolCollectionProps = Omit<UnfolViewProps, "data"> & {
+  items: readonly Values[];
+  keyField: string;
+};
+
+/** One view per record. Its data follows the record and its state follows the key. */
+export function UnfolCollection({ items, keyField, ...view }: UnfolCollectionProps) {
+  const seen = new Set<string>();
+  return <>{items.map((item) => {
+    const key = item && Object.hasOwn(item, keyField) ? item[keyField] : undefined;
+    if (!(typeof key === "string" && key.length > 0) && !(typeof key === "number" && Number.isFinite(key))) {
+      throw new Error(`UnfolCollection requires a string or finite number in "${keyField}" on every item.`);
+    }
+    const identity = `${typeof key}:${key}`;
+    if (seen.has(identity)) throw new Error(`UnfolCollection has a duplicate "${keyField}" key: ${key}.`);
+    seen.add(identity);
+    return <UnfolView key={identity} {...view} data={item} />;
+  })}</>;
+}
+
 function RenderView({
   view, components, actions, data = emptyData, onError,
 }: UnfolViewProps & { view: ReturnType<typeof createView> }) {
