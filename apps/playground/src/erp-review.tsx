@@ -21,10 +21,10 @@ type Draft = {
   saved: boolean;
   deciding: boolean;
 };
-const savedMessage = "Borrador guardado";
+const savedMessage = "Draft saved";
 
 function message(error: unknown) {
-  return error instanceof Error ? error.message : "No se pudo conectar con Fevex.";
+  return error instanceof Error ? error.message : "Could not connect to Fevex.";
 }
 
 function sameSelections(saved: readonly Selection[], sent: readonly Selection[]): boolean {
@@ -53,7 +53,7 @@ function ReviewForm({ review, onDecided }: { review: Review; onDecided(result: R
     if (latest.status !== "pending" || latest.revision < current.revision
       || (latest.revision !== current.revision && !matches)) {
       setConflict(true);
-      throw new Error("La revisión cambió en Fevex. Tus cambios siguen en pantalla.");
+      throw new Error("The review changed in Fevex. Your edits are still on screen.");
     }
     current.uncertain = undefined;
     if (matches) {
@@ -90,7 +90,7 @@ function ReviewForm({ review, onDecided }: { review: Review; onDecided(result: R
   function startSaving(current: Draft) {
     current.saved = false;
     setError("");
-    setStatus("Guardando borrador…");
+    setStatus("Saving draft…");
     current.saving ??= flushDraft(current).finally(() => { current.saving = undefined; });
   }
 
@@ -120,7 +120,7 @@ function ReviewForm({ review, onDecided }: { review: Review; onDecided(result: R
     try {
       await current.saving;
       if (decision.status === "confirmed" && !current.saved) {
-        setDecisionError("El último cambio sigue pendiente de guardar. Edita el borrador o recarga antes de confirmar.");
+        setDecisionError("Your latest edit has not been saved. Edit the draft or reload it before confirming.");
         return;
       }
       if (decision.status === "dismissed") setError("");
@@ -135,7 +135,7 @@ function ReviewForm({ review, onDecided }: { review: Review; onDecided(result: R
 
   return (
     <>
-      <fieldset className="min-w-0" disabled={deciding || conflict} aria-label="Revisar responsables" data-renderer="unfol-react-zuno">
+      <fieldset className="min-w-0" disabled={deciding || conflict} aria-label="Review assignees" data-renderer="unfol-react-zuno">
         <ReviewViewBoundary>
           <UnfolView spec={review.spec} components={erpReviewComponents} actions={actions}
             initialState={{ selections: review.selections }} data={{ proposals: review.proposals }} />
@@ -146,9 +146,9 @@ function ReviewForm({ review, onDecided }: { review: Review; onDecided(result: R
         <div className="grid justify-items-start gap-2">
           <p role="alert" className="text-sm text-destructive">{error}</p>
           {conflict ? (
-            <Button variant="outline" onClick={() => location.reload()}>Cargar borrador de Fevex</Button>
+            <Button variant="outline" onClick={() => location.reload()}>Load draft from Fevex</Button>
           ) : draft.current.pending && (
-            <Button variant="outline" disabled={deciding} onClick={() => startSaving(draft.current)}>Reintentar guardado</Button>
+            <Button variant="outline" disabled={deciding} onClick={() => startSaving(draft.current)}>Retry save</Button>
           )}
         </div>
       )}
@@ -157,15 +157,15 @@ function ReviewForm({ review, onDecided }: { review: Review; onDecided(result: R
       }}>
         <AlertDialogContent finalFocus={focusBeforeConfirm}>
           <AlertDialogHeader>
-            <AlertDialogTitle>Confirmar cambios en el ERP</AlertDialogTitle>
-            <AlertDialogDescription>Se aplicarán los responsables elegidos en el borrador.</AlertDialogDescription>
+            <AlertDialogTitle>Confirm ERP changes</AlertDialogTitle>
+            <AlertDialogDescription>The ERP will assign the orders to the people selected in this draft.</AlertDialogDescription>
           </AlertDialogHeader>
           {decisionError && <p role="alert" className="text-sm text-destructive">{decisionError}</p>}
           <AlertDialogFooter>
-            <AlertDialogClose render={<Button variant="outline" disabled={deciding} />}>Volver al borrador</AlertDialogClose>
+            <AlertDialogClose render={<Button variant="outline" disabled={deciding} />}>Back to draft</AlertDialogClose>
             <Button type="button" disabled={deciding}
               onClick={() => confirmation && void decide({ status: "confirmed", selections: confirmation.selections })}>
-              {deciding ? "Aplicando…" : "Aplicar reasignaciones"}
+              {deciding ? "Applying…" : "Apply reassignments"}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -195,29 +195,29 @@ function SaveAsTool({ review }: { review: Review }) {
     }
   }
 
-  if (tool) return <p role="status">Herramienta guardada: {tool.name} · Versión {tool.version}</p>;
-  if (!editing) return <Button onClick={() => setEditing(true)}>Guardar como herramienta</Button>;
+  if (tool) return <p role="status">Tool saved: {tool.name} · Version {tool.version}</p>;
+  if (!editing) return <Button onClick={() => setEditing(true)}>Save as tool</Button>;
 
   return (
-    <form aria-label="Definición de la herramienta" onSubmit={publish} className="grid max-w-sm gap-3">
-      <p className="text-sm text-muted-foreground">La herramienta aplicará el mismo filtro y regla a pedidos nuevos y pedirá confirmación.</p>
-      <label htmlFor="tool-name" className="text-sm font-medium">Nombre de la herramienta</label>
-      <input id="tool-name" name="name" defaultValue="Reasignar pedidos pendientes" maxLength={80} required
+    <form aria-label="Tool definition" onSubmit={publish} className="grid max-w-sm gap-3">
+      <p className="text-sm text-muted-foreground">The tool will use the same filter and rule for new orders and ask for confirmation.</p>
+      <label htmlFor="tool-name" className="text-sm font-medium">Tool name</label>
+      <input id="tool-name" name="name" defaultValue="Reassign pending orders" maxLength={80} required
         className="rounded-md border border-input bg-background px-3 py-2 text-sm" />
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      <Button type="submit" disabled={busy}>{busy ? "Guardando…" : "Publicar herramienta"}</Button>
+      <Button type="submit" disabled={busy}>{busy ? "Saving…" : "Publish tool"}</Button>
     </form>
   );
 }
 
 const reviewTitles: Record<Review["status"], string> = {
-  pending: "Revisión pendiente",
-  confirmed: "Revisión confirmada",
-  dismissed: "Revisión descartada",
-  empty: "Sin pedidos pendientes",
+  pending: "Pending review",
+  confirmed: "Review confirmed",
+  dismissed: "Review dismissed",
+  empty: "No pending orders",
 };
-const assignmentLabels = { applied: "Reasignado", unchanged: "Sin cambios", conflict: "Cambió en el ERP" };
-const menu = operatorTwo ? "?operator=2" : "/revision-erp/";
+const assignmentLabels = { applied: "Reassigned", unchanged: "Unchanged", conflict: "Changed in the ERP" };
+const menu = operatorTwo ? "?operator=2" : "/erp-review/";
 
 function ErpReviewPlayground() {
   const [review, setReview] = useState<Review>();
@@ -240,11 +240,38 @@ function ErpReviewPlayground() {
     return () => controller.abort();
   }, [requestedReview]);
 
-  async function start(path: string) {
+  const runningAgentId = review?.agent && review.runStatus === "running" ? review.id : undefined;
+  useEffect(() => {
+    if (!runningAgentId) return;
+    const path = reviewPath(runningAgentId);
+    const controller = new AbortController();
+    let timer = window.setTimeout(refresh, 600);
+
+    async function refresh() {
+      try {
+        const latest = await requestErp(path, "GET", undefined, controller.signal);
+        if (controller.signal.aborted) return;
+        setReview(latest);
+        setError("");
+        if (latest.runStatus !== "running") return;
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        setError(`${message(error)} Retrying…`);
+      }
+      timer = window.setTimeout(refresh, 1000);
+    }
+
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [runningAgentId]);
+
+  async function start(path: string, mode?: "openai") {
     setBusy(true);
     setError("");
     try {
-      const result = await requestErp(path, "POST", { loseResponse });
+      const result = await requestErp(path, "POST", { loseResponse, mode });
       const url = new URL(location.href);
       url.searchParams.set("review", result.id);
       history.replaceState(null, "", url);
@@ -275,36 +302,42 @@ function ErpReviewPlayground() {
 
   return (
     <main className="mx-auto grid max-w-3xl grid-cols-1 gap-6 px-5 py-8 sm:px-8 sm:py-12">
-      <a href="/" className="w-fit text-sm underline underline-offset-4">Volver al playground</a>
-      <header className="grid gap-2">
-        <h1 className="text-3xl font-semibold tracking-tight">Reasignación de pedidos</h1>
-        <p className="text-sm text-muted-foreground">Fevex ejecuta la revisión contra un ERP simulado.</p>
-      </header>
-      <nav aria-label="Operador de la demo" className="flex gap-4 text-sm">
-        <a href="/revision-erp/" aria-current={operatorTwo ? undefined : "page"} className="underline underline-offset-4 aria-[current=page]:font-semibold">Operador 1</a>
-        <a href="?operator=2" aria-current={operatorTwo ? "page" : undefined} className="underline underline-offset-4 aria-[current=page]:font-semibold">Operador 2</a>
+      <nav aria-label="Playground examples" className="flex flex-wrap gap-4 text-sm">
+        <a href="/orders/" className="underline underline-offset-4">Orders</a>
+        <a href={menu} aria-current="page" className="font-semibold">ERP Review with Fevex</a>
       </nav>
-      <section aria-label="Revisión de pedidos" className="grid grid-cols-1 gap-5 rounded-xl border border-border bg-card p-5 text-card-foreground sm:p-7">
-        {busy && <p role="status">Cargando…</p>}
+      <header className="grid gap-2">
+        <h1 className="text-3xl font-semibold tracking-tight">Order reassignment</h1>
+        <p className="text-sm text-muted-foreground">Fevex runs the review against a simulated ERP.</p>
+      </header>
+      <nav aria-label="Demo operator" className="flex gap-4 text-sm">
+        <a href="/erp-review/" aria-current={operatorTwo ? undefined : "page"} className="underline underline-offset-4 aria-[current=page]:font-semibold">Operator 1</a>
+        <a href="?operator=2" aria-current={operatorTwo ? "page" : undefined} className="underline underline-offset-4 aria-[current=page]:font-semibold">Operator 2</a>
+      </nav>
+      <section aria-label="Order review" className="grid grid-cols-1 gap-5 rounded-xl border border-border bg-card p-5 text-card-foreground sm:p-7">
+        {busy && <p role="status">Loading…</p>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         {!review && !busy && !requestedReview && (
           <>
             <div className="grid justify-items-start gap-3">
-              <Button onClick={() => void start(reviewsPath)}>Revisar pedidos pendientes</Button>
+              <div className="flex flex-wrap gap-3">
+                <Button onClick={() => void start(reviewsPath)}>Review pending orders (simulated)</Button>
+                <Button variant="outline" onClick={() => void start(reviewsPath, "openai")}>Review with OpenAI</Button>
+              </div>
               <label className="flex items-center gap-2 text-sm text-muted-foreground">
                 <input type="checkbox" checked={loseResponse} onChange={(event) => setLoseResponse(event.currentTarget.checked)} />
-                Simular una respuesta perdida tras guardar en el ERP
+                Simulate a lost response after the ERP saves the changes
               </label>
             </div>
             {tools.length > 0 && (
-              <nav aria-label="Herramientas guardadas" className="grid gap-3 border-t border-border pt-5">
-                <h2 className="font-semibold">Herramientas guardadas</h2>
+              <nav aria-label="Saved tools" className="grid gap-3 border-t border-border pt-5">
+                <h2 className="font-semibold">Saved tools</h2>
                 <ul className="grid gap-2">
                   {tools.map((tool) => <li key={tool.id} className="flex flex-wrap items-center gap-2">
                     <Button variant="outline" className="h-auto max-w-full whitespace-normal wrap-anywhere text-left" onClick={() => void start(`${toolsPath}/${encodeURIComponent(tool.id)}/runs`)}>
-                      Ejecutar {tool.name}
+                      Run {tool.name}
                     </Button>
-                    <span className="text-sm text-muted-foreground">Versión {tool.version}</span>
+                    <span className="text-sm text-muted-foreground">Version {tool.version}</span>
                   </li>)}
                 </ul>
               </nav>
@@ -313,29 +346,36 @@ function ErpReviewPlayground() {
         )}
         {review && (
           <>
-            <h2 className="text-lg font-semibold">{awaitingOutcome ? "Decisión registrada" : reviewTitles[review.status]}</h2>
-            {awaitingOutcome && (
+            <h2 className="text-lg font-semibold">{awaitingOutcome ? "Decision recorded" : reviewTitles[review.status]}</h2>
+            {review.agent && <p className="text-sm text-muted-foreground">OpenAI · {review.agent.model}</p>}
+            {runningAgentId && <p role="status">{review.status === "pending"
+              ? "Preparing the review with OpenAI…" : "Waiting for the ERP result…"}</p>}
+            {awaitingOutcome && !runningAgentId && (
               <div className="grid justify-items-start gap-3">
-                <p className="text-sm text-muted-foreground">Fevex aún no ha devuelto el resultado del ERP.</p>
-                <Button variant="outline" disabled={busy} onClick={() => void recoverDecision(review)}>Verificar resultado</Button>
+                <p className="text-sm text-muted-foreground">Fevex is still waiting for the ERP result.</p>
+                <Button variant="outline" disabled={busy} onClick={() => void recoverDecision(review)}>Check result</Button>
               </div>
             )}
-            {review.tool && <p className="text-sm text-muted-foreground">{review.tool.name} · Versión {review.tool.version}</p>}
-            {review.status === "pending" && <ReviewForm key={review.id} review={review} onDecided={setReview} />}
+            {review.tool && <p className="text-sm text-muted-foreground">{review.tool.name} · Version {review.tool.version}</p>}
+            {review.status === "pending" && !runningAgentId && (
+              review.runStatus === "paused" && review.spec != null
+                ? <ReviewForm key={review.id} review={review} onDecided={setReview} />
+                : <p role="alert">Fevex could not prepare this review. Return to review options to try again.</p>
+            )}
             {review.outcome && (
-              <ul aria-label="Resultado de las reasignaciones" className="grid gap-2 text-sm">
+              <ul aria-label="Reassignment results" className="grid gap-2 text-sm">
                 {review.outcome.assignments.map((item) => <li key={item.orderId}>
                   {item.orderId} · {assigneeName(item.assigneeId)} · {assignmentLabels[item.status]}
                 </li>)}
               </ul>
             )}
-            <p className="text-sm text-muted-foreground">Reasignaciones registradas en el ERP: <strong>{review.erp.writes.length}</strong></p>
-            {review.outcome?.permissionDenied && <p role="alert" className="text-sm text-destructive">El permiso de reasignación cambió durante la ejecución.</p>}
+            <p className="text-sm text-muted-foreground">Reassignments recorded in the ERP: <strong>{review.erp.writes.length}</strong></p>
+            {review.outcome?.permissionDenied && <p role="alert" className="text-sm text-destructive">Reassignment permission changed during the run.</p>}
             {review.status === "confirmed" && review.runStatus === "completed" && review.outcome && !review.outcome.permissionDenied &&
               <div><SaveAsTool key={review.id} review={review} /></div>}
           </>
         )}
-        {(review || requestedReview) && <a href={menu} className="w-fit text-sm underline underline-offset-4">Volver a las opciones de revisión</a>}
+        {(review || requestedReview) && <a href={menu} className="w-fit text-sm underline underline-offset-4">Back to review options</a>}
       </section>
     </main>
   );

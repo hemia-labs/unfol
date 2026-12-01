@@ -1,10 +1,10 @@
 import { createUnfol, defineComponent, type UISpec } from "@unfol/runtime";
 
 const statuses = {
-  delivered: "Entregado",
-  shipped: "En camino",
-  preparing: "En preparación",
-  cancelled: "Cancelado",
+  delivered: "Delivered",
+  shipped: "In transit",
+  preparing: "Preparing",
+  cancelled: "Canceled",
 };
 
 type Order = {
@@ -16,14 +16,14 @@ type Order = {
 };
 
 const orders: Order[] = [
-  { id: "#1048", date: "24 nov 2026", product: "Audífonos inalámbricos", status: "preparing", total: 1299 },
-  { id: "#1047", date: "22 nov 2026", product: "Mochila urbana", status: "shipped", total: 849 },
-  { id: "#1046", date: "19 nov 2026", product: "Lámpara de escritorio", status: "delivered", total: 649 },
-  { id: "#1045", date: "15 nov 2026", product: "Termo de acero", status: "delivered", total: 389 },
-  { id: "#1044", date: "12 nov 2026", product: "Teclado compacto", status: "cancelled", total: 1099 },
+  { id: "#1048", date: "Nov 24, 2026", product: "Wireless headphones", status: "preparing", total: 1299 },
+  { id: "#1047", date: "Nov 22, 2026", product: "City backpack", status: "shipped", total: 849 },
+  { id: "#1046", date: "Nov 19, 2026", product: "Desk lamp", status: "delivered", total: 649 },
+  { id: "#1045", date: "Nov 15, 2026", product: "Stainless steel flask", status: "delivered", total: 389 },
+  { id: "#1044", date: "Nov 12, 2026", product: "Compact keyboard", status: "cancelled", total: 1099 },
 ];
 
-const currency = new Intl.NumberFormat("es-MX", { style: "currency", currency: "MXN" });
+const currency = new Intl.NumberFormat("en-US", { style: "currency", currency: "MXN" });
 
 const Orders = defineComponent({
   props: { title: { type: "string" }, orders: { type: "array" } },
@@ -36,25 +36,25 @@ const Orders = defineComponent({
           <p class="orders-count" role="status"></p>
         </div>
         <label class="status-filter">
-          Estado
+          Status
           <select>
-            <option value="">Todos los estados</option>
+            <option value="">All statuses</option>
           </select>
         </label>
       </div>
-      <div class="table-scroll" role="region" aria-label="Pedidos de ejemplo" tabindex="0">
-        <table aria-label="Mis pedidos">
+      <div class="table-scroll" role="region" aria-label="Sample orders" tabindex="0">
+        <table aria-label="My orders">
           <thead>
             <tr>
-              <th scope="col">Pedido</th>
-              <th scope="col">Producto</th>
-              <th scope="col">Estado</th>
+              <th scope="col">Order</th>
+              <th scope="col">Product</th>
+              <th scope="col">Status</th>
               <th scope="col">Total <span>(MXN)</span></th>
             </tr>
           </thead>
           <tbody></tbody>
         </table>
-        <p class="orders-empty" hidden>No hay pedidos con este estado.</p>
+        <p class="orders-empty" hidden>No orders have this status.</p>
       </div>
     `;
     element.querySelector("h1")!.textContent = String(props.title);
@@ -95,7 +95,7 @@ const Orders = defineComponent({
         row.hidden = selected !== "" && status !== selected;
         if (!row.hidden) visibleCount++;
       }
-      count.textContent = `${visibleCount} ${visibleCount === 1 ? "pedido" : "pedidos"}`;
+      count.textContent = `${visibleCount} ${visibleCount === 1 ? "order" : "orders"}`;
       empty.hidden = visibleCount !== 0;
     }
 
@@ -112,14 +112,14 @@ const Orders = defineComponent({
 
 const spec: UISpec = {
   schemaVersion: "1.0",
-  root: { type: "Orders", props: { title: "Mis pedidos", orders } },
+  root: { type: "Orders", props: { title: "My orders", orders } },
 };
 
 const runtime = createUnfol({ components: { Orders } });
 
 try {
-  runtime.mount("#pedidos", spec);
+  runtime.mount("#orders", spec);
 } catch (error) {
-  document.querySelector("#pedidos")!.textContent =
+  document.querySelector("#orders")!.textContent =
     error instanceof Error ? error.message : String(error);
 }

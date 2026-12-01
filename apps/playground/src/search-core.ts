@@ -5,7 +5,7 @@ import {
   type View,
 } from "@unfol/runtime";
 
-export type OrderRow = { numero: string; estado: string };
+export type OrderRow = { orderNumber: string; status: string };
 
 export type SearchError = {
   code: "SEARCH_ERROR" | "INVALID_ORDER_ROWS";
@@ -99,7 +99,7 @@ const Table = defineComponent({
     const element = document.createElement("div");
     element.className = "search-results";
     const table = document.createElement("table");
-    table.setAttribute("aria-label", "Resultados de la búsqueda");
+    table.setAttribute("aria-label", "Search results");
     const head = table.createTHead();
     const headerRow = head.insertRow();
     const body = table.createTBody();
@@ -111,7 +111,7 @@ const Table = defineComponent({
       for (const column of columns) {
         const th = document.createElement("th");
         th.scope = "col";
-        th.textContent = column === "numero" ? "Pedido" : "Estado";
+        th.textContent = column === "orderNumber" ? "Order" : "Status";
         headerRow.append(th);
       }
 
@@ -121,7 +121,7 @@ const Table = defineComponent({
         for (const column of columns) {
           const cell = tr.insertCell();
           const value = row[column as keyof OrderRow];
-          if (column === "estado") {
+          if (column === "status") {
             const status = document.createElement("span");
             status.className = "search-status";
             status.textContent = value;
@@ -145,15 +145,15 @@ export const searchSpec: UISpec = {
   root: {
     type: "Stack",
     children: [
-      { type: "Heading", props: { text: "Mis pedidos" } },
+      { type: "Heading", props: { text: "My orders" } },
       {
         type: "Input",
-        props: { label: "Número de pedido" },
+        props: { label: "Order number" },
         bind: { value: "state.query" },
       },
       {
         type: "Button",
-        props: { text: "Buscar" },
+        props: { text: "Search" },
         on: {
           press: {
             action: "orders.search",
@@ -163,7 +163,7 @@ export const searchSpec: UISpec = {
       },
       {
         type: "Table",
-        props: { columns: ["numero", "estado"] },
+        props: { columns: ["orderNumber", "status"] },
         bind: { rows: "data.orders" },
       },
     ],
@@ -172,25 +172,25 @@ export const searchSpec: UISpec = {
 
 export function parseOrderRows(raw: unknown): OrderRowsResult {
   if (!Array.isArray(raw)) {
-    return { ok: false, message: "La respuesta del ERP no es una lista de pedidos." };
+    return { ok: false, message: "The ERP response must be a list of orders." };
   }
 
   const value: OrderRow[] = [];
   for (let index = 0; index < raw.length; index += 1) {
     const row = raw[index];
     if (typeof row !== "object" || row === null) {
-      return { ok: false, message: `El pedido en la posición ${index + 1} no es un objeto.` };
+      return { ok: false, message: `Order ${index + 1} must be an object.` };
     }
 
     const record = row as Record<string, unknown>;
-    if (typeof record.numero !== "string" || typeof record.estado !== "string") {
+    if (typeof record.orderNumber !== "string" || typeof record.status !== "string") {
       return {
         ok: false,
-        message: `El pedido en la posición ${index + 1} no tiene "numero" y "estado" de texto.`,
+        message: `Order ${index + 1} must have string values for "orderNumber" and "status".`,
       };
     }
 
-    value.push({ numero: record.numero, estado: record.estado });
+    value.push({ orderNumber: record.orderNumber, status: record.status });
   }
 
   return { ok: true, value };

@@ -108,15 +108,15 @@ const spec: UISpec = {
   root: {
     type: "Stack",
     children: [
-      { type: "Heading", props: { text: "Mis pedidos" } },
+      { type: "Heading", props: { text: "My orders" } },
       {
         type: "Input",
-        props: { label: "Número de pedido" },
+        props: { label: "Order number" },
         bind: { value: "state.query" },
       },
       {
         type: "Button",
-        props: { text: "Buscar" },
+        props: { text: "Search" },
         on: {
           press: {
             action: "orders.search",
@@ -126,7 +126,7 @@ const spec: UISpec = {
       },
       {
         type: "Table",
-        props: { columns: ["numero", "estado"] },
+        props: { columns: ["orderNumber", "status"] },
         bind: { rows: "data.orders" },
       },
     ],
@@ -185,18 +185,18 @@ describe("interactive view", () => {
 
     container.querySelector("button")!.click();
     input.focus();
-    pending!.updateData({ orders: [{ numero: "A-17", estado: "En preparación" }] });
+    pending!.updateData({ orders: [{ orderNumber: "A-17", status: "Preparing" }] });
 
     const table = container.querySelector("table")!;
     expect(table.textContent).toContain("A-17");
-    expect(table.textContent).toContain("En preparación");
+    expect(table.textContent).toContain("Preparing");
     expect(input.value).toBe("A-17");
     expect(document.activeElement).toBe(input);
   });
 
   it("rejects the whole updateData patch when a bound value is invalid", () => {
     const { container, view } = mountInteractive();
-    view.updateData({ orders: [{ numero: "A-17", estado: "En preparación" }] });
+    view.updateData({ orders: [{ orderNumber: "A-17", status: "Preparing" }] });
     const table = container.querySelector("table")!;
     const previous = table.innerHTML;
 
@@ -211,7 +211,7 @@ describe("interactive view", () => {
 
     view.unmount();
 
-    expect(() => view.updateData({ orders: [{ numero: "A-17", estado: "En preparación" }] })).not.toThrow();
+    expect(() => view.updateData({ orders: [{ orderNumber: "A-17", status: "Preparing" }] })).not.toThrow();
     expect(container.innerHTML).toBe("");
   });
 
@@ -365,10 +365,10 @@ describe("interactive view", () => {
 
   it("re-renders a data binding when the patch repeats the same array reference", () => {
     const { container, view } = mountInteractive();
-    const orders = [{ numero: "A-17", estado: "En preparación" }];
+    const orders = [{ orderNumber: "A-17", status: "Preparing" }];
 
     view.updateData({ orders });
-    orders.push({ numero: "B-22", estado: "Entregado" });
+    orders.push({ orderNumber: "B-22", status: "Delivered" });
     view.updateData({ orders });
 
     expect(container.querySelectorAll("tbody tr")).toHaveLength(2);
@@ -441,7 +441,7 @@ describe("interactive view", () => {
     const runtime = createUnfol({ components: { Stack, Table, FlakyTable, Button }, actions: { use: action } });
     const container = document.createElement("div");
     const view = runtime.mount(container, updateSpec, { data: { orders: [] } });
-    const orders = [{ numero: "A-17", estado: "En preparación" }];
+    const orders = [{ orderNumber: "A-17", status: "Preparing" }];
 
     expect(() => view.updateData({ orders })).toThrow("render failed");
     expect(container.querySelectorAll("tbody tr")).toHaveLength(1);

@@ -73,7 +73,7 @@ test("a saved tool checks the operator's current permission before accepting app
   });
   expect(sourceApproval.ok()).toBeTruthy();
   const { id: toolId } = await (await request.post(`${reviews}/${source.id}/save-as-tool`, {
-    data: { name: "Revisión con permiso vigente" },
+    data: { name: "Review with active permission" },
   })).json();
 
   const operator = await browser.newContext({ extraHTTPHeaders: { Authorization: "Bearer demo-operator-token" } });

@@ -2,8 +2,7 @@ import { expect, test } from "@playwright/test";
 
 for (const renderer of ["native", "react"]) {
   test(`${renderer} uses the same keyed collection spec and dispatches only the edited record`, async ({ page }) => {
-    await page.goto(`/?${renderer}`);
-    await page.addScriptTag({ type: "module", url: "/tests/collections.tsx" });
+    await page.goto(`/tests/collections.html?${renderer}`);
     const first = page.getByRole("textbox", { name: "First" });
     const second = page.getByRole("textbox", { name: "Second" });
     await first.fill("A");

@@ -11,7 +11,7 @@ type Pending = {
   reject(reason: unknown): void;
 };
 
-type DosVistasApi = {
+type TwoViewsApi = {
   readonly calls: number;
   errors: SearchError[];
   resolve(query: string, rows: unknown): Promise<void>;
@@ -21,19 +21,19 @@ type DosVistasApi = {
 
 declare global {
   interface Window {
-    dosVistas: DosVistasApi;
+    twoViews: TwoViewsApi;
   }
 }
 
 const manual = new URLSearchParams(window.location.search).has("manual");
 const pendingByQuery = new Map<string, Pending[]>();
 const errors: SearchError[] = [];
-const errorsElement = document.querySelector<HTMLDivElement>("#dos-vistas-errors")!;
+const errorsElement = document.querySelector<HTMLDivElement>("#two-views-errors")!;
 let calls = 0;
 
 const knownRows: Record<string, OrderRow[]> = {
-  "A-17": [{ numero: "A-17", estado: "En preparación" }],
-  "B-22": [{ numero: "B-22", estado: "En camino" }],
+  "A-17": [{ orderNumber: "A-17", status: "Preparing" }],
+  "B-22": [{ orderNumber: "B-22", status: "In transit" }],
 };
 
 function renderErrors(): void {
@@ -92,7 +92,7 @@ function mountB(): void {
 mountA();
 mountB();
 
-window.dosVistas = {
+window.twoViews = {
   get calls() {
     return calls;
   },

@@ -25,7 +25,7 @@ const Stack = defineComponent({
 
 const spec = {
   schemaVersion: "1.0",
-  root: { type: "Heading", props: { text: "Mis pedidos" } },
+  root: { type: "Heading", props: { text: "My orders" } },
 };
 
 function captureError(run: () => void): unknown {
@@ -49,7 +49,7 @@ describe("mount", () => {
 
     const view = createUnfol({ components: { Heading } }).mount(container, spec);
 
-    expect(container.innerHTML).toBe("<h1>Mis pedidos</h1>");
+    expect(container.innerHTML).toBe("<h1>My orders</h1>");
     view.unmount();
     expect(container.innerHTML).toBe("");
   });
@@ -92,7 +92,7 @@ describe("mount", () => {
     createUnfol({ components: { Heading } }).mount(container, spec);
 
     expect(cleanup).toHaveBeenCalledTimes(1);
-    expect(container.innerHTML).toBe("<h1>Mis pedidos</h1>");
+    expect(container.innerHTML).toBe("<h1>My orders</h1>");
   });
 
   it("blocks a nested mount into a container being replaced across runtime instances", () => {
@@ -175,18 +175,18 @@ describe("mount", () => {
       root: {
         type: "Stack",
         children: [
-          { type: "Heading", props: { text: "Primero" } },
+          { type: "Heading", props: { text: "First" } },
           {
             type: "Stack",
-            children: [{ type: "Heading", props: { text: "Segundo" } }],
+            children: [{ type: "Heading", props: { text: "Second" } }],
           },
         ],
       },
     });
 
     expect([...container.querySelectorAll("h1")].map((element) => element.textContent)).toEqual([
-      "Primero",
-      "Segundo",
+      "First",
+      "Second",
     ]);
 
     view.unmount();
@@ -203,8 +203,8 @@ describe("mount", () => {
         schemaVersion: "1.0",
         root: {
           type: "Heading",
-          props: { text: "Mis pedidos" },
-          children: [{ type: "Heading", props: { text: "Hijo" } }],
+          props: { text: "My orders" },
+          children: [{ type: "Heading", props: { text: "Child" } }],
         },
       }),
     );
@@ -367,7 +367,7 @@ describe("mount", () => {
     });
     expect(mount).not.toHaveBeenCalled();
     runtime.mount(container, spec);
-    expect(container.textContent).toBe("Mis pedidos");
+    expect(container.textContent).toBe("My orders");
     runtime.mount(container, { ...spec, root: { type: "Heading", bind: { text: "data.title" } } }, { data: { title: "A-17" } });
     expect(container.textContent).toBe("A-17");
   });

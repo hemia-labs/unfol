@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Two views · Unfol Playground</title>
+    <link rel="stylesheet" href="/src/style.css" />
+    <link rel="stylesheet" href="/src/search.css" />
+  </head>
+  <body>
+    <main class="playground-wide">
+      <header class="playground-header">
+        <a href="/">Back to playground</a>
+      </header>
+      <div class="views-grid">
+        <section class="view-panel" aria-label="View A">
+          <p class="eyebrow">View A</p>
+          <div id="view-a"></div>
+        </section>
+        <section class="view-panel" aria-label="View B">
+          <p class="eyebrow">View B</p>
+          <div id="view-b"></div>
+        </section>
+      </div>
+      <div id="two-views-errors" class="search-errors" role="alert" hidden></div>
+    </main>
+    <script type="module" src="/src/two-views.ts"></script>
+  </body>
+</html>

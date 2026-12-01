@@ -48,15 +48,15 @@ const runtime = createUnfol(
       window.searchDemo.calls += 1;
       clearError();
       await waitForRelease();
-      return query === "A-17" ? [{ numero: "A-17", estado: "En preparación" }] : [];
+      return query === "A-17" ? [{ orderNumber: "A-17", status: "Preparing" }] : [];
     },
     onError: showError,
   }),
 );
 
 try {
-  runtime.mount("#consulta", searchSpec, { data: { orders: [] } });
+  runtime.mount("#order-search", searchSpec, { data: { orders: [] } });
 } catch (error) {
-  document.querySelector("#consulta")!.textContent =
+  document.querySelector("#order-search")!.textContent =
     error instanceof Error ? error.message : String(error);
 }

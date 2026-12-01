@@ -10,10 +10,15 @@ export default defineConfig({
     rolldownOptions: {
       input: [
         "index.html",
+        "order-search/index.html",
+        "two-views/index.html",
+        "orders/index.html",
+        "react/index.html",
+        "erp-review/index.html",
+        // Keep bookmarked playground URLs usable on static hosts.
         "consulta/index.html",
         "dos-vistas/index.html",
         "pedidos/index.html",
-        "react/index.html",
         "revision-erp/index.html",
       ],
     },

@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
-type DosVistasWindow = Window & {
-  dosVistas: {
+type TwoViewsWindow = Window & {
+  twoViews: {
     readonly calls: number;
     errors: Array<{ code: string; message: string }>;
     resolve(query: string, rows: unknown): Promise<void>;
@@ -11,12 +11,12 @@ type DosVistasWindow = Window & {
 };
 
 test("only the latest search publishes rows and two views stay isolated", async ({ page }) => {
-  await page.goto("/dos-vistas/?manual=1");
+  await page.goto("/two-views/?manual=1");
 
   const viewA = page.locator("#view-a");
   const viewB = page.locator("#view-b");
-  const input = viewA.getByLabel("Número de pedido");
-  const search = viewA.getByRole("button", { name: "Buscar" });
+  const input = viewA.getByLabel("Order number");
+  const search = viewA.getByRole("button", { name: "Search" });
 
   await input.fill("A-17");
   await search.click();
@@ -24,16 +24,16 @@ test("only the latest search publishes rows and two views stay isolated", async 
   await search.click();
 
   await page.evaluate(() =>
-    (window as unknown as DosVistasWindow).dosVistas.resolve("B-22", [
-      { numero: "B-22", estado: "En camino" },
+    (window as unknown as TwoViewsWindow).twoViews.resolve("B-22", [
+      { orderNumber: "B-22", status: "In transit" },
     ]),
   );
   await expect(viewA.getByRole("table")).toContainText("B-22");
   await expect(input).toHaveValue("B-22");
 
   await page.evaluate(() =>
-    (window as unknown as DosVistasWindow).dosVistas.resolve("A-17", [
-      { numero: "A-17", estado: "En preparación" },
+    (window as unknown as TwoViewsWindow).twoViews.resolve("A-17", [
+      { orderNumber: "A-17", status: "Preparing" },
     ]),
   );
 
@@ -44,21 +44,21 @@ test("only the latest search publishes rows and two views stay isolated", async 
 });
 
 test("ignores a pending response from a view that was unmounted and remounted", async ({ page }) => {
-  await page.goto("/dos-vistas/?manual=1");
+  await page.goto("/two-views/?manual=1");
 
   const viewA = page.locator("#view-a");
-  const input = viewA.getByLabel("Número de pedido");
+  const input = viewA.getByLabel("Order number");
   await input.fill("A-17");
-  await viewA.getByRole("button", { name: "Buscar" }).click();
+  await viewA.getByRole("button", { name: "Search" }).click();
 
-  await page.evaluate(() => (window as unknown as DosVistasWindow).dosVistas.remountA());
+  await page.evaluate(() => (window as unknown as TwoViewsWindow).twoViews.remountA());
 
-  await expect(viewA.getByLabel("Número de pedido")).toHaveValue("");
+  await expect(viewA.getByLabel("Order number")).toHaveValue("");
   await expect(viewA.locator("tbody tr")).toHaveCount(0);
 
   await page.evaluate(() =>
-    (window as unknown as DosVistasWindow).dosVistas.resolve("A-17", [
-      { numero: "A-17", estado: "En preparación" },
+    (window as unknown as TwoViewsWindow).twoViews.resolve("A-17", [
+      { orderNumber: "A-17", status: "Preparing" },
     ]),
   );
 
@@ -67,62 +67,62 @@ test("ignores a pending response from a view that was unmounted and remounted", 
 });
 
 test("keeps B-22 in view B while A is unmounted and remounted", async ({ page }) => {
-  await page.goto("/dos-vistas/?manual=1");
+  await page.goto("/two-views/?manual=1");
 
   const viewA = page.locator("#view-a");
   const viewB = page.locator("#view-b");
-  const inputA = viewA.getByLabel("Número de pedido");
-  const inputB = viewB.getByLabel("Número de pedido");
+  const inputA = viewA.getByLabel("Order number");
+  const inputB = viewB.getByLabel("Order number");
 
   await inputA.fill("A-17");
-  await viewA.getByRole("button", { name: "Buscar" }).click();
+  await viewA.getByRole("button", { name: "Search" }).click();
   await expect(inputB).toHaveValue("");
   await expect(viewB.locator("tbody tr")).toHaveCount(0);
 
   await inputB.fill("B-22");
-  await viewB.getByRole("button", { name: "Buscar" }).click();
+  await viewB.getByRole("button", { name: "Search" }).click();
 
   await page.evaluate(() =>
-    (window as unknown as DosVistasWindow).dosVistas.resolve("B-22", [
-      { numero: "B-22", estado: "En camino" },
+    (window as unknown as TwoViewsWindow).twoViews.resolve("B-22", [
+      { orderNumber: "B-22", status: "In transit" },
     ]),
   );
   await expect(viewB.getByRole("table")).toContainText("B-22");
   await expect(inputB).toHaveValue("B-22");
   await expect(viewA.locator("tbody tr")).toHaveCount(0);
 
-  await page.evaluate(() => (window as unknown as DosVistasWindow).dosVistas.remountA());
-  await expect(viewA.getByLabel("Número de pedido")).toHaveValue("");
+  await page.evaluate(() => (window as unknown as TwoViewsWindow).twoViews.remountA());
+  await expect(viewA.getByLabel("Order number")).toHaveValue("");
   await expect(viewA.locator("tbody tr")).toHaveCount(0);
   await expect(viewB.getByRole("table")).toContainText("B-22");
 
   await page.evaluate(() =>
-    (window as unknown as DosVistasWindow).dosVistas.resolve("A-17", [
-      { numero: "A-17", estado: "En preparación" },
+    (window as unknown as TwoViewsWindow).twoViews.resolve("A-17", [
+      { orderNumber: "A-17", status: "Preparing" },
     ]),
   );
 
   await expect(viewA.locator("tbody tr")).toHaveCount(0);
   await expect(viewB.getByRole("table")).toContainText("B-22");
-  expect(await page.evaluate(() => (window as unknown as DosVistasWindow).dosVistas.calls)).toBe(2);
+  expect(await page.evaluate(() => (window as unknown as TwoViewsWindow).twoViews.calls)).toBe(2);
 });
 
 test("ignores a late error from before remounting A", async ({ page }) => {
-  await page.goto("/dos-vistas/?manual=1");
+  await page.goto("/two-views/?manual=1");
 
   const viewA = page.locator("#view-a");
-  const input = viewA.getByLabel("Número de pedido");
+  const input = viewA.getByLabel("Order number");
   await input.fill("A-17");
-  await viewA.getByRole("button", { name: "Buscar" }).click();
+  await viewA.getByRole("button", { name: "Search" }).click();
 
-  await page.evaluate(() => (window as unknown as DosVistasWindow).dosVistas.remountA());
+  await page.evaluate(() => (window as unknown as TwoViewsWindow).twoViews.remountA());
   await page.evaluate(() =>
-    (window as unknown as DosVistasWindow).dosVistas.reject("A-17", "network down"),
+    (window as unknown as TwoViewsWindow).twoViews.reject("A-17", "network down"),
   );
 
-  await expect(page.locator("#dos-vistas-errors")).toBeHidden();
+  await expect(page.locator("#two-views-errors")).toBeHidden();
   const errors = await page.evaluate(
-    () => (window as unknown as DosVistasWindow).dosVistas.errors,
+    () => (window as unknown as TwoViewsWindow).twoViews.errors,
   );
   expect(errors).toHaveLength(0);
   await expect(viewA.locator("tbody tr")).toHaveCount(0);
@@ -130,11 +130,11 @@ test("ignores a late error from before remounting A", async ({ page }) => {
 });
 
 test("ignores errors from a stale search", async ({ page }) => {
-  await page.goto("/dos-vistas/?manual=1");
+  await page.goto("/two-views/?manual=1");
 
   const viewA = page.locator("#view-a");
-  const input = viewA.getByLabel("Número de pedido");
-  const search = viewA.getByRole("button", { name: "Buscar" });
+  const input = viewA.getByLabel("Order number");
+  const search = viewA.getByRole("button", { name: "Search" });
 
   await input.fill("A-17");
   await search.click();
@@ -142,32 +142,32 @@ test("ignores errors from a stale search", async ({ page }) => {
   await search.click();
 
   await page.evaluate(() =>
-    (window as unknown as DosVistasWindow).dosVistas.resolve("B-22", [
-      { numero: "B-22", estado: "En camino" },
+    (window as unknown as TwoViewsWindow).twoViews.resolve("B-22", [
+      { orderNumber: "B-22", status: "In transit" },
     ]),
   );
   await expect(viewA.getByRole("table")).toContainText("B-22");
 
   await page.evaluate(() =>
-    (window as unknown as DosVistasWindow).dosVistas.reject("A-17", "network down"),
+    (window as unknown as TwoViewsWindow).twoViews.reject("A-17", "network down"),
   );
 
-  await expect(page.locator("#dos-vistas-errors")).toBeHidden();
+  await expect(page.locator("#two-views-errors")).toBeHidden();
   await expect(viewA.getByRole("table")).toContainText("B-22");
 });
 
 test("reports invalid rows and keeps the previous table", async ({ page }) => {
-  await page.goto("/dos-vistas/?manual=1");
+  await page.goto("/two-views/?manual=1");
 
   const viewA = page.locator("#view-a");
-  const input = viewA.getByLabel("Número de pedido");
-  const search = viewA.getByRole("button", { name: "Buscar" });
+  const input = viewA.getByLabel("Order number");
+  const search = viewA.getByRole("button", { name: "Search" });
 
   await input.fill("A-17");
   await search.click();
   await page.evaluate(() =>
-    (window as unknown as DosVistasWindow).dosVistas.resolve("A-17", [
-      { numero: "A-17", estado: "En preparación" },
+    (window as unknown as TwoViewsWindow).twoViews.resolve("A-17", [
+      { orderNumber: "A-17", status: "Preparing" },
     ]),
   );
   await expect(viewA.locator("tbody tr")).toHaveCount(1);
@@ -175,14 +175,14 @@ test("reports invalid rows and keeps the previous table", async ({ page }) => {
   await input.fill("B-22");
   await search.click();
   await page.evaluate(() =>
-    (window as unknown as DosVistasWindow).dosVistas.resolve("B-22", [
-      { numero: 42, estado: null },
+    (window as unknown as TwoViewsWindow).twoViews.resolve("B-22", [
+      { orderNumber: 42, status: null },
     ]),
   );
 
-  await expect(page.locator("#dos-vistas-errors")).toContainText("INVALID_ORDER_ROWS");
+  await expect(page.locator("#two-views-errors")).toContainText("INVALID_ORDER_ROWS");
   const errors = await page.evaluate(
-    () => (window as unknown as DosVistasWindow).dosVistas.errors,
+    () => (window as unknown as TwoViewsWindow).twoViews.errors,
   );
   expect(errors).toHaveLength(1);
   expect(errors[0]?.code).toBe("INVALID_ORDER_ROWS");

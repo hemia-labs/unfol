@@ -4,7 +4,7 @@ import { validateSpec } from "./index";
 
 const spec = {
   schemaVersion: "1.0",
-  root: { type: "Heading", props: { text: "Mis pedidos" } },
+  root: { type: "Heading", props: { text: "My orders" } },
 };
 
 describe("validateSpec", () => {

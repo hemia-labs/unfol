@@ -1,3 +1,5 @@
+import { englishFevexText } from "./fevex-english";
+
 export type Selection = { orderId: string; assigneeId: string; expectedVersion: number };
 export type Proposal = {
   orderId: string;
@@ -21,6 +23,7 @@ export type Review = {
   proposals: Proposal[];
   selections: Selection[];
   prepare: Preparation;
+  agent?: { provider: "openai"; model: string };
   tool?: ErpTool;
   outcome?: {
     permissionDenied?: boolean;
@@ -49,8 +52,8 @@ export async function requestErp<T = Review>(
   if (!response.ok) {
     const data = await response.json().catch(() => undefined);
     throw new Error(typeof data?.message === "string"
-      ? data.message
-      : `Fevex no pudo completar la solicitud (HTTP ${response.status}).`);
+      ? englishFevexText(data.message)
+      : `Fevex could not complete the request (HTTP ${response.status}).`);
   }
   return response.json();
 }

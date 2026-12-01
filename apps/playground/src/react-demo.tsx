@@ -60,8 +60,8 @@ const spec = {
   root: {
     type: "Stack",
     children: [
-      { type: "OrderField", props: { label: "Número de pedido" }, bind: { value: "state.order" } },
-      { type: "Button", props: { text: "Buscar pedido" }, on: {
+      { type: "OrderField", props: { label: "Order number" }, bind: { value: "state.order" } },
+      { type: "Button", props: { text: "Find order" }, on: {
         press: { action: "orders.search", args: { order: { from: "state.order" } } },
       } },
       { type: "Result", bind: { text: "data.result" } },
@@ -69,10 +69,10 @@ const spec = {
   },
 };
 
-const orders = new Map([["A-17", "En preparación"], ["B-22", "En camino"]]);
+const orders = new Map([["A-17", "Preparing"], ["B-22", "In transit"]]);
 
 function OrdersDemo() {
-  const [result, setResult] = useState("Escribe un número de pedido para buscar.");
+  const [result, setResult] = useState("Enter an order number to search.");
   return (
     <UnfolView
       spec={spec}
@@ -82,7 +82,7 @@ function OrdersDemo() {
         "orders.search": ({ order }) => {
           const query = String(order);
           const status = orders.get(query);
-          setResult(status ? `${query} · ${status}` : `No se encontró el pedido ${query}.`);
+          setResult(status ? `${query} · ${status}` : `Order ${query} was not found.`);
         },
       }}
     />

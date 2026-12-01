@@ -5,10 +5,10 @@ type SearchWindow = Window & {
 };
 
 test("searches only on press and preserves the input focus while pending", async ({ page }) => {
-  await page.goto("/consulta/?hold=1");
+  await page.goto("/order-search/?hold=1");
 
-  const input = page.getByLabel("Número de pedido");
-  const button = page.getByRole("button", { name: "Buscar" });
+  const input = page.getByLabel("Order number");
+  const button = page.getByRole("button", { name: "Search" });
   const table = page.getByRole("table");
   const rows = page.locator("tbody tr");
 
@@ -29,7 +29,7 @@ test("searches only on press and preserves the input focus while pending", async
 
   await expect(rows).toHaveCount(1);
   await expect(table).toContainText("A-17");
-  await expect(table).toContainText("En preparación");
+  await expect(table).toContainText("Preparing");
   await expect(input).toHaveValue("A-17");
   await expect(input).toBeFocused();
 });

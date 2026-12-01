@@ -21,15 +21,12 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-Open the [playground](http://localhost:5183/) and try these examples.
+Open the [playground](http://localhost:5183/) to start with Orders.
 
-| Route | Example |
-| --- | --- |
-| `/` | Mount a heading and compose two headings in a `Stack`. |
-| `/consulta/` | Enter `A-17` and run the registered order search action. |
-| `/dos-vistas/` | Search for `A-17` and `B-22` in independent views. |
-| `/pedidos/` | Filter sample orders by status. |
-| `/react/` | Search for an order using React components registered by the host. |
+| Example | Route | Try it |
+| --- | --- | --- |
+| Orders | `/orders/` | Filter sample orders by status. |
+| ERP Review with Fevex | `/erp-review/` | Start the [Fevex demo API](#review-erp-orders-with-fevex-and-zuno), review assignments, and save the review as a reusable tool. |
 
 ## Mount a view
 
@@ -131,7 +128,7 @@ Set `FEVEX_UNFOL_DIR` to the absolute path of that directory when starting `bun 
 
 ## Review ERP orders with Fevex and ZUNO
 
-The [ERP review example](apps/playground/revision-erp/) lives in Unfol's Vite
+The [ERP review example](apps/playground/erp-review/) lives in Unfol's Vite
 playground. It uses `@unfol/react` with Button, Native Select, Table, and Alert
 Dialog from the [ZUNO registry](https://zunoui.dev/docs). The Fevex Nest demo
 provides the existing review and saved-tool endpoints. Fevex owns the drafts,
@@ -139,14 +136,16 @@ approval, and simulated ERP writes.
 
 Start the existing Fevex Nest example with the prepared `FEVEX_UNFOL_DIR` above
 and set `FEVEX_DEMO_AUTH=1` for its built-in demo identities. From Unfol, run
-`pnpm dev` and open [Revisión de pedidos con Fevex](http://localhost:5183/revision-erp/).
+`pnpm dev` and open [ERP Review with Fevex](http://localhost:5183/erp-review/).
 The playground uses `http://127.0.0.1:3001` by default. Set `VITE_FEVEX_API_URL`
 before starting Vite to use a different Fevex URL.
 
-1. As **Operador 1**, start a review, change an assignee, confirm, and publish it
-   with **Guardar como herramienta**.
-2. In a second browser session, choose **Operador 2** and run the same tool from
-   **Herramientas guardadas**. Fevex opens a fresh review with current orders.
+1. As **Operator 1**, choose **Review pending orders (simulated)** or **Review with OpenAI**.
+   The OpenAI option uses the model and credentials configured on the Fevex server.
+   The agent prepares the review and checks the ERP result after confirmation.
+   Change an assignee, confirm, and publish the procedure with **Save as tool**.
+2. In a second browser session, choose **Operator 2** and run the same tool from
+   **Saved tools**. Fevex reuses the saved UI with current orders and makes no model calls.
    The draft survives reloads and can be retried if confirmation fails.
 
 The ZUNO files and their fingerprints are versioned in the playground. To
@@ -193,6 +192,8 @@ pnpm build
 pnpm exec playwright install chromium
 pnpm test:e2e
 ```
+
+Playwright opens the composition, order search, independent views, React, and keyed collection fixtures directly. Their tests live in [`e2e/`](e2e/).
 
 Run the browser installation command when setting up Playwright for the first time. `pnpm build` produces ESM and TypeScript declarations for the packages and a production build of the playground. Workspace imports resolve to TypeScript source. After a build, `pnpm pack` in a package directory exports the compiled ESM and its declarations.
 

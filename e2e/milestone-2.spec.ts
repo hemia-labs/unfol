@@ -14,16 +14,16 @@ type DemoWindow = Window & {
 };
 
 test("mounts Stack children in declaration order", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/tests/composition.html");
 
-  const titles = page.locator("#composicion h1");
+  const titles = page.locator("#composition h1");
   await expect(titles).toHaveCount(2);
-  await expect(titles.nth(0)).toHaveText("Pedidos atrasados");
-  await expect(titles.nth(1)).toHaveText("Asignaciones propuestas");
+  await expect(titles.nth(0)).toHaveText("Overdue orders");
+  await expect(titles.nth(1)).toHaveText("Proposed assignments");
 });
 
 test("cleans children before the parent and empties the container", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/tests/composition.html");
 
   const result = await page.evaluate(() => {
     const { createUnfol } = (window as unknown as DemoWindow).unfolDemo;
