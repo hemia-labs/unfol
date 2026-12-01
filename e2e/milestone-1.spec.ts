@@ -9,24 +9,24 @@ type DemoWindow = Window & {
 };
 
 test("rejects an unsupported version and preserves the first mount", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/tests/composition.html");
 
-  const title = page.locator("#pedidos h1");
-  await expect(title).toHaveText("Mis pedidos");
+  const title = page.locator("#orders h1");
+  await expect(title).toHaveText("My orders");
   const spec = await page.evaluate(() => {
     const win = window as unknown as DemoWindow;
-    win.__unfolTitle = document.querySelector("#pedidos h1");
+    win.__unfolTitle = document.querySelector("#orders h1");
     return win.unfolDemo.spec;
   });
   expect(spec).toEqual({
     schemaVersion: "1.0",
-    root: { type: "Heading", props: { text: "Mis pedidos" } },
+    root: { type: "Heading", props: { text: "My orders" } },
   });
 
   const failure = await page.evaluate(() => {
     const demo = (window as unknown as DemoWindow).unfolDemo;
     try {
-      demo.runtime.mount("#pedidos", { ...demo.spec, schemaVersion: "9.9" });
+      demo.runtime.mount("#orders", { ...demo.spec, schemaVersion: "9.9" });
       return null;
     } catch (error) {
       const mountError = error as {
@@ -54,11 +54,11 @@ test("rejects an unsupported version and preserves the first mount", async ({ pa
   });
   expect(failure?.message).toBeTruthy();
 
-  await expect(page.locator("#pedidos h1")).toHaveCount(1);
-  await expect(title).toHaveText("Mis pedidos");
+  await expect(page.locator("#orders h1")).toHaveCount(1);
+  await expect(title).toHaveText("My orders");
   const sameNode = await page.evaluate(() => {
     const win = window as unknown as DemoWindow;
-    return win.__unfolTitle === document.querySelector("#pedidos h1");
+    return win.__unfolTitle === document.querySelector("#orders h1");
   });
   expect(sameNode).toBe(true);
 });

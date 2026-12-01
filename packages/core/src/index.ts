@@ -1,6 +1,6 @@
 import * as v from "valibot";
 
-export const SUPPORTED_SCHEMA_VERSION = "1.0";
+export const SUPPORTED_SCHEMA_VERSION = "1.1";
 
 const MAX_SPEC_DEPTH = 64;
 const MAX_SPEC_VALUES = 50_000;
@@ -18,6 +18,15 @@ export type UINode = {
   bind?: Record<string, string>;
   on?: Record<string, UIAction>;
   children?: UINode[];
+  repeat?: UIRepeat;
+};
+
+/** Append one instance of the template per record, with fresh local state for each key. */
+export type UIRepeat = {
+  from: string;
+  key: string;
+  state?: Record<string, unknown>;
+  template: UINode;
 };
 
 export type UISpec = {
@@ -51,20 +60,30 @@ const ActionSchema = v.object({
   args: v.optional(v.record(v.string(), v.object({ from: v.string() }))),
 });
 
-const NodeSchema: v.GenericSchema<UINode> = v.object({
-  type: v.string(),
-  props: v.optional(v.record(v.string(), v.unknown())),
-  bind: v.optional(v.record(v.string(), v.string())),
-  on: v.optional(v.record(v.string(), ActionSchema)),
-  children: v.optional(v.array(v.lazy(() => NodeSchema))),
-});
+function documentSchema(collections: boolean) {
+  const node: v.GenericSchema<UINode> = v.object({
+    type: v.string(),
+    props: v.optional(v.record(v.string(), v.unknown())),
+    bind: v.optional(v.record(v.string(), v.string())),
+    on: v.optional(v.record(v.string(), ActionSchema)),
+    children: v.optional(v.array(v.lazy(() => node))),
+    repeat: v.optional(collections ? v.object({
+      from: v.pipe(v.string(), v.regex(/^data\.[^.]+$/)),
+      key: v.pipe(v.string(), v.minLength(1)),
+      state: v.optional(v.record(v.string(), v.unknown())),
+      template: v.lazy(() => node),
+    }) : v.never()),
+  });
+  return v.object({
+    schemaVersion: v.string(),
+    id: v.optional(v.string()),
+    state: v.optional(v.record(v.string(), v.unknown())),
+    root: node,
+  });
+}
 
-const SpecSchema = v.object({
-  schemaVersion: v.string(),
-  id: v.optional(v.string()),
-  state: v.optional(v.record(v.string(), v.unknown())),
-  root: NodeSchema,
-});
+const legacySchema = documentSchema(false);
+const currentSchema = documentSchema(true);
 
 /** Validates a UI spec. The schema version check lives only here. */
 export function validateSpec(input: unknown): ValidateResult {
@@ -80,19 +99,19 @@ export function validateSpec(input: unknown): ValidateResult {
   const problem = checkDocument(input);
   if (problem) return fail("", problem.reference, problem.message);
 
-  if (schemaVersion !== SUPPORTED_SCHEMA_VERSION) {
+  if (schemaVersion !== "1.0" && schemaVersion !== SUPPORTED_SCHEMA_VERSION) {
     return {
       ok: false,
       diagnostic: {
         code: "UNSUPPORTED_SCHEMA_VERSION",
         path: "schemaVersion",
         reference: schemaVersion,
-        message: `Unsupported schemaVersion "${schemaVersion}". Unfol supports "${SUPPORTED_SCHEMA_VERSION}".`,
+        message: `Unsupported schemaVersion "${schemaVersion}". Unfol supports "1.0" and "${SUPPORTED_SCHEMA_VERSION}".`,
       },
     };
   }
 
-  const result = v.safeParse(SpecSchema, input, { abortEarly: true });
+  const result = v.safeParse(schemaVersion === "1.0" ? legacySchema : currentSchema, input, { abortEarly: true });
   if (!result.success) {
     const issue = result.issues[0]!;
     const path = issue.path

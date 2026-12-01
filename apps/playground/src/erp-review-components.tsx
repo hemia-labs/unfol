@@ -3,6 +3,7 @@ import { Component, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { englishFevexText } from "./fevex-english";
 import type { Proposal, Selection } from "./fevex-erp";
 
 const names = new Map([["ana", "Ana"], ["luis", "Luis"], ["marta", "Marta"]]);
@@ -24,17 +25,17 @@ export const erpReviewComponents = {
       const selections = props.selections as Selection[];
       const current = new Map(selections.map(({ orderId, assigneeId }) => [orderId, assigneeId]));
       return (
-        <Table aria-label="Asignaciones propuestas" className="min-w-[23rem]" containerProps={{
+        <Table aria-label="Proposed assignments" className="min-w-[23rem]" containerProps={{
           className: "mb-2 w-full rounded-lg border border-border",
           role: "region",
           tabIndex: 0,
-          "aria-label": "Tabla desplazable de asignaciones",
+          "aria-label": "Scrollable assignments table",
         }}>
           <TableHeader className="bg-muted/50">
             <TableRow>
-              <TableHead scope="col">Pedido</TableHead>
-              <TableHead scope="col">Propuesta</TableHead>
-              <TableHead scope="col">Responsable</TableHead>
+              <TableHead scope="col">Order</TableHead>
+              <TableHead scope="col">Proposed assignee</TableHead>
+              <TableHead scope="col">Assignee</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -44,7 +45,7 @@ export const erpReviewComponents = {
                 <TableCell>{assigneeName(proposedAssigneeId)}</TableCell>
                 <TableCell className="w-[42%]">
                   <NativeSelect
-                    aria-label={`Responsable de ${orderId}`}
+                    aria-label={`Assignee for ${orderId}`}
                     value={current.get(orderId) ?? ""}
                     onChange={(event) => {
                       const assigneeId = event.currentTarget.value;
@@ -70,7 +71,7 @@ export const erpReviewComponents = {
     props: { text: { type: "string" } },
     events: ["press"],
     render: ({ props, emit }) => <Button type="button" variant="outline" onClick={() => emit("press")}>
-      {String(props.text)}
+      {englishFevexText(String(props.text))}
     </Button>,
   }),
 };
@@ -83,6 +84,6 @@ export class ReviewViewBoundary extends Component<{ children: ReactNode }, { fai
   }
 
   render() {
-    return this.state.failed ? <p role="alert">La vista de revisión de Fevex no es compatible.</p> : this.props.children;
+    return this.state.failed ? <p role="alert">This Fevex review cannot be displayed.</p> : this.props.children;
   }
 }

@@ -2,6 +2,8 @@
 
 Contributions to the runtime, playground, tests, and documentation are welcome. Follow the [Code of Conduct](CODE_OF_CONDUCT.md) in project spaces.
 
+Use English for playground copy, documentation, code comments, and test descriptions. Integration tests should match the labels supplied by the application under test.
+
 ## Report an issue
 
 Search [existing issues](https://github.com/hemia-labs/unfol/issues) before opening one. For a bug, include the commit or version, your browser and Node.js versions if relevant, the expected and actual behavior, and a small reproducible example. Use synthetic specs and data where possible. Send suspected vulnerabilities through the [security reporting channel](SECURITY.md).

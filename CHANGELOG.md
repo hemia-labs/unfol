@@ -6,6 +6,10 @@ This file records user-facing changes to Unfol. The project is in development an
 
 ### Added
 
+- The ERP playground can start a review with Fevex's OpenAI agent and resume it after a reload.
+
+- Schema 1.1 keyed collections with per-record state, Generator validation, and native DOM and React rendering. Existing 1.0 specs remain supported.
+
 - Versioned JSON specs and structured diagnostics in `@unfol/core`.
 - A DOM runtime for registered components, nested views, state and data bindings, and host actions.
 - `view.updateData()` patches and `view.unmount()` cleanup for interactive views.
@@ -19,5 +23,8 @@ This file records user-facing changes to Unfol. The project is in development an
 - Ignored stale order search results and preserved the prior rows when the host receives an invalid batch.
 
 ### Changed
+
+- The playground uses English labels, sample orders, and URLs. Existing playground links redirect with their query parameters and fragments intact.
+- The playground opens Orders by default and links to ERP Review with Fevex. Playwright opens the technical examples directly.
 
 - Resolve binding routes during mount and refresh components that depend on the changed keys.

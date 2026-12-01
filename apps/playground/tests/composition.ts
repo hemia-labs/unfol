@@ -11,7 +11,7 @@ const Heading = defineComponent({
 
 const spec: UISpec = {
   schemaVersion: "1.0",
-  root: { type: "Heading", props: { text: "Mis pedidos" } },
+  root: { type: "Heading", props: { text: "My orders" } },
 };
 
 const Stack = defineComponent({
@@ -29,15 +29,15 @@ const compositionSpec: UISpec = {
   root: {
     type: "Stack",
     children: [
-      { type: "Heading", props: { text: "Pedidos atrasados" } },
-      { type: "Heading", props: { text: "Asignaciones propuestas" } },
+      { type: "Heading", props: { text: "Overdue orders" } },
+      { type: "Heading", props: { text: "Proposed assignments" } },
     ],
   },
 };
 
 const runtime = createUnfol({ components: { Heading, Stack } });
-runtime.mount("#pedidos", spec);
-runtime.mount("#composicion", compositionSpec);
+runtime.mount("#orders", spec);
+runtime.mount("#composition", compositionSpec);
 
 declare global {
   interface Window {

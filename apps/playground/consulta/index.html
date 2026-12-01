@@ -1,26 +1,9 @@
 <!doctype html>
-<html lang="es-MX">
+<html lang="en">
   <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Consulta de pedidos · Unfol Playground</title>
-    <link rel="stylesheet" href="/src/style.css" />
-    <link rel="stylesheet" href="/src/search.css" />
+    <meta charset="utf-8" />
+    <title>Page moved · Unfol Playground</title>
+    <script>location.replace("/order-search/" + location.search + location.hash);</script>
   </head>
-  <body>
-    <main>
-      <header class="playground-header">
-        <p class="eyebrow">Unfol Playground</p>
-        <nav aria-label="Ejemplos del playground">
-          <a href="/">Hito 1</a>
-          <a href="/consulta/" aria-current="page">Consulta de pedidos</a>
-          <a href="/dos-vistas/">Dos vistas</a>
-          <a href="/pedidos/">Pedidos de ejemplo</a>
-        </nav>
-      </header>
-      <div id="consulta"></div>
-      <p id="search-error" class="search-error" role="alert" hidden></p>
-    </main>
-    <script type="module" src="/src/search.ts"></script>
-  </body>
+  <body><a href="/order-search/">Open the playground example</a></body>
 </html>

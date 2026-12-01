@@ -149,3 +149,22 @@ describe("generate", () => {
     expect(await generate(request)).toEqual({ ok: false, code: "MODEL_ERROR", message: "Service unavailable" });
   });
 });
+
+describe("validate collection templates against item and local state shapes", () => {
+  const config: GenerateRequest = { ...request, schemaVersion: "1.1", catalog: { ...request.catalog, required: [] } };
+  const repeat = { from: "data.orders", key: "number", state: { draft: "" },
+    template: { type: "Button", on: { press: { action: "orders.search", args: { query: { from: "data.number" } } } } } };
+  const generate = (changes = {}) => createGenerator(async () => ({ schemaVersion: "1.1", state: { outer: "" },
+    root: { type: "Stack", repeat: { ...repeat, ...changes } } }))(config);
+  it("accepts scoped bindings and arguments", async () => {
+    expect((await generate()).ok).toBe(true);
+    expect((await generate({ template: { type: "Input", bind: { value: "state.draft" } } })).ok).toBe(true);
+  });
+  it.each([
+    { from: "data.unknown" }, { key: "missing" },
+    { template: { type: "Input", bind: { value: "state.outer" } } },
+    { template: { type: "Button", on: { press: { action: "orders.search", args: { query: { from: "data.orders" } } } } } },
+  ])("rejects missing fields and outer-scope references", async (changes) => {
+    expect(await generate(changes)).toMatchObject({ ok: false, code: "INVALID_SPEC" });
+  });
+});

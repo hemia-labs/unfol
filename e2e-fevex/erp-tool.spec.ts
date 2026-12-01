@@ -1,20 +1,21 @@
 import { expect, test } from "@playwright/test";
 
 const api = process.env.UNFOL_E2E_API;
-const playground = `${process.env.UNFOL_E2E_PLAYGROUND}/revision-erp/`;
+const playground = `${process.env.UNFOL_E2E_PLAYGROUND}/erp-review/`;
 const reviews = `${api}/unfol/erp-reviews`;
 const tools = `${api}/unfol/erp-tools`;
 const modelFixture = `${api}/unfol/test`;
 
 test("saves a procedure and lets another operator run it on fresh orders with the models disconnected", async ({ browser, page, request }) => {
   await page.goto(playground);
-  await expect(page.getByRole("link", { name: "Operador 1" })).toHaveAttribute("aria-current", "page");
-  await page.getByRole("button", { name: "Revisar pedidos pendientes" }).click();
-  await expect(page.locator('[data-renderer="unfol-react-zuno"]').getByRole("table", { name: "Asignaciones propuestas" })).toBeVisible();
-  const choice = page.getByLabel("Responsable de A-17");
+  await expect(page.getByRole("link", { name: "Operator 1" })).toHaveAttribute("aria-current", "page");
+  await page.getByRole("button", { name: "Review pending orders" }).click();
+  await expect(page.locator('[data-renderer="unfol-react-zuno"]').getByRole("table", { name: "Proposed assignments" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Dismiss review" })).toBeVisible();
+  const choice = page.getByLabel("Assignee for A-17");
   await expect(choice).toHaveValue("luis");
   await choice.selectOption("ana");
-  await expect(page.getByRole("status")).toHaveText("Borrador guardado");
+  await expect(page.getByRole("status")).toHaveText("Draft saved");
   const originalId = new URL(page.url()).searchParams.get("review");
   expect(originalId).toBeTruthy();
   const originalUrl = `${reviews}/${originalId}`;
@@ -25,23 +26,23 @@ test("saves a procedure and lets another operator run it on fresh orders with th
       const result = await response.json();
       await route.fulfill({ response, json: { ...result, runStatus: "running", outcome: undefined } });
     }, { times: 1 });
-    await page.getByRole("button", { name: "Confirmar reasignaciones" }).click();
-    await page.getByRole("alertdialog").getByRole("button", { name: "Aplicar reasignaciones" }).click();
-    await expect(page.getByRole("heading", { name: "Decisión registrada" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Guardar como herramienta" })).toHaveCount(0);
-    await page.getByRole("button", { name: "Verificar resultado" }).click();
-    await expect(page.getByText("A-17 · Ana · Reasignado")).toBeVisible();
+    await page.getByRole("button", { name: "Confirm reassignments" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Apply reassignments" }).click();
+    await expect(page.getByRole("heading", { name: "Decision recorded" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Save as tool" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Check result" }).click();
+    await expect(page.getByText("A-17 · Ana · Reassigned")).toBeVisible();
   });
   const original = await (await request.get(originalUrl)).json();
   expect(original).toMatchObject({ status: "confirmed", runStatus: "completed", generations: 1 });
   expect(original.erp.writes).toHaveLength(1);
 
-  const name = "Reasignar pedidos de prueba";
-  await page.getByRole("button", { name: "Guardar como herramienta" }).click();
-  await expect(page.getByRole("form", { name: "Definición de la herramienta" }).getByText(/pedirá confirmación/)).toBeVisible();
-  await page.getByLabel("Nombre de la herramienta").fill(name);
-  await page.getByRole("button", { name: "Publicar herramienta" }).click();
-  await expect(page.getByRole("status")).toHaveText(`Herramienta guardada: ${name} · Versión 1`);
+  const name = "Reassign test orders";
+  await page.getByRole("button", { name: "Save as tool" }).click();
+  await expect(page.getByRole("form", { name: "Tool definition" }).getByText(/ask for confirmation/)).toBeVisible();
+  await page.getByLabel("Tool name").fill(name);
+  await page.getByRole("button", { name: "Publish tool" }).click();
+  await expect(page.getByRole("status")).toHaveText(`Tool saved: ${name} · Version 1`);
   const tool = (await (await request.get(tools)).json()).find((entry: { name: string }) => entry.name === name);
   expect(tool).toMatchObject({
     name, version: 1,
@@ -65,10 +66,10 @@ test("saves a procedure and lets another operator run it on fresh orders with th
     expect((await second.request.get(originalUrl, { headers: operatorHeaders })).status()).toBe(404);
     const otherPage = await second.newPage();
     await otherPage.goto(playground);
-    await otherPage.getByRole("link", { name: "Operador 2" }).click();
-    await expect(otherPage.getByRole("link", { name: "Operador 2" })).toHaveAttribute("aria-current", "page");
-    await otherPage.getByRole("navigation", { name: "Herramientas guardadas" })
-      .getByRole("button", { name: `Ejecutar ${name}` }).click();
+    await otherPage.getByRole("link", { name: "Operator 2" }).click();
+    await expect(otherPage.getByRole("link", { name: "Operator 2" })).toHaveAttribute("aria-current", "page");
+    await otherPage.getByRole("navigation", { name: "Saved tools" })
+      .getByRole("button", { name: `Run ${name}` }).click();
     await otherPage.waitForURL(/review=/);
     const reviewId = new URL(otherPage.url()).searchParams.get("review");
     expect(reviewId).toBeTruthy();
@@ -91,10 +92,10 @@ test("saves a procedure and lets another operator run it on fresh orders with th
       expect.stringMatching(/^D-\d+$/), expect.stringMatching(/^E-\d+$/), expect.stringMatching(/^F-\d+$/),
     ]);
     const { orderId, expectedVersion } = proposals[0]!;
-    const picker = otherPage.getByLabel(`Responsable de ${orderId}`);
+    const picker = otherPage.getByLabel(`Assignee for ${orderId}`);
     await expect(picker).toHaveValue("marta");
     expect(await otherPage.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-    await expect(otherPage.getByLabel("Responsable de A-17")).toHaveCount(0);
+    await expect(otherPage.getByLabel("Assignee for A-17")).toHaveCount(0);
     expect((await request.get(runUrl)).status()).toBe(404);
 
     await test.step("rapid edits send the current request and only the latest queued draft", async () => {
@@ -108,14 +109,14 @@ test("saves a procedure and lets another operator run it on fresh orders with th
       try {
         await picker.selectOption("ana");
         await firstPatch;
-        const nextPicker = otherPage.getByLabel(/^Responsable de E-/);
+        const nextPicker = otherPage.getByLabel(/^Assignee for E-/);
         await nextPicker.selectOption("marta");
         await nextPicker.selectOption("luis");
-        await expect(otherPage.getByRole("status")).toHaveText("Guardando borrador…");
+        await expect(otherPage.getByRole("status")).toHaveText("Saving draft…");
       } finally {
         releaseDraft();
       }
-      await expect(otherPage.getByRole("status")).toHaveText("Borrador guardado");
+      await expect(otherPage.getByRole("status")).toHaveText("Draft saved");
     });
     await otherPage.reload();
     await expect(picker).toHaveValue("ana");
@@ -133,35 +134,35 @@ test("saves a procedure and lets another operator run it on fresh orders with th
         await route.fulfill({
           status: 503,
           headers: { "access-control-allow-origin": "*" },
-          json: { message: "El ERP no pudo confirmar. Intenta de nuevo." },
+          json: { message: "The ERP could not confirm the changes. Try again." },
         });
       }, { times: 1 });
-      const trigger = otherPage.getByRole("button", { name: "Confirmar reasignaciones" });
+      const trigger = otherPage.getByRole("button", { name: "Confirm reassignments" });
       const dialog = otherPage.getByRole("alertdialog");
       await trigger.click();
       await expect(dialog).toBeVisible();
       expect((await read()).erp.writes).toEqual([]);
       try {
-        await dialog.getByRole("button", { name: "Aplicar reasignaciones" }).click();
-        await expect(dialog.getByRole("button", { name: "Aplicando…" })).toBeDisabled();
-        await expect(dialog.getByRole("button", { name: "Volver al borrador" })).toBeDisabled();
+        await dialog.getByRole("button", { name: "Apply reassignments" }).click();
+        await expect(dialog.getByRole("button", { name: "Applying…" })).toBeDisabled();
+        await expect(dialog.getByRole("button", { name: "Back to draft" })).toBeDisabled();
       } finally {
         rejectConfirmation();
       }
-      await expect(dialog.getByRole("alert")).toHaveText("El ERP no pudo confirmar. Intenta de nuevo.");
+      await expect(dialog.getByRole("alert")).toHaveText("The ERP could not confirm the changes. Try again.");
       expect(await read()).toMatchObject({
         status: "pending", revision: persisted.revision, selections: persisted.selections, erp: { writes: [] },
       });
-      await dialog.getByRole("button", { name: "Volver al borrador" }).click();
+      await dialog.getByRole("button", { name: "Back to draft" }).click();
       await expect(trigger).toBeFocused();
       await expect(picker).toHaveValue("ana");
       await otherPage.reload();
       await expect(picker).toHaveValue("ana");
     });
 
-    await otherPage.getByRole("button", { name: "Confirmar reasignaciones" }).click();
-    await otherPage.getByRole("alertdialog").getByRole("button", { name: "Aplicar reasignaciones" }).click();
-    await expect(otherPage.getByText(`${orderId} · Ana · Reasignado`)).toBeVisible();
+    await otherPage.getByRole("button", { name: "Confirm reassignments" }).click();
+    await otherPage.getByRole("alertdialog").getByRole("button", { name: "Apply reassignments" }).click();
+    await expect(otherPage.getByText(`${orderId} · Ana · Reassigned`)).toBeVisible();
     const repeated = await second.request.post(decisionUrl, { headers: operatorHeaders, data: approval });
     expect(repeated.ok()).toBeTruthy();
     const completed = await read();
@@ -172,7 +173,7 @@ test("saves a procedure and lets another operator run it on fresh orders with th
     expect(completed.erp.requests.find((item: { orderId: string }) => item.orderId === orderId)).toMatchObject({ attempts: 2 });
     expect((await repeated.json()).outcome).toEqual(completed.outcome);
     await otherPage.reload();
-    await expect(otherPage.getByText(`${orderId} · Ana · Reasignado`)).toBeVisible();
+    await expect(otherPage.getByText(`${orderId} · Ana · Reassigned`)).toBeVisible();
     expect((await read()).erp.writes).toEqual(completed.erp.writes);
     expect(await (await request.get(modelFixture)).json()).toMatchObject({ calls: initial.calls, erpModelCalls: initial.erpModelCalls });
   } finally {

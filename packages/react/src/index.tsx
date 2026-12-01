@@ -2,7 +2,7 @@
 
 import { Fragment, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
-  createSources, editableBindingKey, parseViewSpec, planTree, resolveAction, resolveProps,
+  createSources, editableBindingKey, keyedRecords, parseViewSpec, planTree, resolveAction, resolveProps,
   type ComponentContract, type NodePlan,
 } from "@unfol/runtime/view-model";
 
@@ -37,11 +37,15 @@ export function defineReactComponent(definition: ReactComponentDefinition): Reac
 function createView(input: unknown, initialState: Values | undefined, generation: number) {
   const spec = parseViewSpec(input);
   const { state: initial } = createSources(spec, { state: initialState });
+  return { input, spec, generation, store: createState(initial) };
+}
+
+function createState(initial: Values) {
   let state = initial;
   const listeners = new Set<() => void>();
 
   return {
-    input, spec, initial, generation,
+    initial,
     getState: () => state,
     getInitialState: () => initial,
     subscribe(listener: () => void) {
@@ -67,15 +71,38 @@ export function UnfolView(props: UnfolViewProps) {
   return <RenderView key={view.generation} view={view} {...props} />;
 }
 
+export type UnfolCollectionProps = Omit<UnfolViewProps, "data"> & {
+  items: readonly Values[];
+  keyField: string;
+};
+
+/** One view per record. Its data follows the record and its state follows the key. */
+export function UnfolCollection({ items, keyField, ...view }: UnfolCollectionProps) {
+  return <>{Array.from(keyedRecords(items, keyField), ([identity, item]) =>
+    <UnfolView key={identity} {...view} data={item} />)}</>;
+}
+
+type ScopeProps = Pick<UnfolViewProps, "actions" | "onError"> & { data: Values };
+type Plan = NodePlan<ReactComponentDefinition>;
+
 function RenderView({
   view, components, actions, data = emptyData, onError,
 }: UnfolViewProps & { view: ReturnType<typeof createView> }) {
-  const state = useSyncExternalStore(view.subscribe, view.getState, view.getInitialState);
   const plan = useMemo(
-    () => planTree(view.spec.root, { state: view.initial, data }, { components, actions }),
+    () => planTree(view.spec.root, { state: view.store.initial, data }, { components, actions }),
     [view, data, components, actions],
   );
-  const committed = useRef<{ data: Values; actions: UnfolViewProps["actions"]; onError: UnfolViewProps["onError"] } | null>(null);
+  return <RenderScope store={view.store} plan={plan} data={data} actions={actions} onError={onError} />;
+}
+
+function RecordScope({ repeat, ...scope }: ScopeProps & { repeat: NonNullable<Plan["repeat"]> }) {
+  const [store] = useState(() => createState(structuredClone(repeat.state)));
+  return <RenderScope {...scope} plan={repeat.template} store={store} />;
+}
+
+function RenderScope({ store, plan, data, actions, onError }: ScopeProps & { plan: Plan; store: ReturnType<typeof createState> }) {
+  const state = useSyncExternalStore(store.subscribe, store.getState, store.getInitialState);
+  const committed = useRef<ScopeProps | null>(null);
   useLayoutEffect(() => {
     committed.current = { data, actions, onError };
     return () => { committed.current = null; };
@@ -96,17 +123,24 @@ function RenderView({
   }
 
   function renderNode(node: NodePlan<ReactComponentDefinition>, key?: number) {
+    const children = node.children.map((child, index) => renderNode(child, index));
+    const repeat = node.repeat;
+    if (repeat) {
+      for (const [id, item] of keyedRecords(data[repeat.source], repeat.key, repeat.path)) {
+        children.push(<RecordScope key={id} repeat={repeat} data={item} actions={actions} onError={onError} />);
+      }
+    }
     return <Fragment key={key}>{node.component.render({
       props: resolveProps(node, { state, data }),
-      children: node.children.map((child, index) => renderNode(child, index)),
+      children,
       writeBinding(prop, value) {
         if (!committed.current) return;
-        view.write(editableBindingKey(node, prop, value), value);
+        store.write(editableBindingKey(node, prop, value), value);
       },
       emit(event) {
         const current = committed.current;
         if (!current) return;
-        const invocation = resolveAction(node, event, { state: view.getState(), data: current.data }, current.actions);
+        const invocation = resolveAction(node, event, { state: store.getState(), data: current.data }, current.actions);
         if (!invocation) return;
         const { name, action, args } = invocation;
         try {
