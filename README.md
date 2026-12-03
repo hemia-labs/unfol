@@ -1,10 +1,21 @@
-# Unfol
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/unfol-logo-dark.svg">
+    <img src="assets/brand/unfol-logo.svg" alt="Unfol" width="480">
+  </picture>
+</h1>
 
-**Your components. Unfol’s engine.**
+<p align="center"><strong>Interactive views for apps and AI agents.</strong></p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#mount-a-view">Mount a view</a> ·
+  <a href="#generate-a-view">Generate a view</a>
+</p>
 
 Unfol is an open-source TypeScript runtime that turns JSON specifications into interactive views using your application's components and actions.
 
-Write a spec by hand, generate it in an agent workflow, or reopen a saved spec with fresh data. Once mounted, the view handles interaction locally through registered actions.
+An agent can [generate a view spec from a prompt](#generate-a-view), and the Unfol Generator validates it against your application's catalog. You can also write specs by hand or reopen saved views with fresh data. Once mounted, views handle interactions locally through registered actions.
 
 ## Status
 
@@ -218,6 +229,7 @@ reporting timings without fixed cutoffs for shared runners.
 - [Code of conduct](CODE_OF_CONDUCT.md)
 - [Security policy](SECURITY.md)
 - [Changelog](CHANGELOG.md)
+- Brand assets ([horizontal logo](assets/brand/unfol-logo.svg) · [symbol](assets/brand/unfol-isotipo.svg))
 
 ## License
 
