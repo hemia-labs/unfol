@@ -185,8 +185,9 @@ as its initial state.
   before dispatch. An error with `code: "CONFLICT"`
   signals a conflict. The backend enforces authorization and deduplication
   and owns recovery across reloads. Receipts for events still present in the
-  plan are always retained. The tracker keeps only the 64 most recently
-  retired events, so replacing editors cannot grow the history without bound.
+  plan and pending submissions are always retained. The tracker keeps at most
+  the 64 most recently retired event identities across the scope, so replacing
+  editors cannot grow the history without bound.
 - **Catalog upgrades.** Give the Generator catalog a `version`. Generated
   1.2 specs record it as `catalogVersion`. Supply the runtime registry or
   React view with `catalog: { version: "forms/2", compatibleVersions: ["forms/1"] }`

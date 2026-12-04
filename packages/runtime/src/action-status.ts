@@ -175,20 +175,55 @@ export class ActionTracker {
   private trimEventHistory(): void {
     const slots = this.assignedSlots;
     if (!slots) return;
-    for (const attempt of new Set([...this.attempts.values(), ...this.displaced.values()])) {
+    const attempts = [...new Set([...this.attempts.values(), ...this.displaced.values()])];
+    const entries: { attempt: Attempt; event: string; live: boolean; order: number; index: number }[] = [];
+    for (const attempt of attempts) {
       const receipt = attempt.receipt;
       if (!receipt) continue;
-      const live: string[] = [];
-      const retired: string[] = [];
-      for (const event of receipt.events) (slots.get(event) !== undefined ? live : retired).push(event);
-      const kept = [...live];
-      const room = Math.max(0, MAX_RETIRED_RECEIPTS - live.length);
-      if (room) kept.push(...retired.slice(-room));
-      if (kept.length === receipt.events.size) continue;
-      receipt.events.clear();
-      for (const event of kept) receipt.events.add(event);
+      let index = 0;
+      for (const event of receipt.events) {
+        entries.push({ attempt, event, live: slots.get(event) !== undefined, order: receipt.submission.order, index: index++ });
+      }
+    }
+    if (!entries.length) return;
+    const retired = entries.filter(entry => !entry.live)
+      .sort((a, b) => a.order - b.order || a.index - b.index);
+    const protectedEvents = new Set<string>();
+    for (const attempt of attempts) {
+      if (attempt.status === "pending" && attempt.event !== undefined) protectedEvents.add(attempt.event);
+    }
+    const keep = new Set(entries.filter(entry => entry.live).map(entry => entry.event));
+    let retiredKept = 0;
+    // Pending submissions keep their identity even when their receipt only
+    // contains older events.
+    for (const entry of retired) {
+      if (!protectedEvents.has(entry.event) || keep.has(entry.event)) continue;
+      keep.add(entry.event);
+      retiredKept++;
+    }
+    // Keep the newest retired associations up to the scope-wide budget.
+    for (let index = retired.length - 1; index >= 0 && retiredKept < MAX_RETIRED_RECEIPTS; index--) {
+      const entry = retired[index]!;
+      if (keep.has(entry.event)) continue;
+      keep.add(entry.event);
+      retiredKept++;
+    }
+    for (const attempt of attempts) {
+      const receipt = attempt.receipt;
+      if (!receipt) continue;
+      const next = new Set<string>();
+      for (const event of receipt.events) if (keep.has(event)) next.add(event);
+      if (next.size !== receipt.events.size) {
+        receipt.events.clear();
+        for (const event of next) receipt.events.add(event);
+      }
+      if (attempt.status === "pending") continue;
       if (attempt.event === undefined || !receipt.events.has(attempt.event)) {
-        attempt.event = live[0] ?? receipt.events.values().next().value;
+        let replacement: string | undefined;
+        for (const event of receipt.events) {
+          if (slots.get(event) !== undefined) { replacement = event; break; }
+        }
+        attempt.event = replacement ?? receipt.events.values().next().value;
       }
     }
   }

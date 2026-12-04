@@ -608,6 +608,74 @@ it("bounds retired event identities inside a live receipt", async () => {
   const attempt = [...internals.attempts.values(), ...internals.displaced.values()]
     .find(candidate => candidate.receipt && candidate.receipt.events.has("main"));
   expect(attempt).toBeDefined();
-  expect(attempt!.receipt!.events.size).toBeLessThanOrEqual(64);
+  const retired = [...attempt!.receipt!.events].filter(event => event !== "main");
+  expect(retired.length).toBeLessThanOrEqual(64);
   expect(attempt!.receipt!.events.has("main")).toBe(true);
+});
+
+it("keeps a pending event identity while trimming older receipt associations", async () => {
+  const tracker = new ActionTracker();
+  const publish = vi.fn();
+  const submit = vi.fn();
+  let revision = tracker.prepareRevision({ saving: "success" }, () => new Map([["A", "saving"]]));
+  revision.commit(revision.state);
+  await tracker.run("saving", "save", { id: "A" }, submit, publish, "A");
+  const alternates = Array.from({ length: 64 }, (_, index) => `alternate-${index}`);
+  revision = tracker.prepareRevision({ saving: "success" },
+    () => new Map([["A", "saving"], ...alternates.map(event => [event, "saving"] as const)]));
+  revision.commit(revision.state);
+  for (const event of alternates) await tracker.run("saving", "save", { id: "A" }, submit, publish, event);
+
+  let finishB!: () => void;
+  const pending = tracker.run("saving", "save", { id: "B" },
+    () => new Promise<void>(resolve => { finishB = resolve; }), publish, "B");
+  revision = tracker.prepareRevision({ saving: "pending" },
+    () => new Map([["A", "saving"], ["B", "saving"]]));
+  revision.commit(revision.state);
+  const moved = tracker.prepareRevision({ saving: "success", savingB: "idle" },
+    () => new Map([["A", "saving"], ["B", "savingB"]]));
+  expect(moved.state.savingB).toBe("pending");
+  moved.commit(moved.state);
+  finishB();
+  await pending;
+});
+
+it("bounds retired event identities across the whole scope", async () => {
+  const tracker = new ActionTracker();
+  const publish = vi.fn();
+  const main = { first: "main-1", second: "main-2" };
+  let slots = new Map([["main-1", "saving-1"], ["main-2", "saving-2"]]);
+  let revision = tracker.prepareRevision({ "saving-1": "success", "saving-2": "success" }, () => slots);
+  revision.commit(revision.state);
+  await tracker.run("saving-1", "save", { id: 1 }, vi.fn(), publish, "main-1");
+  await tracker.run("saving-2", "save", { id: 2 }, vi.fn(), publish, "main-2");
+
+  for (let index = 0; index < 200; index++) {
+    const first = `alternate-1-${index}`, second = `alternate-2-${index}`;
+    slots = new Map([
+      ["main-1", "saving-1"], [first, "saving-1"],
+      ["main-2", "saving-2"], [second, "saving-2"],
+    ]);
+    revision = tracker.prepareRevision({ "saving-1": "success", "saving-2": "success" }, () => slots);
+    revision.commit(revision.state);
+    await tracker.run("saving-1", "save", { id: 1 }, vi.fn(), publish, first);
+    await tracker.run("saving-2", "save", { id: 2 }, vi.fn(), publish, second);
+    slots = new Map([["main-1", "saving-1"], ["main-2", "saving-2"]]);
+    revision = tracker.prepareRevision({ "saving-1": "success", "saving-2": "success" }, () => slots);
+    revision.commit(revision.state);
+  }
+
+  const internals = tracker as unknown as {
+    attempts: Map<string, { receipt?: { events: Set<string> } }>;
+    displaced: Map<string, { receipt?: { events: Set<string> } }>;
+  };
+  const events = new Set<string>();
+  for (const attempt of [...internals.attempts.values(), ...internals.displaced.values()]) {
+    for (const event of attempt.receipt?.events ?? []) events.add(event);
+  }
+  const live = new Set(["main-1", "main-2"]);
+  const retired = [...events].filter(event => !live.has(event));
+  expect(retired.length).toBeLessThanOrEqual(64);
+  expect(events.has("main-1")).toBe(true);
+  expect(events.has("main-2")).toBe(true);
 });

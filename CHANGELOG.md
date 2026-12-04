@@ -27,7 +27,8 @@ This file records user-facing changes to Unfol. The project is in development an
 - Preserved pending and completed action results for reused React rows, including nested rows and action argument alias identity.
 - Stopped reusing React rows with binary values or sparse-array changes so actions receive the current snapshot.
 - Kept a confirmed action status authoritative when its first render failed, so a later data refresh can surface it.
-- Bounded retired action receipts in both active and displaced histories, kept a receipt while any of its events remains visible, re-trimmed after retired pending actions settled, and bounded retired identities inside a live receipt.
+- Bounded retired action receipts in both active and displaced histories, kept a receipt while any of its events remains visible, and re-trimmed after retired pending actions settled.
+- Bounded retired event identities across the scope while preserving live associations and pending event identities.
 - Reused unchanged React keyed rows without re-rendering the whole list.
 - Isolated initial state between mounts and guarded container replacement against nested mounts.
 - Blocked action dispatch while components recover from a failed render and ignored action errors from disposed views.
