@@ -736,10 +736,38 @@ it("drops a receipt that lost every event association", async () => {
 
   const internals = tracker as unknown as {
     attempts: Map<string, { receipt?: { events: Set<string> } }>;
+    displaced: Map<string, { receipt?: { events: Set<string> } }>;
   };
-  const attemptA = [...internals.attempts.values()].find(attempt => attempt.receipt === undefined || attempt.receipt.events.size === 0);
-  expect(attemptA).toBeDefined();
+  expect([...internals.attempts.values(), ...internals.displaced.values()]
+    .some(attempt => attempt.receipt?.events.size === 0)).toBe(false);
 
   await tracker.run("savingA", "save", { id: 1 }, submit, publish, "main-a");
   expect(submit).toHaveBeenCalledTimes(3);
+});
+
+it("keeps an old submission that retired after newer attempts", async () => {
+  const tracker = new ActionTracker();
+  const publish = vi.fn();
+  const submit = vi.fn();
+  const others = Array.from({ length: 64 }, (_, index) => `other-${index}`);
+  let slots = new Map([["A", "savingA"], ...others.map((event, index) => [event, `saving-${index}`] as const)]);
+  let revision = tracker.prepareRevision({
+    savingA: "success", ...Object.fromEntries(others.map((_, index) => [`saving-${index}`, "success"])),
+  }, () => slots);
+  revision.commit(revision.state);
+  await tracker.run("savingA", "save", { id: "A" }, submit, publish, "A");
+  for (const [index, event] of others.entries()) {
+    await tracker.run(`saving-${index}`, "save", { id: index }, submit, publish, event);
+  }
+  expect(submit).toHaveBeenCalledTimes(65);
+
+  revision = tracker.prepareRevision({ savingA: "success" }, () => new Map([["A", "savingA"]]));
+  revision.commit(revision.state);
+  revision = tracker.prepareRevision({}, () => new Map());
+  revision.commit(revision.state);
+  revision = tracker.prepareRevision({ savingA: "success" }, () => new Map([["A", "savingA"]]));
+  revision.commit(revision.state);
+
+  await tracker.run("savingA", "save", { id: "A" }, submit, publish, "A");
+  expect(submit).toHaveBeenCalledTimes(65);
 });

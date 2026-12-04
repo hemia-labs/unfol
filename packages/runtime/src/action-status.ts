@@ -233,16 +233,26 @@ export class ActionTracker {
       const receipt = attempt.receipt;
       if (!receipt) continue;
       const next = new Set<string>();
-      for (const event of receipt.events) if (keep.has(event)) next.add(event);
+      const dropped: string[] = [];
+      for (const event of receipt.events) {
+        if (keep.has(event)) next.add(event);
+        else dropped.push(event);
+      }
       if (next.size !== receipt.events.size) {
         receipt.events.clear();
         for (const event of next) receipt.events.add(event);
       }
+      for (const event of dropped) {
+        if (this.displaced.get(event) === attempt) this.displaced.delete(event);
+      }
       if (!receipt.events.size) {
         // A receipt without any event association cannot prove the next
-        // invocation is the same write. Drop it so a new button saves again.
+        // invocation is the same write. Drop it, and remove any displaced
+        // index that still points at it, so a new button saves again.
         attempt.receipt = undefined;
-        if (attempt.status !== "pending") attempt.event = undefined;
+        if (attempt.status === "pending") {
+          for (const [event, value] of this.displaced) if (value === attempt) this.displaced.delete(event);
+        } else this.forget(attempt);
         continue;
       }
       if (attempt.status === "pending") continue;
@@ -266,17 +276,11 @@ export class ActionTracker {
   private trimRetired(): void {
     if (!this.assignedSlots) return;
     this.trimEventHistory();
-    const retired = new Set<Attempt>();
-    for (const attempt of this.attempts.values()) if (!this.isLive(attempt)) retired.add(attempt);
-    for (const attempt of this.displaced.values()) if (!this.isLive(attempt)) retired.add(attempt);
-    if (retired.size <= MAX_RETIRED_RECEIPTS) return;
-    const removable = [...retired]
-      .filter(attempt => attempt.status !== "pending")
-      .sort((a, b) => (a.receipt?.submission.order ?? 0) - (b.receipt?.submission.order ?? 0));
-    for (const attempt of removable) {
-      if (retired.size <= MAX_RETIRED_RECEIPTS) break;
-      this.forget(attempt);
-      retired.delete(attempt);
+    // The event budget already bounds retired history. Keep every attempt
+    // that still owns a retained event and drop only empty, settled attempts.
+    for (const attempt of [...this.attempts.values(), ...this.displaced.values()]) {
+      if (this.isLive(attempt) || attempt.status === "pending") continue;
+      if (!attempt.receipt?.events.size) this.forget(attempt);
     }
   }
 
