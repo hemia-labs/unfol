@@ -897,3 +897,100 @@ for (const renderer of ["native", "react"]) {
     expect(writes.size).toBe(2);
   });
 }
+
+for (const renderer of ["native", "react"]) {
+  test(`${renderer} preserves the registered host object as the action receiver`, async ({ page }) => {
+    await page.route("**/fixture/change", route => route.fulfill({ status: 200, body: "{}" }));
+    await page.goto(`/tests/collections.html?${renderer}&network&methodReceiver`);
+    await page.getByRole("textbox", { name: "First" }).fill("approved");
+    await page.getByRole("button", { name: "Save" }).first().click();
+    await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("success");
+    await expect(page.locator("output")).toHaveText(JSON.stringify({ id: 1, text: "approved" }));
+  });
+
+  test(`${renderer} keeps a confirmed non-retryable write when its event moves fields`, async ({ page }) => {
+    const keys: string[] = [];
+    const writes = new Map<string, unknown>();
+    let releaseRetry!: () => void;
+    const retryHeld = new Promise<void>(resolve => { releaseRetry = resolve; });
+    await page.route("**/fixture/change", async route => {
+      const key = route.request().headers()["idempotency-key"]!;
+      keys.push(key);
+      if (!writes.has(key)) writes.set(key, route.request().postDataJSON());
+      if (keys.length === 1) {
+        await retryHeld;
+        await route.abort("failed");
+      } else await route.fulfill({ status: 200, body: "{}" });
+    });
+    await page.goto(`/tests/collections.html?${renderer}&network&sharedStatus=retry&nonRetryable`);
+    const field = page.getByRole("textbox", { name: "First" });
+    const status = page.getByRole("status", { name: "Save status" }).first();
+    const save = page.getByRole("button", { name: "Save" }).first();
+    const retry = page.getByRole("button", { name: "Retry" }).first();
+    await field.fill("approved");
+    await retry.click();
+    await expect(status).toHaveText("pending");
+    await expect.poll(() => keys.length).toBe(1);
+    releaseRetry();
+    await expect(status).toHaveText("error");
+
+    await save.click();
+    await expect(status).toHaveText("success");
+    await expect(page.locator("output")).toHaveText(JSON.stringify({ id: 1, text: "approved" }));
+    expect(keys).toHaveLength(2);
+
+    await field.press("Control+F5");
+    await retry.click();
+    await page.waitForTimeout(150);
+    expect(keys).toHaveLength(2);
+    expect(writes.size).toBe(2);
+    await expect(page.locator("output")).toHaveText(JSON.stringify({ id: 1, text: "approved" }));
+  });
+}
+
+test("React does not cancel a save when Suspense hides the view", async ({ page }) => {
+  const requests: string[] = [];
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    requests.push(route.request().headers()["idempotency-key"]!);
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  const status = page.getByRole("status", { name: "Save status" }).first();
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(status).toHaveText("pending");
+  await expect.poll(() => requests.length).toBe(1);
+
+  await page.evaluate(() => (window as unknown as { suspense: { hide(): void } }).suspense.hide());
+  await expect(page.getByText("Loading view…")).toBeVisible();
+  await page.waitForTimeout(100);
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+
+  // The write finishes while the view is hidden and must appear when it returns.
+  release();
+  await page.waitForTimeout(100);
+  await page.evaluate(() => (window as unknown as { suspense: { show(): void } }).suspense.show());
+  await expect(page.getByText("Loading view…")).toBeHidden();
+  await expect(status).toHaveText("success");
+  await expect(page.locator("output")).toHaveText(JSON.stringify({ id: 1, text: "approved" }));
+});
+
+test("React cancels a pending save when the view is actually unmounted", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { suspense: { unmount(): void } }).suspense.unmount());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});

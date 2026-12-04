@@ -2117,3 +2117,23 @@ it("uses a fresh key for a non-retryable host action after an uncertain failure"
   expect(keys).toHaveLength(2);
   expect(keys[0]).not.toBe(keys[1]);
 });
+
+it("calls an action method with its registration as the receiver", () => {
+  class HostAction {
+    #owner = "host";
+    calls = 0;
+    run(_args: Record<string, unknown>, _view: View, _context?: ActionContext) {
+      this.calls++;
+      if (this.#owner !== "host") throw new Error("Missing receiver");
+    }
+  }
+  const action = new HostAction();
+  const host = document.body.appendChild(document.createElement("div"));
+  createUnfol({ components: { Stack, Button }, actions: { save: action } }).mount(host, {
+    schemaVersion: "1.2", state: { saving: "idle" }, root: { type: "Stack", children: [
+      { id: "save", type: "Button", props: { text: "Save" }, on: { press: { action: "save", status: "saving" } } },
+    ] },
+  });
+  host.querySelector("button")!.click();
+  expect(action.calls).toBe(1);
+});

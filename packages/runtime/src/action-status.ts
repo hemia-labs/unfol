@@ -463,12 +463,13 @@ export class ActionTracker {
       old.statusRemoved = false;
       return;
     }
-    // A host that forbids retries accepts a new write after an uncertain one.
+    // A host that forbids retries accepts a new write after an uncertain one,
+    // but every event that produced the same signature keeps the new receipt.
     const matching = retryable ? signatureMatch : undefined;
     const submission: Submission = matching?.submission ?? {
       signature, context: { idempotencyKey: idempotencyKey() }, order: this.version, outcome: "uncertain",
     };
-    const events = new Set(matching?.events);
+    const events = new Set((matching ?? signatureMatch)?.events);
     if (event !== undefined) events.add(event);
     const controller = new AbortController();
     const attempt: Attempt = {
@@ -494,7 +495,7 @@ export class ActionTracker {
       attempt.controller = undefined;
       // Only the latest write that may have committed can reuse its receipt.
       if (invoked && attempt.status !== "conflict" && attempt.receipt?.submission !== submission) {
-        attempt.receipt = { submission, events: new Set(event === undefined ? [] : [event]) };
+        attempt.receipt = { submission, events: new Set(events) };
       }
       if (attempt.receipt) attempt.event = attempt.receipt.events.values().next().value;
       this.version++;

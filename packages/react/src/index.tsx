@@ -294,6 +294,7 @@ type BoundaryState = { failure: Rejection | null; accepted: Frame | null };
 class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   state: BoundaryState = { failure: null, accepted: null };
   private active?: Frame;
+  private marker?: HTMLSpanElement;
 
   static getDerivedStateFromError(error: unknown) { return { failure: { error } }; }
   componentDidCatch(error: unknown) {
@@ -340,7 +341,17 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     return next.frame !== this.props.frame || next.onError !== this.props.onError || state.failure !== this.state.failure;
   }
   componentDidMount() { this.confirmFrame(); }
-  componentWillUnmount() { this.activate(undefined); }
+  componentWillUnmount() {
+    const frame = this.active;
+    const marker = this.marker;
+    if (!frame) return;
+    // React hides Suspense and Activity content by unmounting its effects while
+    // keeping its DOM and state. Cancel only after the tree is actually detached.
+    setTimeout(() => {
+      if (this.active !== frame || marker?.isConnected) return;
+      this.activate(undefined);
+    }, 0);
+  }
   getSnapshotBeforeUpdate(previous: BoundaryProps) {
     return previous.frame.view.input !== this.props.frame.view.input ? captureFocus(document) : null;
   }
@@ -356,8 +367,11 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       if (!accepted || accepted === frame || accepted.view.spec.schemaVersion !== "1.2") throw this.state.failure.error;
       frame = accepted;
     }
-    return <RenderScope key={frame.view.generation} store={frame.view.store} tree={frame.tree}
-      data={frame.data} actions={frame.actions} copyValues={frame.view.copyValues} />;
+    return <>
+      <span ref={element => { if (element) this.marker = element; }} hidden />
+      <RenderScope key={frame.view.generation} store={frame.view.store} tree={frame.tree}
+        data={frame.data} actions={frame.actions} copyValues={frame.view.copyValues} />
+    </>;
   }
 }
 
@@ -422,7 +436,7 @@ function RenderNode({ tree, state, scopePlan, store, data, actions, copyValues }
         const slot = invocation.status;
         const definition = typeof action === "function"
           ? { run: action, policy: { cancellable: false, retryable: true } }
-          : { run: action.run, policy: { cancellable: action.cancellable === true, retryable: action.retryable !== false } };
+          : { run: action.run.bind(action), policy: { cancellable: action.cancellable === true, retryable: action.retryable !== false } };
         const result = slot ? store.lifetime.tracker.run(slot, name, args, context => definition.run(args, context),
           (status, slot) => store.lifetime.current?.writeStatus(slot, status), invocation.identity, definition.policy) : definition.run(args);
         if (result) void Promise.resolve(result).catch(error => reportError(store, error, name));

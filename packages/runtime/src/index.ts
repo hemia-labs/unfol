@@ -47,7 +47,8 @@ export type Registry = {
 function actionDefinition(entry: ActionRegistration): { run: ActionHandler; policy: ActionPolicy } {
   if (typeof entry === "function") return { run: entry, policy: { cancellable: false, retryable: true } };
   return {
-    run: entry.run,
+    // Preserve the host object as the receiver of its own method.
+    run: entry.run.bind(entry),
     policy: { cancellable: entry.cancellable === true, retryable: entry.retryable !== false },
   };
 }

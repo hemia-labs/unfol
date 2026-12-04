@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { Suspense, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { UnfolView, defineReactComponent, type ReactActionHandler, type ReactComponentContext } from "@unfol/react";
 import { createUnfol, defineComponent, type ActionContext, type ActionHandler, type UISpec } from "@unfol/runtime";
@@ -69,8 +69,25 @@ const catalog = { version: "forms/2", compatibleVersions: ["forms/1"] };
 // The host can declare that an uncertain write must not reuse its key.
 const commitHandler: ActionHandler = (args, _view, context) => commit(args, context);
 const reactCommitHandler: ReactActionHandler = (args, context) => commit(args, context);
-const commitAction = mode.has("nonRetryable") ? { run: commitHandler, retryable: false } : commitHandler;
-const reactCommitAction = mode.has("nonRetryable") ? { run: reactCommitHandler, retryable: false } : reactCommitHandler;
+const domReceiver = {
+  owner: "dom",
+  run(this: { owner?: string }, args: Record<string, unknown>, _view: unknown, context?: ActionContext) {
+    if (this.owner !== "dom") throw new Error("Missing host action receiver.");
+    return commit(args, context);
+  },
+};
+const reactReceiver = {
+  owner: "react",
+  run(this: { owner?: string }, args: Record<string, unknown>, context?: ActionContext) {
+    if (this.owner !== "react") throw new Error("Missing host action receiver.");
+    return commit(args, context);
+  },
+};
+const commitAction = mode.has("methodReceiver") ? domReceiver
+  : mode.has("nonRetryable") ? { run: commitHandler, retryable: false } : commitHandler;
+const reactCommitAction = mode.has("methodReceiver") ? reactReceiver
+  : mode.has("suspense") ? { run: reactCommitHandler, cancellable: true }
+  : mode.has("nonRetryable") ? { run: reactCommitHandler, retryable: false } : reactCommitHandler;
 const dom = createUnfol({ catalog, components: {
   ObjectField: defineComponent({ props: formProps, mount({ props, writeBinding }) {
     const element = document.createElement("label");
@@ -167,6 +184,32 @@ function CommitButton({ props, emit }: Pick<ReactComponentContext, "props" | "em
   return <button ref={button} disabled={props.disabled === true}>{String(props.label ?? "Save")}</button>;
 }
 
+function Suspender({ promise }: { promise: Promise<void> }): never {
+  throw promise;
+}
+
+function SuspenseHost({ spec, data, unmount }: { spec: UISpec; data: Record<string, unknown>; unmount(): void }) {
+  const [suspended, setSuspended] = useState(false);
+  const suspension = useRef<{ promise: Promise<void>; resolve(): void } | undefined>(undefined);
+  if (!suspension.current) {
+    let resolve!: () => void;
+    const promise = new Promise<void>(done => { resolve = done; });
+    suspension.current = { promise, resolve };
+  }
+  suspenseControl = {
+    hide: () => setSuspended(true),
+    show: () => { suspension.current!.resolve(); setSuspended(false); },
+    unmount,
+  };
+  return <Suspense fallback={<p role="status">Loading view…</p>}>
+    {suspended && <Suspender promise={suspension.current.promise} />}
+    <UnfolView catalog={catalog} onError={invalid} onInvalidSpec={invalid} spec={spec} components={components} actions={{ commit: reactCommitAction }} data={data} />
+  </Suspense>;
+}
+
+type SuspenseControl = { hide(): void; show(): void; unmount(): void };
+let suspenseControl: SuspenseControl | undefined;
+
 const components = {
   BrokenPreview: defineReactComponent({ render: () => <BrokenPreview /> }),
   BrokenWidget: defineReactComponent({ render: () => <BrokenWidget /> }),
@@ -195,9 +238,16 @@ reverse.textContent = "Reverse";
 host.append(reverse, target, receipt);
 document.body.replaceChildren(host);
 async function commit(args: Record<string, unknown>, context?: ActionContext) {
+  if (mode.has("suspense") && context?.signal) {
+    context.signal.addEventListener("abort", () => {
+      (window as unknown as { suspenseAborted?: boolean }).suspenseAborted = true;
+    });
+  }
   const body = JSON.stringify(args, (_key, value) => value instanceof Map ? Object.fromEntries(value) : value);
   if (mode.has("network")) {
-    const response = await fetch("/fixture/change", { method: "POST", headers: { "Idempotency-Key": context!.idempotencyKey }, body });
+    const response = await fetch("/fixture/change", {
+      method: "POST", headers: { "Idempotency-Key": context!.idempotencyKey }, body, signal: context?.signal,
+    });
     if (response.status === 409) throw Object.assign(new Error("Save conflict."), { code: "CONFLICT" });
     if (!response.ok) throw new Error("Save failed.");
   }
@@ -280,8 +330,17 @@ if (mode.has("native")) {
 } else {
   const root = createRoot(target);
   let current = spec;
-  const render = (data: Record<string, unknown> = { queue: { records } }) => root.render(<UnfolView catalog={catalog} onError={invalid} onInvalidSpec={invalid} spec={current} components={components} actions={{ commit: reactCommitAction }} data={data} />);
+  const render = (data: Record<string, unknown> = { queue: { records } }) => root.render(mode.has("suspense")
+    ? <SuspenseHost spec={current} data={data} unmount={() => root.unmount()} />
+    : <UnfolView catalog={catalog} onError={invalid} onInvalidSpec={invalid} spec={current} components={components} actions={{ commit: reactCommitAction }} data={data} />);
   revise = (next, data) => { current = next; render(data); };
   reverse.onclick = () => { records = [...records].reverse(); render(); };
   render();
+  if (mode.has("suspense")) {
+    (window as unknown as { suspense: SuspenseControl }).suspense = {
+      hide: () => suspenseControl!.hide(),
+      show: () => suspenseControl!.show(),
+      unmount: () => suspenseControl!.unmount(),
+    };
+  }
 }

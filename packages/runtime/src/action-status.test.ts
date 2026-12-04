@@ -972,3 +972,25 @@ it("does not resubmit a confirmed write when the host disables retries", async (
   await send();
   expect(submit).toHaveBeenCalledTimes(1);
 });
+
+it("keeps event associations when a non-retryable replacement reuses the signature", async () => {
+  const tracker = new ActionTracker();
+  const keys: string[] = [];
+  const submit = vi.fn(async ({ idempotencyKey }: ActionContext) => {
+    keys.push(idempotencyKey);
+    if (keys.length === 1) throw new Error("Lost response");
+  });
+  const publish = vi.fn();
+  const send = (slot: string, event: string) =>
+    tracker.run(slot, "save", { id: 1 }, submit, publish, event, { retryable: false });
+
+  await expect(send("saving", "editor.retry.press")).rejects.toThrow("Lost response");
+  await send("saving", "editor.save.press");
+  expect(keys).toHaveLength(2);
+  expect(keys[0]).not.toBe(keys[1]);
+
+  await send("alternate", "editor.retry.press");
+  expect(submit).toHaveBeenCalledTimes(2);
+  expect(keys).toHaveLength(2);
+  expect(publish).toHaveBeenLastCalledWith("success", "alternate");
+});

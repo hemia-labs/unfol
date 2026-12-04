@@ -182,8 +182,10 @@ as its initial state.
   view or keyed row that dispatched it is disposed. A retryable action reuses its key
   after an uncertain error while that submission is the latest one in its slot
   that may have committed. Set `retryable: false` to start a new submission
-  instead. Plain function registrations are not cancellable and remain
-  retryable. Tracked arguments support primitives
+  instead. The registered object is the receiver of its `run` method. React
+  keeps cancellable work alive while Suspense or Activity only hides the tree,
+  and aborts it once the tree is removed. Plain function registrations are not
+  cancellable and remain retryable. Tracked arguments support primitives
   (except symbols), plain records, arrays, dates, maps and sets. Record field
   order is ignored. Map and set iteration order is significant. Other
   structured-cloneable types, such as typed arrays, set the slot to `error`
