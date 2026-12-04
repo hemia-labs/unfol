@@ -1,9 +1,22 @@
-import { missingRequiredProp, validateSpec, type Diagnostic, type UINode, type UISpec } from "@unfol/core";
+import { mapChildren, rebindView } from "./state-graph";
+export { sharedStateKeys } from "./state-graph";
+import { BindingIndex } from "./binding-index";
+import { snapshot } from "./host-values";
+export { snapshotValues } from "./host-values";
+import {
+  acceptsCatalog, bindingPath, fieldValue, isPlainObject, missingRequiredProp, validateSpec,
+  type BindingPath, type CatalogVersion, type Condition, type Diagnostic, type UINode, type UISpec,
+} from "@unfol/core";
+
+export { ActionTracker, type ActionContext, type ActionStatus } from "./action-status";
+
+export { replaceField, type CatalogVersion } from "@unfol/core";
 
 export type PropType = "string" | "number" | "boolean" | "array" | "object";
 
 export type MountErrorCode =
   | Diagnostic["code"]
+  | "INCOMPATIBLE_CATALOG"
   | "UNKNOWN_COMPONENT"
   | "UNKNOWN_PROP"
   | "MISSING_PROP"
@@ -51,40 +64,377 @@ export type Sources = {
 };
 
 export type NodePlan<T extends ComponentContract> = {
+  identity: readonly string[];
   node: UINode;
   component: T;
   bindings: ReadonlyMap<string, Binding>;
+  arguments: ActionArgument[];
   children: NodePlan<T>[];
   repeat?: RepeatPlan<T>;
 };
 
 export type RepeatPlan<T extends ComponentContract> = {
-  source: string;
+  identity: string;
+  source: Source;
   key: string;
   state: Sources["state"];
   template: NodePlan<T>;
   path: string;
 };
 
-type Source = {
-  kind: "state" | "data";
-  key: string;
-};
+type Source = BindingPath;
+export type ActionArgument = { source: BindingPath; route: string; name: string; event: string; action: string };
 
-export type Binding = { source: Source; route: string; contract: PropContract };
+export type Binding = { condition?: Condition; source: Source; route: string; contract: PropContract };
 
-export function parseViewSpec(input: unknown): UISpec {
+export function parseViewSpec(input: unknown, catalog?: CatalogVersion): UISpec {
   const result = validateSpec(input);
   if (!result.ok) throw new MountError(result.diagnostic);
+  assertCatalogVersion(result.spec, catalog);
   return result.spec;
 }
 
+export function assertCatalogVersion(spec: UISpec, catalog?: CatalogVersion): void {
+  if (!acceptsCatalog(spec.catalogVersion, catalog)) throw new MountError({
+    code: "INCOMPATIBLE_CATALOG", path: "catalogVersion", reference: spec.catalogVersion,
+    message: `Unsupported catalog version "${spec.catalogVersion}".`,
+  });
+}
+
 export function createSources(spec: UISpec, options: ViewSourcesOptions): Sources {
-  const state = structuredClone({ ...spec.state, ...options.state });
+  const initial = { ...spec.state, ...options.state };
+  const state = spec.schemaVersion === "1.2" ? snapshot(initial) : structuredClone(initial);
   return {
     state: Object.assign(Object.create(null), state),
     data: Object.assign(Object.create(null), options.data),
   };
+}
+
+/** Revisions share state only inside the same explicitly identified document. */
+export function sameView(a: UISpec, b: UISpec): boolean {
+  return a.schemaVersion === "1.2" && b.schemaVersion === "1.2" && !!a.id && a.id === b.id;
+}
+
+function isStateRecord(value: unknown): value is Sources["state"] {
+  return value !== null && typeof value === "object" && isPlainObject(value);
+}
+
+function stableRecordId(value: unknown): string | number | undefined {
+  if (!isStateRecord(value) || !Object.hasOwn(value, "id")) return;
+  const id = value.id;
+  if ((typeof id === "string" && id.length > 0) || (typeof id === "number" && Number.isFinite(id))) return id;
+}
+
+function matchesRecordId(proposed: unknown, live: unknown): boolean {
+  const id = stableRecordId(proposed);
+  return id === undefined || id === stableRecordId(live);
+}
+
+function entriesById(values: Iterable<unknown>) {
+  const records = new Map<string | number | undefined, Map<object, number>>();
+  for (const value of values) {
+    if (value === null || typeof value !== "object") continue;
+    const id = stableRecordId(value);
+    let group = records.get(id);
+    if (!group) records.set(id, group = new Map());
+    group.set(value, (group.get(value) ?? 0) + 1);
+  }
+  return records;
+}
+
+function retainedReferences(
+  defaults: Sources["state"], current: Sources["state"], previousDefaults: Sources["state"],
+  retainCollectionRecord: (proposed: Sources["state"], live: Sources["state"], previous: unknown, ambiguous: boolean) => void,
+  reachesEdit: (value: unknown) => boolean,
+) {
+  type Route = "direct" | "collection" | "ambiguous";
+  type Match = { proposed: object; live: object; previous: unknown; route: Route };
+  type Visits = WeakMap<object, Map<object, Set<unknown>>>;
+  const seen: Record<Route, Visits> = { direct: new WeakMap(), collection: new WeakMap(), ambiguous: new WeakMap() };
+  // The root is a state bag and can have an unrelated editable id field.
+  const candidates = new Map<object, Set<object>>([[defaults, new Set([current])]]);
+  const pending: Match[] = [{ proposed: defaults, live: current, previous: previousDefaults, route: "direct" }];
+  const unresolved: (() => void)[] = [];
+  function link(proposed: unknown, live: unknown, previous: unknown, route: Route) {
+    if (!proposed || !live || typeof proposed !== "object" || typeof live !== "object") return;
+    if (Object.getPrototypeOf(proposed) !== Object.getPrototypeOf(live) &&
+      !(isStateRecord(proposed) && isStateRecord(live))) return;
+    if (!matchesRecordId(proposed, live)) return;
+    if (route !== "ambiguous") {
+      let matches = candidates.get(proposed);
+      if (!matches) candidates.set(proposed, matches = new Set());
+      matches.add(live);
+    }
+    let visits = seen[route].get(proposed);
+    if (!visits) seen[route].set(proposed, visits = new Map());
+    let previousValues = visits.get(live);
+    if (!previousValues) visits.set(live, previousValues = new Set());
+    if (previousValues.has(previous)) return;
+    previousValues.add(previous);
+    pending.push({ proposed, live, previous, route });
+  }
+
+  function matchRecords(
+    proposed: Iterable<unknown>, live: Iterable<unknown>, previous: Iterable<unknown>, parentRoute: Route,
+    match: (proposed: object, live: object, previous: object | undefined, route: Route) => void,
+    needsValidation = reachesEdit,
+  ) {
+    const current = entriesById(live);
+    const prior = entriesById(previous);
+    const proposedGroups = entriesById(proposed);
+    for (const [id, retained] of current) {
+      const records = proposedGroups.get(id);
+      const keyless = id === undefined ? undefined : proposedGroups.get(undefined);
+      if (!records && !keyless) continue;
+      const declarations = prior.get(id);
+      const declaration = declarations?.size === 1 ? declarations.keys().next().value : undefined;
+      const unique = parentRoute !== "ambiguous" && id !== undefined && records?.size === 1 && retained.size === 1;
+      if (unique) {
+        match(records.keys().next().value!, retained.keys().next().value!, declaration, "collection");
+        if (!keyless || records.values().next().value! >= retained.values().next().value!) continue;
+      }
+      const affected = Array.from(retained).filter(([value]) => needsValidation(value));
+      if (!affected.length) continue;
+      // Resolve explicit aliases first. Unmatched declarations can constrain edits, but cannot graft a reference.
+      unresolved.push(() => {
+        const explicit = new Map<object, { declarations: object[]; count: number }>();
+        const unmatched: object[] = [];
+        let unmatchedCount = 0;
+        for (const [next, count] of records ?? []) {
+          const matches = candidates.get(next);
+          if (matches?.size !== 1) {
+            unmatched.push(next);
+            unmatchedCount += count;
+            continue;
+          }
+          const value = matches.values().next().value!;
+          let aliases = explicit.get(value);
+          if (!aliases) explicit.set(value, aliases = { declarations: [], count: 0 });
+          aliases.declarations.push(next);
+          aliases.count += count;
+        }
+        for (const [value, count] of affected) {
+          const aliases = explicit.get(value);
+          if (!unique) {
+            for (const next of aliases?.declarations ?? []) match(next, value, declaration, "ambiguous");
+            // An explicit alias only accounts for the occurrences it declares.
+            if ((aliases?.count ?? 0) < count) {
+              for (const next of unmatched) match(next, value, declaration, "ambiguous");
+            }
+          }
+          // A reference can retain a shared field after losing its ID, even in a separate collection.
+          const keyedCount = unique ? records.values().next().value! : (aliases?.count ?? 0) + unmatchedCount;
+          if (keyless && keyedCount < count) {
+            for (const next of keyless.keys()) {
+              const matches = candidates.get(next);
+              if (matches?.size === 1 && !matches.has(value)) continue;
+              match(next, value, declaration, "ambiguous");
+            }
+          }
+        }
+      });
+    }
+  }
+
+  // Visit every competing path before resolving aliases so traversal order cannot pick a draft.
+  let nextMatch = 0;
+  let nextUnresolved = 0;
+  while (nextMatch < pending.length || nextUnresolved < unresolved.length) {
+    if (nextMatch === pending.length) {
+      unresolved[nextUnresolved++]!();
+      continue;
+    }
+    const { proposed, live, previous, route } = pending[nextMatch++]!;
+    if (Array.isArray(proposed) && Array.isArray(live)) {
+      matchRecords(proposed, live, Array.isArray(previous) ? previous : [], route, link);
+    } else if (proposed instanceof Map && live instanceof Map) {
+      const prior = previous instanceof Map ? previous : undefined;
+      for (const [key, value] of proposed) {
+        if (live.has(key)) link(value, live.get(key), prior?.get(key), route === "ambiguous" ? route : "collection");
+      }
+      matchRecords(proposed.keys(), live.keys(), prior?.keys() ?? [], route, (from, to, before, entryRoute) => {
+        link(from, to, before, entryRoute);
+        link(proposed.get(from), live.get(to), before === undefined ? undefined : prior?.get(before), entryRoute);
+      }, key => reachesEdit(key) || reachesEdit(live.get(key)));
+    } else if (proposed instanceof Set && live instanceof Set) {
+      matchRecords(proposed, live, previous instanceof Set ? previous : [], route, link);
+    } else if (ArrayBuffer.isView(proposed) && ArrayBuffer.isView(live)) {
+      link(proposed.buffer, live.buffer, undefined, route);
+    } else if (proposed instanceof Error && live instanceof Error) {
+      link(fieldValue(proposed, ["cause"]), fieldValue(live, ["cause"]), fieldValue(previous, ["cause"]), route);
+    } else if (isStateRecord(proposed) && isStateRecord(live)) {
+      if (route !== "direct") retainCollectionRecord(proposed, live, previous, route === "ambiguous");
+      const prior = isStateRecord(previous) ? previous : undefined;
+      for (const [key, value] of Object.entries(proposed)) {
+        if (!Object.hasOwn(live, key)) continue;
+        if (route === "direct" && prior && (!Object.hasOwn(prior, key) || valueType(value) !== valueType(prior[key]))) continue;
+        link(value, live[key], prior?.[key], route);
+      }
+    }
+  }
+  const references = new Map<object, object>();
+  for (const [proposed, matches] of candidates) {
+    if (matches.size === 1) references.set(proposed, matches.keys().next().value!);
+  }
+  return references;
+}
+
+function reachesEditedRecord(value: unknown, editedFields: ReadonlyMap<object, unknown>): boolean {
+  const pending = [value];
+  const seen = new Set<object>();
+  for (const item of pending) {
+    if (item === null || typeof item !== "object" || seen.has(item)) continue;
+    if (editedFields.has(item)) return true;
+    seen.add(item);
+    if (item instanceof Map) for (const [key, value] of item) pending.push(key, value);
+    else if (item instanceof Set) for (const value of item) pending.push(value);
+    else if (item instanceof Error) pending.push(item.cause);
+    else if (Array.isArray(item) || isStateRecord(item)) {
+      for (const child of Object.values(item)) pending.push(child);
+    }
+  }
+  return false;
+}
+
+export function revisionState(defaults: Sources["state"], current: Sources["state"], previousDefaults = current) {
+  type RecordState = Sources["state"];
+  type Edit = { target: RecordState; key: string; value?: unknown; retainedDefaults?: unknown[]; reset?: boolean };
+  const edits: Edit[] = [];
+  const visited = new WeakMap<RecordState, Map<RecordState, Set<RecordState>>>();
+
+  function keepsField(previous: RecordState, key: string, value: unknown) {
+    return Object.hasOwn(previous, key) && valueType(value) === valueType(previous[key]);
+  }
+
+  function compare(next: RecordState, live: RecordState, previous: RecordState) {
+    // Each of these graphs can contain aliases independently of the other two.
+    let definitions = visited.get(live);
+    if (!definitions) visited.set(live, definitions = new Map());
+    let previousRecords = definitions.get(next);
+    if (!previousRecords) definitions.set(next, previousRecords = new Set());
+    if (previousRecords.has(previous)) return;
+    previousRecords.add(previous);
+    for (const key of Object.keys(previous)) {
+      if (!Object.hasOwn(next, key)) edits.push({ target: live, key });
+    }
+    for (const [key, value] of Object.entries(next)) {
+      const declared = previous[key];
+      const existing = live[key];
+      if (keepsField(previous, key, value)) {
+        if (isStateRecord(value) && isStateRecord(declared) && isStateRecord(existing)) {
+          // A new default record starts a fresh draft. A live selection only
+          // survives while the default keeps the same record identity.
+          if (stableRecordId(value) !== stableRecordId(declared)) edits.push({ target: live, key, value, reset: true });
+          else if (matchesRecordId(declared, existing) && matchesRecordId(value, existing)) {
+            compare(value, existing, declared);
+          }
+        }
+      } else edits.push({ target: live, key, value });
+    }
+  }
+
+  compare(defaults, current, previousDefaults);
+  // Keep no-op edits in a revision with changes so they can still reveal a conflict.
+  const changed = edits.some(edit => {
+    const present = Object.hasOwn(edit.target, edit.key);
+    return Object.hasOwn(edit, "value") ? !present || !Object.is(edit.target[edit.key], edit.value) : present;
+  });
+  if (!changed) return current;
+  const conflictingChange = (key: string) => new Error(`Conflicting changes to shared state field ${JSON.stringify(key)}.`);
+  const editedFields = new Map<RecordState, Edit[]>();
+  // A route can keep a field without producing its own edit.
+  for (const edit of edits) {
+    const { target, key } = edit;
+    if (!Object.hasOwn(target, key)) continue;
+    const removes = !Object.hasOwn(edit, "value");
+    if (removes || !Object.is(target[key], edit.value)) {
+      let fields = editedFields.get(target);
+      if (!fields) editedFields.set(target, fields = []);
+      fields.push(edit);
+    }
+    if (!edit.reset) for (const [definition, previousRecords] of visited.get(target)!) {
+      if (!Object.hasOwn(definition, key)) continue;
+      if (removes) throw conflictingChange(key);
+      const value = definition[key];
+      for (const previous of previousRecords) {
+        if (!keepsField(previous, key, value)) continue;
+        (edit.retainedDefaults ??= []).push(value);
+        break;
+      }
+    }
+  }
+  const graftObjects = edits.some(edit => edit.value !== null && typeof edit.value === "object");
+  let liveRecords = new Map<object, object>();
+  if (graftObjects || editedFields.size > 0) {
+    const references = retainedReferences(defaults, current, previousDefaults, (proposed, live, previous, ambiguous) => {
+      const fields = editedFields.get(live);
+      if (!fields) return;
+      for (const edit of fields) {
+        if (edit.reset) continue;
+        const { key, value } = edit;
+        if (!Object.hasOwn(proposed, key)) continue;
+        const declared = proposed[key];
+        if (!Object.hasOwn(edit, "value") || valueType(declared) !== valueType(value)) {
+          throw conflictingChange(key);
+        }
+        const retained = isStateRecord(previous) ? keepsField(previous, key, declared)
+          : ambiguous && valueType(live[key]) === valueType(declared);
+        if (retained) {
+          (edit.retainedDefaults ??= []).push(declared);
+        }
+      }
+    }, value => editedFields.size > 0 && reachesEditedRecord(value, editedFields));
+    if (graftObjects) liveRecords = references;
+  }
+  // Clone the correspondence with the graphs so new containers can point to
+  // retained drafts at any depth without changing either accepted snapshot.
+  const pending = structuredClone({ current, edits, liveRecords });
+  const grafted = new WeakMap<object, object>();
+  function graft(value: unknown): unknown {
+    if (!value || typeof value !== "object") return value;
+    const retained = pending.liveRecords.get(value) ?? grafted.get(value);
+    if (retained) return retained;
+    if (ArrayBuffer.isView(value)) {
+      const buffer = pending.liveRecords.get(value.buffer);
+      if (buffer instanceof ArrayBuffer && buffer !== value.buffer) {
+        const view = rebindView(value, buffer);
+        grafted.set(value, view);
+        return view;
+      }
+    }
+    grafted.set(value, value);
+    mapChildren(value, graft);
+    return value;
+  }
+  const remove = Symbol("remove");
+  const changes = new Map<RecordState, Map<string, unknown>>();
+  for (const edit of pending.edits) {
+    let value = Object.hasOwn(edit, "value") ? graft(edit.value) : remove;
+    if (edit.retainedDefaults && !edit.reset) {
+      const live = edit.target[edit.key];
+      if (!Object.is(live, value) && edit.retainedDefaults.some(retained => !Object.is(graft(retained), value))) {
+        throw conflictingChange(edit.key);
+      }
+      value = live;
+    }
+    let fields = changes.get(edit.target);
+    if (!fields) changes.set(edit.target, fields = new Map());
+    if (fields.has(edit.key) && !Object.is(fields.get(edit.key), value)) {
+      throw conflictingChange(edit.key);
+    }
+    fields.set(edit.key, value);
+  }
+  for (const [target, fields] of changes) {
+    for (const [key, value] of fields) {
+      if (value === remove) delete target[key];
+      else Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+    }
+  }
+  return pending.current;
+}
+
+export function nodeIdentity(node: UINode, index: number) {
+  return JSON.stringify([node.type, node.id ?? index]);
 }
 
 /** Resolves every component, binding and handler before anything is mounted. */
@@ -94,6 +444,7 @@ export function planTree<T extends ComponentContract>(
   registry: { components: Readonly<Record<string, T>>; actions?: Readonly<Record<string, unknown>> },
   path = "root",
   deferRecordData = false,
+  identity: readonly string[] = [nodeIdentity(node, 0)],
 ): NodePlan<T> {
   const { components, actions } = registry;
   const component = Object.hasOwn(components, node.type) ? components[node.type] : undefined;
@@ -108,7 +459,7 @@ export function planTree<T extends ComponentContract>(
 
   assertProps(node, component, path);
   const bindings = planBindings(node, component, sources, path, deferRecordData);
-  assertHandlers(node, component, sources, actions, path, deferRecordData);
+  const args = planArguments(node, component, sources, actions, path, deferRecordData);
 
   const children = node.children ?? [];
   if ((children.length > 0 || node.repeat) && !component.acceptsChildren) {
@@ -125,17 +476,21 @@ export function planTree<T extends ComponentContract>(
     const state = node.repeat.state ?? {};
     const repeatPath = `${path}.repeat`;
     repeat = {
-      source: node.repeat.from.slice("data.".length), key: node.repeat.key, state, path: repeatPath,
+      identity: JSON.stringify([node.repeat.from, node.repeat.key, nodeIdentity(node.repeat.template, 0)]),
+      source: repeatSource(node.repeat.from, deferRecordData, repeatPath), key: node.repeat.key, state, path: repeatPath,
       template: planTree(node.repeat.template, { state, data: {} }, registry, `${repeatPath}.template`, true),
     };
-    if (!deferRecordData) resolveRows(repeat, sources.data[repeat.source]);
+    if (!deferRecordData) resolveRows(repeat, readSource(repeat.source, sources).value);
   }
   return {
+    identity,
     node,
     component,
     bindings,
+    arguments: args,
     repeat,
-    children: children.map((child, index) => planTree(child, sources, registry, `${path}.children[${index}]`, deferRecordData)),
+    children: children.map((child, index) => planTree(child, sources, registry, `${path}.children[${index}]`, deferRecordData,
+      [...identity, nodeIdentity(child, index)])),
   };
 }
 
@@ -184,22 +539,28 @@ function planBindings(
   const declared = component.props ?? {};
   const bindings = new Map<string, Binding>();
 
-  for (const [prop, route] of Object.entries(node.bind ?? {})) {
+  for (const prop of new Set([...Object.keys(node.bind ?? {}), ...Object.keys(node.conditions ?? {})])) {
+    const condition = Object.hasOwn(node.conditions ?? {}, prop) ? node.conditions![prop] : undefined;
+    const route = condition?.from ?? node.bind![prop]!;
+    const location = `${path}.${condition ? "conditions" : "bind"}.${prop}`;
     const contract = Object.hasOwn(declared, prop) ? declared[prop] : undefined;
     if (!contract) {
       throw new MountError({
         code: "UNKNOWN_PROP",
-        path: `${path}.bind.${prop}`,
+        path: location,
         reference: prop,
         message: `Component "${node.type}" does not declare a "${prop}" prop.`,
       });
     }
 
-    const source = parseSource(route);
+    if (condition && (contract.type !== "boolean" || contract.editable || Object.hasOwn(node.bind ?? {}, prop))) {
+      throw new MountError({ code: "INVALID_BINDING", path: location, reference: prop, message: "A condition requires a read-only boolean prop with no other binding." });
+    }
+    const source = bindingPath(route, deferRecordData);
     if (!source) {
       throw new MountError({
         code: "INVALID_BINDING",
-        path: `${path}.bind.${prop}`,
+        path: location,
         reference: route,
         message: `Prop "${prop}" of "${node.type}" has invalid route "${route}". Use "state.<field>" or "data.<field>".`,
       });
@@ -207,14 +568,14 @@ function planBindings(
     if (contract.editable && source.kind !== "state") {
       throw new MountError({
         code: "INVALID_BINDING",
-        path: `${path}.bind.${prop}`,
+        path: location,
         reference: route,
         message: `Editable prop "${prop}" of "${node.type}" must bind to state, not "${route}".`,
       });
     }
 
     if (deferRecordData && source.kind === "data") {
-      bindings.set(prop, { source, route, contract });
+      bindings.set(prop, { source, route, contract, condition });
       continue;
     }
 
@@ -222,35 +583,44 @@ function planBindings(
     if (!resolved.found) {
       throw new MountError({
         code: "INVALID_BINDING",
-        path: `${path}.bind.${prop}`,
+        path: location,
         reference: route,
         message: `Prop "${prop}" of "${node.type}" binds to missing route "${route}".`,
       });
     }
 
     const actual = valueType(resolved.value);
-    if (actual !== contract.type) {
+    const expected = condition ? typeof condition.equals : contract.type;
+    if (actual !== expected) {
       throw new MountError({
         code: "INVALID_BINDING",
-        path: `${path}.bind.${prop}`,
+        path: location,
         reference: route,
-        message: `Prop "${prop}" of "${node.type}" expects ${contract.type} from "${route}", received ${actual}.`,
+        message: `Prop "${prop}" of "${node.type}" expects ${expected} from "${route}", received ${actual}.`,
       });
     }
-    bindings.set(prop, { source, route, contract });
+    bindings.set(prop, { source, route, contract, condition });
   }
   return bindings;
 }
 
-function assertHandlers(
+function validateStatus(slot: string | undefined, state: Sources["state"], path: string, event: string) {
+  if (slot && (!Object.hasOwn(state, slot) || typeof state[slot] !== "string")) {
+    throw new MountError({ code: "INVALID_BINDING", path: `${path}.on.${event}.status`, reference: slot, message: "Action status requires a declared string state field." });
+  }
+}
+
+function planArguments(
   node: UINode,
   component: ComponentContract,
   sources: Sources,
   actions: Readonly<Record<string, unknown>> | undefined,
   path: string,
   deferRecordData: boolean,
-): void {
+): ActionArgument[] {
+  const args: ActionArgument[] = [];
   for (const [event, handler] of Object.entries(node.on ?? {})) {
+    validateStatus(handler.status, sources.state, path, event);
     if (!component.events?.includes(event)) {
       throw new MountError({
         code: "UNKNOWN_EVENT",
@@ -270,9 +640,8 @@ function assertHandlers(
     }
 
     for (const [name, arg] of Object.entries(handler.args ?? {})) {
-      const source = parseSource(arg.from);
-      if (deferRecordData && source?.kind === "data") continue;
-      if (!readSource(source, sources).found) {
+      const source = bindingPath(arg.from, deferRecordData);
+      if (!source || (!(deferRecordData && source.kind === "data") && !readSource(source, sources).found)) {
         throw new MountError({
           code: "UNKNOWN_SOURCE",
           path: `${path}.on.${event}.args.${name}`,
@@ -280,8 +649,10 @@ function assertHandlers(
           message: `Argument "${name}" of "${handler.action}" references missing route "${arg.from}".`,
         });
       }
+      args.push({ source, route: arg.from, name, event, action: handler.action });
     }
   }
+  return args;
 }
 
 /** A typed identity keeps numeric and text keys distinct in both renderers. */
@@ -306,37 +677,37 @@ export function keyedRecords(items: unknown, key: string, path = "collection"): 
 
 export function resolveRows<T extends ComponentContract>(repeat: RepeatPlan<T>, items: unknown) {
   const records = keyedRecords(items, repeat.key, repeat.path);
-  for (const [key, data] of records) validateRecord(repeat.template, data, `${repeat.path}[${key}]`);
+  for (const [key, data] of records) validateRecord(repeat.template, "data", { data, state: repeat.state }, `${repeat.path}[${key}]`);
   return records;
 }
 
-function validateRecord<T extends ComponentContract>(plan: NodePlan<T>, data: Sources["data"], path: string) {
+/** A nested repeat starts a separate state scope for each of its own records. */
+export function validateRecord(plan: NodePlan<ComponentContract>, kind: keyof Sources, sources: Sources, path: string) {
   for (const [prop, binding] of plan.bindings) {
-    if (binding.source.kind === "data") {
-      const key = binding.source.key;
-      if (!Object.hasOwn(data, key) || valueType(data[key]) !== binding.contract.type) {
-        throw new MountError({ code: "INVALID_BINDING", path: `${path}.bind.${prop}`, reference: binding.route,
-          message: `Expected ${binding.contract.type} at "${binding.route}" for "${plan.node.type}".` });
-      }
+    if (binding.source.kind !== kind) continue;
+    if (valueType(readSource(binding.source, sources).value) !== bindingInputType(binding)) {
+      throw new MountError({ code: "INVALID_BINDING", path: `${path}.${binding.condition ? "conditions" : "bind"}.${prop}`, reference: binding.route,
+        message: `Expected ${bindingInputType(binding)} at "${binding.route}" for "${plan.node.type}".` });
     }
   }
-  for (const [event, handler] of Object.entries(plan.node.on ?? {})) {
-    for (const [name, arg] of Object.entries(handler.args ?? {})) {
-      const source = parseSource(arg.from);
-      if (source?.kind === "data" && !Object.hasOwn(data, source.key)) {
-        throw new MountError({ code: "UNKNOWN_SOURCE", path: `${path}.on.${event}.args.${name}`,
-          reference: arg.from, message: `Missing action argument source "${arg.from}".` });
-      }
+  for (const arg of plan.arguments) {
+    if (arg.source.kind === kind && !readSource(arg.source, sources).found) {
+      throw new MountError({ code: "UNKNOWN_SOURCE", path: `${path}.on.${arg.event}.args.${arg.name}`,
+        reference: arg.route, message: `Missing action argument source "${arg.route}".` });
     }
   }
-  for (const [index, child] of plan.children.entries()) validateRecord(child, data, `${path}.children[${index}]`);
-  if (plan.repeat) resolveRows(plan.repeat, Object.hasOwn(data, plan.repeat.source) ? data[plan.repeat.source] : undefined);
+  if (kind === "state") {
+    for (const [event, handler] of Object.entries(plan.node.on ?? {})) validateStatus(handler.status, sources.state, path, event);
+  }
+  for (const [index, child] of plan.children.entries()) validateRecord(child, kind, sources, `${path}.children[${index}]`);
+  if (kind === "data" && plan.repeat) resolveRows(plan.repeat, readSource(plan.repeat.source, sources).value);
 }
 
 export function resolveProps(plan: NodePlan<ComponentContract>, sources: Sources): Record<string, unknown> {
   const props = { ...(plan.node.props ?? {}) };
-  for (const [prop, { source }] of plan.bindings) {
-    props[prop] = sources[source.kind][source.key];
+  for (const [prop, { source, condition }] of plan.bindings) {
+    const value = readSource(source, sources).value;
+    props[prop] = condition ? (value === condition.equals) !== !!condition.negate : value;
   }
   return props;
 }
@@ -357,13 +728,74 @@ export function editableBindingKey(plan: NodePlan<ComponentContract>, prop: stri
   return binding.source.key;
 }
 
+export function editableBinding(plan: NodePlan<ComponentContract>, prop: string, value: unknown): BindingPath {
+  editableBindingKey(plan, prop, value);
+  return plan.bindings.get(prop)!.source;
+}
+
+function bindingInputType(binding: Binding) {
+  return binding.condition ? typeof binding.condition.equals : binding.contract.type;
+}
+
 export function assertDataBindingValue(plan: NodePlan<ComponentContract>, prop: string, binding: Binding, value: unknown): void {
-  const actual = valueType(value);
-  if (actual !== binding.contract.type) {
+  const actual = valueType(fieldValue(value, binding.source.fields));
+  if (actual !== bindingInputType(binding)) {
     throw new Error(
-      `Prop "${prop}" of "${plan.node.type}" expects ${binding.contract.type} from "${binding.route}", received ${actual}.`,
+      `Prop "${prop}" of "${plan.node.type}" expects ${bindingInputType(binding)} from "${binding.route}", received ${actual}.`,
     );
   }
+}
+
+type StateChecks = BindingIndex<(value: unknown) => void>;
+const checksByPlan = new WeakMap<NodePlan<ComponentContract>, StateChecks>();
+
+function indexStateBindings(root: NodePlan<ComponentContract>) {
+  const index: StateChecks = new BindingIndex();
+  function add(source: Binding["source"], check: (value: unknown) => void) {
+    if (source.kind !== "state") return;
+    index.add(source, check);
+  }
+  function visit(plan: NodePlan<ComponentContract>) {
+    for (const [prop, binding] of plan.bindings) add(binding.source, value => assertDataBindingValue(plan, prop, binding, value));
+    for (const arg of plan.arguments) add(arg.source, value => actionArgumentValue(arg, value));
+    for (const child of plan.children) visit(child);
+    // A repeat template owns a separate state and validation index.
+  }
+  visit(root);
+  return index;
+}
+
+export function validateStateBindings(plan: NodePlan<ComponentContract>, key: string, value: unknown, fields: readonly string[] = []): void {
+  let checks = checksByPlan.get(plan);
+  if (!checks) {
+    checks = indexStateBindings(plan);
+    checksByPlan.set(plan, checks);
+  }
+  checks.visit(key, fields, check => check(value));
+}
+
+const missingSource = Symbol("missing source");
+
+function actionIdentity(plan: NodePlan<ComponentContract>, event: string) {
+  return JSON.stringify([plan.identity, event]);
+}
+
+const slotsByPlan = new WeakMap<NodePlan<ComponentContract>, ReadonlyMap<string, string>>();
+
+export function trackedActionSlots(plan: NodePlan<ComponentContract>): ReadonlyMap<string, string> {
+  const cached = slotsByPlan.get(plan);
+  if (cached) return cached;
+  const slots = new Map<string, string>();
+  function visit(node: NodePlan<ComponentContract>) {
+    for (const [event, handler] of Object.entries(node.node.on ?? {})) {
+      if (handler.status) slots.set(actionIdentity(node, event), handler.status);
+    }
+    // Repeat templates have their own action tracker for each row.
+    for (const child of node.children) visit(child);
+  }
+  visit(plan);
+  slotsByPlan.set(plan, slots);
+  return slots;
 }
 
 export function resolveAction<T>(
@@ -377,37 +809,89 @@ export function resolveAction<T>(
   const handler = handlers[event]!;
 
   const args: Record<string, unknown> = {};
-  for (const [name, arg] of Object.entries(handler.args ?? {})) {
-    const resolved = readSource(parseSource(arg.from), sources);
-    if (!resolved.found) {
-      throw new Error(`Argument "${name}" of "${handler.action}" references missing route "${arg.from}".`);
-    }
-    args[name] = resolved.value;
+  for (const arg of plan.arguments) {
+    if (arg.event !== event) continue;
+    const record = sources[arg.source.kind];
+    args[arg.name] = actionArgumentValue(arg, Object.hasOwn(record, arg.source.key) ? record[arg.source.key] : missingSource);
   }
 
   const action = actions && Object.hasOwn(actions, handler.action) ? actions[handler.action] : undefined;
   if (!action) throw new Error(`Action "${handler.action}" is not registered.`);
-  return { name: handler.action, action, args };
+  return { name: handler.action, action, args, status: handler.status,
+    identity: handler.status ? actionIdentity(plan, event) : undefined };
 }
 
-function parseSource(route: string): Source | null {
-  const [kind, key, ...rest] = route.split(".");
-  if ((kind !== "state" && kind !== "data") || !key || rest.length > 0) return null;
-  return { kind, key };
+export function actionArgumentValue(arg: ActionArgument, value: unknown) {
+  const result = fieldValue(value, arg.source.fields, missingSource);
+  if (result === missingSource) throw new Error(`Argument "${arg.name}" of "${arg.action}" references missing route "${arg.route}".`);
+  return result;
 }
 
-function readSource(
-  source: Source | null,
-  sources: Sources,
-): { found: boolean; value?: unknown } {
-  if (!source) return { found: false };
-  const values = sources[source.kind];
-  if (!Object.hasOwn(values, source.key)) return { found: false };
-  return { found: true, value: values[source.key] };
+function repeatSource(route: string, inRecord: boolean, path: string): Source {
+  const source = bindingPath(route, inRecord);
+  if (!source || source.kind !== "data") throw new MountError({ code: "INVALID_BINDING", path: `${path}.from`, reference: route, message: `Invalid collection source "${route}".` });
+  return source;
+}
+
+export function readSource(source: Source | undefined, sources: Sources): { found: boolean; value?: unknown } {
+  if (!source || !Object.hasOwn(sources[source.kind], source.key)) return { found: false };
+  const value = fieldValue(sources[source.kind][source.key], source.fields, missingSource);
+  return value === missingSource ? { found: false } : { found: true, value };
 }
 
 function valueType(value: unknown): string {
   if (value === null) return "null";
   if (Array.isArray(value)) return "array";
   return typeof value;
+}
+
+function focusIdentity(element: Element): string | undefined {
+  if (element.id) return JSON.stringify(["id", element.id]);
+  const name = element.getAttribute("name");
+  const labelledBy = element.getAttribute("aria-labelledby")?.trim();
+  const labels = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement ||
+    element instanceof HTMLSelectElement || element instanceof HTMLButtonElement ? element.labels : null;
+  const label = element.getAttribute("aria-label") ||
+    Array.from(labels ?? [], item => item.textContent.trim()).join(" ");
+  if (name || labelledBy || label) return JSON.stringify([name, labelledBy, labelledBy ? null : label, element.getAttribute("type")]);
+}
+
+function uniqueFocusMatch(root: Element, tag: string, identity: string) {
+  const elements = root.getElementsByTagName(tag);
+  let match = root.localName === tag && focusIdentity(root) === identity ? root : undefined;
+  for (const candidate of elements) {
+    if (focusIdentity(candidate) !== identity) continue;
+    if (match) return undefined;
+    match = candidate;
+  }
+  return match;
+}
+
+/** A keyed DOM move can blur an input in hosts without state-preserving moves. */
+export function captureFocus(container: Element | Document, replacingHost = false) {
+  const doc = container.ownerDocument ?? (container as Document);
+  const element = doc.activeElement;
+  if (!(element instanceof HTMLElement) || !container.contains(element)) return () => {};
+  const input = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement ? element : undefined;
+  const start = input?.selectionStart;
+  const end = input?.selectionEnd;
+  const direction = input?.selectionDirection;
+  const host = replacingHost && container instanceof Element ? container : undefined;
+  const identity = host ? focusIdentity(element) : undefined;
+  const uniqueIdentity = host && identity && uniqueFocusMatch(host, element.localName, identity) === element ? identity : undefined;
+  return (replacement?: Element) => {
+    let target: Element | undefined = element;
+    if (!element.isConnected && replacement) {
+      // An inserted sibling can occupy the old position. Transfer a caret only to the same control.
+      if (uniqueIdentity) target = uniqueFocusMatch(replacement, element.localName, uniqueIdentity);
+      else if (!identity && host === element && replacement.localName === element.localName && !focusIdentity(replacement)) target = replacement;
+      else return;
+    }
+    if (!(target instanceof HTMLElement) || !target.isConnected || (doc.activeElement !== doc.body && doc.activeElement !== target)) return;
+    if (doc.activeElement !== target) target.focus({ preventScroll: true });
+    if ((target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) &&
+        start != null && end != null && target.selectionStart != null) {
+      target.setSelectionRange(start, end, direction ?? undefined);
+    }
+  };
 }

@@ -31,10 +31,10 @@ const errors: SearchError[] = [];
 const errorsElement = document.querySelector<HTMLDivElement>("#two-views-errors")!;
 let calls = 0;
 
-const knownRows: Record<string, OrderRow[]> = {
-  "A-17": [{ orderNumber: "A-17", status: "Preparing" }],
-  "B-22": [{ orderNumber: "B-22", status: "In transit" }],
-};
+const knownRows = new Map<string, OrderRow[]>([
+  ["A-17", [{ orderNumber: "A-17", status: "Preparing" }]],
+  ["B-22", [{ orderNumber: "B-22", status: "In transit" }]],
+]);
 
 function renderErrors(): void {
   errorsElement.hidden = errors.length === 0;
@@ -63,7 +63,7 @@ function search(query: string): Promise<unknown> {
 
   if (!manual) {
     return new Promise((resolve) => {
-      setTimeout(() => resolve(knownRows[query] ?? []), 200);
+      setTimeout(() => resolve(knownRows.get(query) ?? []), 200);
     });
   }
 

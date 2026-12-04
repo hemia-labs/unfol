@@ -80,8 +80,8 @@ write an editable prop to view state and `emit` to dispatch a spec event.
 
 Pass the spec, components, and actions to `<UnfolView />`. Supply current
 host data through its `data` prop. Update it with a new object containing
-all data fields used by the spec. Keep the spec object stable for the
-lifetime of a view. A new spec object starts a new view. Components keep
+all data fields used by the spec. A new spec object with the same schema
+1.2 document ID revises the mounted view. Other spec changes start a new view. Components keep
 their React identity during data updates, including the sample input’s focus.
 
 See the [React search example](apps/playground/src/react-demo.tsx) and
@@ -126,6 +126,81 @@ Register the array's item shape, including its key field, in the Generator's
 bindings and action arguments against the item and its local state. Schema
 `1.0` views continue to run. React applications that supply an individual row
 spec directly can also use the existing `UnfolCollection` helper.
+
+## Compose and revise forms with schema 1.2
+
+Bindings can read nested object fields such as `data.customer.name`. Inside a
+`repeat` template, `item.customer.name` reads the current record and
+`state.form.draft` reads or edits that record's draft. Declare the initial
+state fields and describe nested data fields in the Generator's `dataShape`.
+
+A catalog component can expose read-only boolean props such as `hidden` and
+`disabled`. A condition compares a binding with a string, number, or boolean.
+Set `negate: true` to invert the comparison. The component applies the result
+to its native control. This example enables submission after the user enters
+a draft. The repeat template declares `{ form: { draft: "" }, saving: "idle" }`
+as its initial state.
+
+```json
+{
+  "id": "save",
+  "type": "Button",
+  "conditions": { "disabled": { "from": "state.form.draft", "equals": "" } },
+  "on": { "press": {
+    "action": "orders.update",
+    "status": "saving",
+    "args": { "id": { "from": "item.id" }, "draft": { "from": "state.form.draft" } }
+  } }
+}
+```
+
+- **Revisions.** Give the document an `id` and moving siblings unique node
+  IDs. Pass a revised spec to `view.updateSpec(next)` in DOM or to the
+  `spec` prop on `UnfolView` in React. Siblings retain their identity under
+  the same parent and component type. Removing a collection disposes its
+  record state. Revisions check new bindings, conditions and action arguments
+  against each retained row's current draft. Invalid revisions leave the accepted view active. DOM throws
+  the diagnostic and React reports it through `onInvalidSpec`. If a React
+  component throws during render or layout effect setup for a revision, the adapter restores the
+  last committed view and its Unfol drafts. React can remount host components
+  during recovery, so bind drafts that must survive to Unfol state. A change to the data, catalog,
+  components or actions retries a rejected spec, including the same spec object.
+  DOM hosts can pass `onCleanupError(error, { view, revision })` to
+  `createUnfol` through its options. The revision value is `"committed"`
+  when retiring old components and `"rejected"` when discarding a proposal.
+  The runtime logs cleanup errors by default.
+- **Action state.** The optional `status` names a string field in the current
+  scope. Bind a status message to that field to show `pending`, `success`,
+  `conflict`, or `error`. Each slot accepts one pending submission and
+  coalesces a repeated successful submission with identical arguments. An
+  event retained across a revision carries its history when it switches
+  status fields. For a tracked action the DOM handler receives `(args, view, context)` and
+  the React handler receives `(args, context)`. Pass
+  `context.idempotencyKey` to the server. A retry after an uncertain error
+  reuses the key while that submission is the latest one in its slot that
+  may have committed. Tracked arguments support primitives
+  (except symbols), plain records, arrays, dates, maps and sets. Record field
+  order is ignored. Map and set iteration order is significant. Other
+  structured-cloneable types, such as typed arrays, set the slot to `error`
+  before dispatch. An error with `code: "CONFLICT"`
+  signals a conflict. The backend enforces authorization and deduplication
+  and owns recovery across reloads. Receipts for events still present in the
+  plan and pending submissions are always retained. The tracker keeps at most
+  the 64 most recently retired event identities across the scope, so replacing
+  editors cannot grow the history without bound. A receipt that loses every
+  event association is discarded, so a new button cannot reuse it.
+- **Catalog upgrades.** Give the Generator catalog a `version`. Generated
+  1.2 specs record it as `catalogVersion`. Supply the runtime registry or
+  React view with `catalog: { version: "forms/2", compatibleVersions: ["forms/1"] }`
+  to accept older tools explicitly. Use
+  `validateSavedView(spec, { catalog, dataShape })` from `@unfol/generator`
+  to revalidate a saved tool against today's catalog and actions before
+  mounting. This API runs without a model. The host migrates breaking changes.
+- **Catalog constraints.** A Generator component can declare
+  `constraints: [{ fields: "metrics", records: "readings" }]`. Each entry
+  in the string array bound to `metrics` must name a field in the declared
+  or literal records. In schema 1.2, declare this rule for table columns
+  explicitly. Schemas 1.0 and 1.1 retain their existing Table convention.
 
 ## Run the Fevex sales dashboard
 
@@ -186,7 +261,13 @@ To run the Chromium acceptance suite against the two checkouts, run `pnpm test:e
 
 ## Runtime behavior
 
-Each mount copies its initial state with `structuredClone`. Supply cloneable values in `state`, including when overriding it in the mount options. The runtime resolves binding routes during mount and refreshes the components that use the changed keys.
+Each mount copies its initial state with `structuredClone`. Nested edits preserve cycles and shared references in host state. A revision applies default field changes to a retained record with a compatible ID. A new reference to a retained draft resolves to the current draft. New binary views over a retained buffer preserve their offset and length mode. If an empty `DataView` comes from a resizable buffer with no room to grow and the retained buffer could expose more bytes, the runtime rejects the revision because the two length modes are indistinguishable on the source. Within arrays and sets, records are matched by a unique string or finite numeric `id`. Maps use their keys, including unique IDs on record keys. An unmatched reference or one with several live candidates keeps the value supplied by the revision. A revision that would merge distinct map keys or set members is rejected, so the last accepted state remains available. The DOM runtime also snapshots structured host data at mount and on each `updateData()` call. Schema 1.2 requires structured-cloneable data backed by private memory. Both renderers reject shared buffers and views backed by them, including inside collections. React snapshots each incoming data object. Pass a new data object to update a React view. A rejected patch preserves the last accepted snapshot for both rendering and action arguments, even when the host reuses a mutable object. Schemas 1.0 and 1.1 pass a host value by reference if cloning it would lose an opaque object, such as a class instance. Binary values reachable through the own data properties of an opaque object retain their common backing buffer. An action argument can read a field explicitly set to `undefined`. A missing source field raises a validation error.
+
+In schema 1.2 both renderers snapshot structured values passed to `writeBinding`, components and action handlers. An editor can reuse its draft object across writes. When a DOM editor restores a draft during mounting, `writeBinding` validates the edit against all bindings and action arguments in that view or row. Each editor receives the final restored props before the view or newly added row becomes available. An editor inserted by a revision can restore a draft in the proposed state, including when another initializer enables it. If the revision fails, the previous draft and controls remain available. A mount-only component can run its initializer again when it receives new props. Its synchronous restoration runs once per logical editor. A rejected edit leaves the last accepted value available to subsequent actions.
+
+A DOM component can implement `update(props)` to refresh its element in place. When a binding changes on a component that only implements `mount`, the runtime mounts a replacement and moves its Unfol children and keyed rows into it. If the old component throws during cleanup, `onCleanupError` receives the error with `revision: "committed"`.
+
+Give each editable control in a composite mount-only component a stable ID, name or accessible label. The runtime restores focus and selection when the control can be uniquely identified across the replacement.
 
 If a component throws while rendering a data patch, `updateData()` propagates the error and the runtime pauses action dispatch for that view. A successful `updateData()` call retries the pending renders and resumes dispatch. Another mount cannot replace a view in the same container while a mount is already in progress.
 
@@ -220,8 +301,11 @@ text children. Each update changes a shared data binding on every text
 child. The report includes the median and the 95th percentile for
 synchronous mount and update times. It excludes browser startup, paint,
 and the DOM checks that verify the result. GitHub Actions includes these
-measurements in the job summary. CI checks rendering and cleanup while
-reporting timings without fixed cutoffs for shared runners.
+measurements in the job summary. The second scenario mounts two views of 1,000 keyed inputs, edits one draft
+and patches one record. CI verifies one component update per operation,
+focus, isolated drafts and cleanup. The budget is 16 ms p95 for each
+single-row operation and 20 KiB gzip for the runtime. The report also
+includes the change in JavaScript heap usage after garbage collection.
 
 ## Community
 

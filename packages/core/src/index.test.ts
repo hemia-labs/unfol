@@ -57,6 +57,18 @@ describe("validateSpec", () => {
     });
   });
 
+  it("reports an invalid spec when reading its version, nested fields or parsed values throws", () => {
+    const unreadable = () => { throw new Error("Cannot inspect input"); };
+    const inputs = [
+      new Proxy(spec, { getOwnPropertyDescriptor: unreadable }),
+      { ...spec, state: new Proxy({}, { ownKeys: unreadable }) },
+      new Proxy(spec, { get: unreadable }),
+    ];
+    for (const input of inputs) {
+      expect(validateSpec(input)).toMatchObject({ ok: false, diagnostic: { code: "INVALID_SPEC", path: "" } });
+    }
+  });
+
   it("preserves JSON literals and accepts omitted optional fields", () => {
     const state = { values: [0, false, null, { text: "A-17" }] };
     const input = { ...spec, state, id: undefined };
@@ -107,4 +119,11 @@ describe("schema 1.1 collections", () => {
   it.each([{ from: "state.tasks" }, { from: "data.tasks.subset" }, { key: "" }, { template: {} }])("rejects malformed collections", (change) => {
     expect(validateSpec({ ...collection, root: { ...collection.root, repeat: { ...repeat, ...change } } }).ok).toBe(false);
   });
+});
+
+it("rejects duplicate sibling identities before mounting a revision", () => {
+  const input = { schemaVersion: "1.2", root: { type: "Group", children: [
+    { type: "Label", id: "customer" }, { type: "Field", id: "customer" },
+  ] } };
+  expect(validateSpec(input)).toMatchObject({ ok: false, diagnostic: { path: "root.children[1].id" } });
 });

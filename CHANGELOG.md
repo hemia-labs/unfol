@@ -6,6 +6,10 @@ This file records user-facing changes to Unfol. The project is in development an
 
 ### Added
 
+- Schema 1.2 adds nested bindings, conditional boolean props and opt-in action status with idempotency keys.
+- DOM and React support incremental revisions with stable sibling IDs. Catalog authors can version saved tools and declare field constraints.
+- The Chromium benchmark covers a single-row edit and data patch across two independent 1,000-input views.
+
 - The ERP playground can start a review with Fevex's OpenAI agent and resume it after a reload.
 
 - Schema 1.1 keyed collections with per-record state, Generator validation, and native DOM and React rendering. Existing 1.0 specs remain supported.
@@ -18,6 +22,17 @@ This file records user-facing changes to Unfol. The project is in development an
 
 ### Fixed
 
+- Reset a state draft when a revision changes its record ID, so a save cannot pair a new record with the previous draft.
+- Rolled back a DOM edit whose render failed before a later save could publish it.
+- Preserved pending and completed action results for reused React rows, including nested rows and action argument alias identity.
+- Stopped reusing React rows with binary values or sparse-array changes so actions receive the current snapshot.
+- Kept a confirmed action status authoritative when its first render failed, so a later data refresh can surface it.
+- Bounded retired action receipts in both active and displaced histories, kept a receipt while any of its events remains visible, and re-trimmed after retired pending actions settled.
+- Bounded retired event identities across the scope by retirement time, applying the budget only to retired events so active displaced entries cannot evict them.
+- Preserved the retirement date of pending events until their result enters the normal history.
+- Dropped receipts that lost every event association, including their displaced indexes, so a new button saves again.
+- Kept old attempts that retired most recently even when newer submissions existed, so restoring their events reuses the key.
+- Reused unchanged React keyed rows without re-rendering the whole list.
 - Isolated initial state between mounts and guarded container replacement against nested mounts.
 - Blocked action dispatch while components recover from a failed render and ignored action errors from disposed views.
 - Ignored stale order search results and preserved the prior rows when the host receives an invalid batch.

@@ -1,6 +1,8 @@
 import * as v from "valibot";
 
-export const SUPPORTED_SCHEMA_VERSION = "1.1";
+export { bindingPath, fieldTarget, fieldValue, replaceField, type BindingPath } from "./bindings";
+
+export const SUPPORTED_SCHEMA_VERSION = "1.2";
 
 const MAX_SPEC_DEPTH = 64;
 const MAX_SPEC_VALUES = 50_000;
@@ -8,11 +10,16 @@ const MAX_SPEC_CHARACTERS = 1_000_000;
 const objectConstructor = Function.prototype.toString.call(Object);
 
 export type UIAction = {
+  status?: string;
   action: string;
   args?: Record<string, { from: string }>;
 };
 
+export type Condition = { from: string; equals: string | number | boolean; negate?: boolean };
+
 export type UINode = {
+  id?: string;
+  conditions?: Record<string, Condition>;
   type: string;
   props?: Record<string, unknown>;
   bind?: Record<string, string>;
@@ -29,7 +36,15 @@ export type UIRepeat = {
   template: UINode;
 };
 
+export type CatalogVersion = { version?: string; compatibleVersions?: readonly string[] };
+export type FieldConstraint = { fields: string; records: string };
+
+export function acceptsCatalog(version: string | undefined, catalog?: CatalogVersion): boolean {
+  return !version || version === catalog?.version || !!catalog?.compatibleVersions?.includes(version);
+}
+
 export type UISpec = {
+  catalogVersion?: string;
   schemaVersion: string;
   id?: string;
   state?: Record<string, unknown>;
@@ -51,24 +66,32 @@ export type ValidateResult =
 
 export function missingRequiredProp(node: UINode, declared?: Readonly<Record<string, { required?: boolean }>>): string | undefined {
   for (const [name, contract] of Object.entries(declared ?? {})) {
-    if (contract.required && !Object.hasOwn(node.props ?? {}, name) && !Object.hasOwn(node.bind ?? {}, name)) return name;
+    if (contract.required && ![node.props, node.bind, node.conditions].some(props => props && Object.hasOwn(props, name))) return name;
   }
 }
 
-const ActionSchema = v.object({
-  action: v.string(),
-  args: v.optional(v.record(v.string(), v.object({ from: v.string() }))),
-});
-
-function documentSchema(collections: boolean) {
+function documentSchema(collections: boolean, composable = false) {
+  const route = composable ? v.string() : v.pipe(v.string(), v.check(
+    path => !path.startsWith("item.") && path.indexOf(".", path.indexOf(".") + 1) === -1,
+    "Nested bindings require schema 1.2.",
+  ));
+  const ActionSchema = v.object({
+    status: v.optional(composable ? v.pipe(v.string(), v.regex(/^[^.]+$/)) : v.never()),
+    action: v.string(),
+    args: v.optional(v.record(v.string(), v.object({ from: route }))),
+  });
   const node: v.GenericSchema<UINode> = v.object({
+    id: v.optional(composable ? v.pipe(v.string(), v.minLength(1)) : v.never()),
     type: v.string(),
     props: v.optional(v.record(v.string(), v.unknown())),
-    bind: v.optional(v.record(v.string(), v.string())),
+    conditions: v.optional(composable ? v.record(v.string(), v.object({
+      from: route, equals: v.union([v.string(), v.number(), v.boolean()]), negate: v.optional(v.boolean()),
+    })) : v.never()),
+    bind: v.optional(v.record(v.string(), route)),
     on: v.optional(v.record(v.string(), ActionSchema)),
     children: v.optional(v.array(v.lazy(() => node))),
     repeat: v.optional(collections ? v.object({
-      from: v.pipe(v.string(), v.regex(/^data\.[^.]+$/)),
+      from: v.pipe(v.string(), v.regex(composable ? /^(data|item)(\.[^.]+)+$/ : /^data\.[^.]+$/)),
       key: v.pipe(v.string(), v.minLength(1)),
       state: v.optional(v.record(v.string(), v.unknown())),
       template: v.lazy(() => node),
@@ -76,6 +99,7 @@ function documentSchema(collections: boolean) {
   });
   return v.object({
     schemaVersion: v.string(),
+    catalogVersion: v.optional(composable ? v.pipe(v.string(), v.minLength(1)) : v.never()),
     id: v.optional(v.string()),
     state: v.optional(v.record(v.string(), v.unknown())),
     root: node,
@@ -83,14 +107,22 @@ function documentSchema(collections: boolean) {
 }
 
 const legacySchema = documentSchema(false);
-const currentSchema = documentSchema(true);
+const collectionSchema = documentSchema(true);
+const currentSchema = documentSchema(true, true);
 
 /** Validates a UI spec. The schema version check lives only here. */
 export function validateSpec(input: unknown): ValidateResult {
   if (typeof input !== "object" || input === null) {
     return fail("", undefined, "A UI spec must be an object.");
   }
+  try {
+    return validateDocument(input);
+  } catch {
+    return fail("", undefined, "The spec could not be read.");
+  }
+}
 
+function validateDocument(input: object): ValidateResult {
   const schemaVersion = Object.getOwnPropertyDescriptor(input, "schemaVersion")?.value;
   if (typeof schemaVersion !== "string") {
     return fail("schemaVersion", undefined, 'The spec must declare a string "schemaVersion".');
@@ -99,19 +131,19 @@ export function validateSpec(input: unknown): ValidateResult {
   const problem = checkDocument(input);
   if (problem) return fail("", problem.reference, problem.message);
 
-  if (schemaVersion !== "1.0" && schemaVersion !== SUPPORTED_SCHEMA_VERSION) {
+  if (schemaVersion !== "1.0" && schemaVersion !== "1.1" && schemaVersion !== SUPPORTED_SCHEMA_VERSION) {
     return {
       ok: false,
       diagnostic: {
         code: "UNSUPPORTED_SCHEMA_VERSION",
         path: "schemaVersion",
         reference: schemaVersion,
-        message: `Unsupported schemaVersion "${schemaVersion}". Unfol supports "1.0" and "${SUPPORTED_SCHEMA_VERSION}".`,
+        message: `Unsupported schemaVersion "${schemaVersion}". Unfol supports "1.0", "1.1" and "${SUPPORTED_SCHEMA_VERSION}".`,
       },
     };
   }
 
-  const result = v.safeParse(schemaVersion === "1.0" ? legacySchema : currentSchema, input, { abortEarly: true });
+  const result = v.safeParse(schemaVersion === "1.0" ? legacySchema : schemaVersion === "1.1" ? collectionSchema : currentSchema, input, { abortEarly: true });
   if (!result.success) {
     const issue = result.issues[0]!;
     const path = issue.path
@@ -121,7 +153,23 @@ export function validateSpec(input: unknown): ValidateResult {
     return fail(path ?? "", undefined, issue.message);
   }
 
+  if (schemaVersion === "1.2") {
+    const duplicate = duplicateNodeId(result.output.root, "root");
+    if (duplicate) return fail(duplicate, undefined, "Sibling node IDs must be unique.");
+  }
   return { ok: true, spec: result.output };
+}
+
+function duplicateNodeId(node: UINode, path: string): string | undefined {
+  const seen = new Set<string>();
+  for (const [index, child] of (node.children ?? []).entries()) {
+    const childPath = `${path}.children[${index}]`;
+    if (child.id && seen.has(child.id)) return `${childPath}.id`;
+    if (child.id) seen.add(child.id);
+    const duplicate = duplicateNodeId(child, childPath);
+    if (duplicate) return duplicate;
+  }
+  if (node.repeat) return duplicateNodeId(node.repeat.template, `${path}.repeat.template`);
 }
 
 function checkDocument(input: object): Pick<Diagnostic, "reference" | "message"> | undefined {
@@ -185,7 +233,7 @@ function checkDocument(input: object): Pick<Diagnostic, "reference" | "message">
   }
 }
 
-function isPlainObject(value: object): boolean {
+export function isPlainObject(value: object): boolean {
   const prototype = Object.getPrototypeOf(value);
   if (prototype === null || prototype === Object.prototype) return true;
   // A document parsed in an iframe has its own Object.prototype.
