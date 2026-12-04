@@ -184,7 +184,9 @@ as its initial state.
   structured-cloneable types, such as typed arrays, set the slot to `error`
   before dispatch. An error with `code: "CONFLICT"`
   signals a conflict. The backend enforces authorization and deduplication
-  and owns recovery across reloads.
+  and owns recovery across reloads. Receipts for events still present in the
+  plan are always retained. The tracker keeps only the 64 most recently
+  retired events, so replacing editors cannot grow the history without bound.
 - **Catalog upgrades.** Give the Generator catalog a `version`. Generated
   1.2 specs record it as `catalogVersion`. Supply the runtime registry or
   React view with `catalog: { version: "forms/2", compatibleVersions: ["forms/1"] }`
