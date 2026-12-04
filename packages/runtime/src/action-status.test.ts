@@ -533,3 +533,50 @@ it("bounds receipts when both the event and the status field are replaced", asyn
   const retained = new Set([...internals.attempts.values(), ...internals.displaced.values()]);
   expect(retained.size).toBeLessThanOrEqual(65);
 });
+
+it("keeps a receipt while any of its events remains in the plan", async () => {
+  const tracker = new ActionTracker();
+  const submit = vi.fn();
+  const publish = vi.fn();
+  let revision = tracker.prepareRevision({ saving: "success" },
+    () => new Map([["first", "saving"], ["second", "saving"]]));
+  revision.commit(revision.state);
+  await tracker.run("saving", "save", { value: 1 }, submit, publish, "first");
+  await tracker.run("saving", "save", { value: 1 }, submit, publish, "second");
+  expect(submit).toHaveBeenCalledTimes(1);
+
+  const independent = Array.from({ length: 64 }, (_, index) =>
+    [`event-${index}`, `saving-${index}`] as const);
+  for (const [event, slot] of independent) {
+    await tracker.run(slot, "save", { value: event }, submit, publish, event);
+  }
+  revision = tracker.prepareRevision({
+    saving: "success",
+    ...Object.fromEntries(independent.map(([, slot]) => [slot, "success"])),
+  }, () => new Map([["first", "saving"], ["second", "saving"], ...independent]));
+  revision.commit(revision.state);
+  revision = tracker.prepareRevision({ saving: "success" }, () => new Map([["second", "saving"]]));
+  revision.commit(revision.state);
+
+  await tracker.run("saving", "save", { value: 1 }, submit, publish, "second");
+  expect(submit).toHaveBeenCalledTimes(65);
+});
+
+it("bounds retired receipts after pending actions settle", async () => {
+  const tracker = new ActionTracker();
+  const finish: (() => void)[] = [];
+  const runs = Array.from({ length: 80 }, (_, index) =>
+    tracker.run(`saving-${index}`, "save", { index },
+      () => new Promise<void>(resolve => { finish.push(resolve); }), vi.fn(), `event-${index}`));
+  const revision = tracker.prepareRevision({}, () => new Map());
+  revision.commit(revision.state);
+  for (const resolve of finish) resolve();
+  await Promise.all(runs);
+
+  const internals = tracker as unknown as {
+    attempts: Map<string, unknown>;
+    displaced: Map<string, unknown>;
+  };
+  const retained = new Set([...internals.attempts.values(), ...internals.displaced.values()]);
+  expect(retained.size).toBeLessThanOrEqual(64);
+});

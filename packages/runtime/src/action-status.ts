@@ -159,7 +159,12 @@ export class ActionTracker {
   }
 
   private isLive(attempt: Attempt): boolean {
-    return attempt.event !== undefined && this.assignedSlots?.get(attempt.event) !== undefined;
+    if (!this.assignedSlots) return true;
+    if (attempt.event !== undefined && this.assignedSlots.get(attempt.event) !== undefined) return true;
+    for (const event of attempt.receipt?.events ?? []) {
+      if (this.assignedSlots.get(event) !== undefined) return true;
+    }
+    return false;
   }
 
   private forget(attempt: Attempt): void {
@@ -392,6 +397,7 @@ export class ActionTracker {
         }
       } finally {
         this.rejoinReceipts();
+        this.trimRetired();
       }
     }
   }

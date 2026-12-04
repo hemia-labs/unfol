@@ -120,20 +120,11 @@ function sameData(
     for (let index = 0; index < a.length; index++) if (!sameData(a[index], b[index], forward, backward)) return false;
     return true;
   }
-  if (ArrayBuffer.isView(a)) {
-    if (!ArrayBuffer.isView(b) || a.byteOffset !== b.byteOffset || a.byteLength !== b.byteLength) return false;
-    const left = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
-    const right = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
-    for (let index = 0; index < left.length; index++) if (left[index] !== right[index]) return false;
-    return true;
-  }
-  if (a instanceof ArrayBuffer) {
-    if (!(b instanceof ArrayBuffer) || a.byteLength !== b.byteLength) return false;
-    const left = new Uint8Array(a);
-    const right = new Uint8Array(b);
-    for (let index = 0; index < left.length; index++) if (left[index] !== right[index]) return false;
-    return true;
-  }
+  // Reusing a row keeps the accepted buffer identity. A view can expose the
+  // same visible bytes over a different buffer, so binary values always render
+  // a fresh row unless the whole value is the same reference.
+  if (ArrayBuffer.isView(a) || ArrayBuffer.isView(b)) return false;
+  if (a instanceof ArrayBuffer || b instanceof ArrayBuffer) return false;
   const prototype = Object.getPrototypeOf(a);
   if (prototype !== null && prototype !== Object.prototype) return false;
   const keys = Object.keys(a);

@@ -25,8 +25,9 @@ This file records user-facing changes to Unfol. The project is in development an
 - Reset a state draft when a revision changes its record ID, so a save cannot pair a new record with the previous draft.
 - Rolled back a DOM edit whose render failed before a later save could publish it.
 - Preserved pending and completed action results for reused React rows, including nested rows and action argument alias identity.
+- Stopped reusing React rows with binary values so actions receive the current buffer.
 - Kept a confirmed action status authoritative when its first render failed, so a later data refresh can surface it.
-- Bounded retired action receipts in both active and displaced histories while preserving live retry keys.
+- Bounded retired action receipts in both active and displaced histories, kept a receipt while any of its events remains visible, and re-trimmed after retired pending actions settled.
 - Reused unchanged React keyed rows without re-rendering the whole list.
 - Isolated initial state between mounts and guarded container replacement against nested mounts.
 - Blocked action dispatch while components recover from a failed render and ignored action errors from disposed views.
