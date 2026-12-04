@@ -28,7 +28,8 @@ This file records user-facing changes to Unfol. The project is in development an
 - Stopped reusing React rows with binary values or sparse-array changes so actions receive the current snapshot.
 - Kept a confirmed action status authoritative when its first render failed, so a later data refresh can surface it.
 - Bounded retired action receipts in both active and displaced histories, kept a receipt while any of its events remains visible, and re-trimmed after retired pending actions settled.
-- Bounded retired event identities across the scope by retirement time, preserving live associations and pending event identities.
+- Bounded retired event identities across the scope by retirement time, applying the budget only to retired events so active displaced entries cannot evict them.
+- Preserved the retirement date of pending events until their result enters the normal history.
 - Dropped receipts that lost every event association, including their displaced indexes, so a new button saves again.
 - Kept old attempts that retired most recently even when newer submissions existed, so restoring their events reuses the key.
 - Reused unchanged React keyed rows without re-rendering the whole list.

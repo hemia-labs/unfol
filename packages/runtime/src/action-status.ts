@@ -167,6 +167,7 @@ export class ActionTracker {
     for (const event of previous?.keys() ?? []) events.add(event);
     for (const event of next.keys()) events.add(event);
     for (const attempt of [...this.attempts.values(), ...this.displaced.values()]) {
+      if (attempt.event !== undefined) events.add(attempt.event);
       for (const event of attempt.receipt?.events ?? []) events.add(event);
     }
     for (const event of events) {
@@ -266,6 +267,9 @@ export class ActionTracker {
     }
     const retained = new Set<string>(slots.keys());
     for (const attempt of attempts) {
+      // A pending event has no receipt yet. Preserve its retirement date
+      // until its result can enter the ordinary history.
+      if (attempt.status === "pending" && attempt.event !== undefined) retained.add(attempt.event);
       for (const event of attempt.receipt?.events ?? []) retained.add(event);
     }
     for (const event of this.retirements.keys()) {
@@ -294,15 +298,8 @@ export class ActionTracker {
       this.displaced.delete(event);
       this.displaced.set(event, attempt);
     }
-    // A receipt for an event still present in the plan can still retry the
-    // write. Release only retired events, oldest first, so the idempotency
-    // contract of live editors survives an arbitrary number of replacements.
-    while (this.displaced.size > MAX_RETIRED_RECEIPTS) {
-      const retired = Array.from(this.displaced.keys())
-        .find(event => this.assignedSlots?.get(event) === undefined);
-      if (retired === undefined) break;
-      this.displaced.delete(retired);
-    }
+    // The global event budget trims retired associations. Never evict an
+    // active event here just because displaced contains many live entries.
   }
 
   private splitReceipt(attempt: Attempt, slot: string, movingEvent = attempt.event): void {

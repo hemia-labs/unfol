@@ -771,3 +771,59 @@ it("keeps an old submission that retired after newer attempts", async () => {
   await tracker.run("savingA", "save", { id: "A" }, submit, publish, "A");
   expect(submit).toHaveBeenCalledTimes(65);
 });
+
+it("does not evict a retired receipt because active events occupy displaced", () => {
+  const tracker = new ActionTracker() as unknown as {
+    assignedSlots?: Map<string, string>;
+    displaced: Map<string, unknown>;
+    displace(attempt: unknown): void;
+    trimRetired(): void;
+    version: number;
+  };
+  const submission = (order: number) => ({
+    signature: `signature-${order}`, context: { idempotencyKey: `key-${order}` }, order, outcome: "confirmed" as const,
+  });
+  const live = Array.from({ length: 64 }, (_, index) => `live-${index}`);
+  tracker.assignedSlots = new Map(live.map((event, index) => [event, `saving-${index}`]));
+  tracker.displace({ slot: "retired", event: "retired-event", status: "success",
+    receipt: { submission: submission(0), events: new Set(["retired-event"]) } });
+  for (const [index, event] of live.entries()) {
+    tracker.displace({ slot: `saving-${index}`, event, status: "success",
+      receipt: { submission: submission(index + 1), events: new Set([event]) } });
+  }
+  tracker.trimRetired();
+  expect(tracker.displaced.has("retired-event")).toBe(true);
+});
+
+it("preserves a pending event retirement date until it settles", async () => {
+  const tracker = new ActionTracker();
+  const publish = vi.fn();
+  const submits = vi.fn();
+  const others = Array.from({ length: 64 }, (_, index) => `other-${index}`);
+  const slots = new Map([["A", "savingA"], ...others.map((event, index) => [event, `saving-${index}`] as const)]);
+  let revision = tracker.prepareRevision({
+    savingA: "success", ...Object.fromEntries(others.map((_, index) => [`saving-${index}`, "success"])),
+  }, () => slots);
+  revision.commit(revision.state);
+
+  let finishA!: () => void;
+  const pending = tracker.run("savingA", "save", { id: "A" },
+    () => new Promise<void>(resolve => { finishA = resolve; }), publish, "A");
+  for (const [index, event] of others.entries()) {
+    await tracker.run(`saving-${index}`, "save", { id: index }, submits, publish, event);
+  }
+  revision = tracker.prepareRevision({
+    ...Object.fromEntries(others.map((_, index) => [`saving-${index}`, "success"])),
+  }, () => new Map(others.map((event, index) => [event, `saving-${index}`] as const)));
+  revision.commit(revision.state);
+  revision = tracker.prepareRevision({}, () => new Map());
+  revision.commit(revision.state);
+  finishA();
+  await pending;
+
+  revision = tracker.prepareRevision({ "saving-0": "success" },
+    () => new Map([[others[0]!, "saving-0"]]));
+  revision.commit(revision.state);
+  await tracker.run("saving-0", "save", { id: 0 }, submits, publish, others[0]!);
+  expect(submits).toHaveBeenCalledTimes(64);
+});
