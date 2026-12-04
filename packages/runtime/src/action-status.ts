@@ -497,7 +497,22 @@ export class ActionTracker {
       // Re-read the retained associations now: trimming during the await must
       // not resurrect an event that already left the retirement budget.
       if (invoked && attempt.status !== "conflict" && attempt.receipt?.submission !== submission) {
-        const retained = new Set(signatureMatch ? attempt.receipt?.events : undefined);
+        const retained = new Set<string>();
+        if (signatureMatch && !matching) {
+          // A revision can split the previous uncertain receipt while this
+          // replacement waits. Claim every remaining association with that
+          // signature for the confirmed replacement, but never an event that
+          // trimming already removed from the budget.
+          for (const candidate of new Set([...this.attempts.values(), ...this.displaced.values()])) {
+            const receipt = candidate.receipt;
+            if (!receipt || receipt.submission !== signatureMatch.submission) continue;
+            for (const event of receipt.events) retained.add(event);
+            receipt.events.clear();
+            if (candidate !== attempt && candidate.status !== "pending") this.forget(candidate);
+          }
+        } else if (signatureMatch) {
+          for (const event of attempt.receipt?.events ?? []) retained.add(event);
+        }
         if (event !== undefined) retained.add(event);
         attempt.receipt = { submission, events: retained };
       }

@@ -24,11 +24,13 @@ This file records user-facing changes to Unfol. The project is in development an
 ### Fixed
 
 - Kept cancellable work alive while React Suspense or Activity hides a view, and canceled it only after the tree is detached, including when a hidden view is unmounted.
-- Added the React removal marker after hydration, so table rows keep the catalog DOM and hydrate without moving internal nodes.
-- Suppressed host error callbacks immediately after a React view unmounts.
+- Observed removal inside documents and Shadow DOM only for views with cancellable work, while ignoring temporary container moves.
+- Added the React removal marker lazily after hydration, so table rows keep the catalog DOM and read-only views add no marker.
+- Reported host errors while Activity hides a view and suppressed only callbacks from removed views.
 - Preserved the action registration object as the receiver of its `run` method.
 - Kept confirmed event associations when a non-retryable action starts a fresh submission, so moving a button to another status field cannot repeat the write.
 - Avoided restoring an event association retired from the budget while a non-retryable replacement was in flight.
+- Merged associations split by a revision while a non-retryable replacement was pending.
 - Reset a state draft when a revision changes its record ID, so a save cannot pair a new record with the previous draft.
 - Rolled back a DOM edit whose render failed before a later save could publish it.
 - Preserved pending and completed action results for reused React rows, including nested rows and action argument alias identity.

@@ -238,7 +238,15 @@ const receipt = document.createElement("output");
 const reverse = document.createElement("button");
 reverse.textContent = "Reverse";
 host.append(reverse, target, receipt);
-document.body.replaceChildren(host);
+if (mode.has("shadow")) {
+  const shadowHost = document.createElement("div");
+  document.body.replaceChildren(shadowHost);
+  shadowHost.attachShadow({ mode: "open" }).append(host);
+} else document.body.replaceChildren(host);
+(window as unknown as { moveHost: (connected: boolean) => void }).moveHost = connected => {
+  if (connected) document.body.append(host);
+  else host.remove();
+};
 async function commit(args: Record<string, unknown>, context?: ActionContext) {
   if (mode.has("suspense") && context?.signal) {
     context.signal.addEventListener("abort", () => {

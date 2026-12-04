@@ -49,7 +49,12 @@ function createView(input: unknown, initialState: Values | undefined, generation
 }
 
 type ActiveActions = Pick<UnfolViewProps, "onError"> & { writeStatus(slot: string, value: string): void };
-type ActionLifetime = { tracker: ActionTracker; current: ActiveActions | null };
+type ActionLifetime = {
+  tracker: ActionTracker;
+  current: ActiveActions | null;
+  arm?: () => void;
+  watch?: () => void;
+};
 
 function createState(initial: Values, lifetime: ActionLifetime = { tracker: new ActionTracker(), current: null }) {
   let state = initial;
@@ -291,36 +296,14 @@ type BoundaryProps = Pick<UnfolViewProps, "onError"> & {
 
 type BoundaryState = { failure: Rejection | null; accepted: Frame | null; markerReady: boolean };
 
-type MarkerWatch = { onRemove(): void };
-const markerWatches = new WeakMap<Document, { observer: MutationObserver; markers: Map<Element, MarkerWatch> }>();
-
-function watchMarkerRemoval(element: Element, onRemove: () => void): void {
-  const owner = element.ownerDocument;
-  let state = markerWatches.get(owner);
-  if (!state) {
-    const markers = new Map<Element, MarkerWatch>();
-    const observer = new MutationObserver(() => {
-      for (const [marker, entry] of markers) {
-        if (marker.isConnected) continue;
-        markers.delete(marker);
-        entry.onRemove();
-      }
-      if (!markers.size) {
-        observer.disconnect();
-        markerWatches.delete(owner);
-      }
-    });
-    observer.observe(owner, { childList: true, subtree: true });
-    state = { observer, markers };
-    markerWatches.set(owner, state);
-  }
-  state.markers.set(element, { onRemove });
-}
-
 class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   state: BoundaryState = { failure: null, accepted: null, markerReady: false };
   private active?: Frame;
   private marker?: HTMLTemplateElement;
+  private watched?: MutationObserver;
+  private hidden = false;
+  private wantMarker = false;
+  private wantWatch = false;
 
   static getDerivedStateFromError(error: unknown) { return { failure: { error } }; }
   componentDidCatch(error: unknown) {
@@ -351,16 +334,36 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     const nextTrackers = new Set((frame?.stores ?? []).map(store => store.lifetime.tracker));
     for (const store of this.active?.stores ?? []) {
       store.lifetime.current = null;
-      // Disposed views and removed keyed rows cancel host work they declared cancellable.
-      if (!nextTrackers.has(store.lifetime.tracker)) store.lifetime.tracker.abort();
+      if (!nextTrackers.has(store.lifetime.tracker)) {
+        // Disposed views and removed keyed rows cancel host work they declared cancellable.
+        store.lifetime.watch = undefined;
+        store.lifetime.tracker.abort();
+      }
     }
     this.active = frame;
+    if (!frame) {
+      this.watched?.disconnect();
+      this.watched = undefined;
+      this.wantMarker = false;
+      this.wantWatch = false;
+    }
+    const report = this.props.onError;
     for (const store of frame?.stores ?? []) {
       function writeStatus(slot: string, value: string) {
         const state = store.getState();
         if (Object.hasOwn(state, slot) && typeof state[slot] === "string") store.writeStatus(slot, value);
       }
-      store.lifetime.current = { onError: this.props.onError, writeStatus };
+      // Defer host errors until a possible unmount has closed the view. Hidden
+      // Activity content remains active, so its failures still reach the host.
+      const onError = report ? (error: unknown, context: { action: string }) => {
+        setTimeout(() => {
+          if (!this.active || (this.hidden && !this.marker?.isConnected)) return;
+          this.props.onError?.(error, context);
+        }, 0);
+      } : undefined;
+      store.lifetime.current = { onError, writeStatus };
+      store.lifetime.arm = () => this.ensureMarker();
+      store.lifetime.watch = () => this.ensureWatched();
     }
   }
   shouldComponentUpdate(next: BoundaryProps, state: BoundaryState) {
@@ -368,27 +371,47 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       state.failure !== this.state.failure || state.markerReady !== this.state.markerReady;
   }
   componentDidMount() {
+    this.hidden = false;
     this.confirmFrame();
-    // Add the removal marker after hydration, when the catalog's DOM is settled.
-    if (!this.state.markerReady) this.setState({ markerReady: true });
+    if (this.wantMarker) this.ensureMarker();
+    if (this.wantWatch) this.ensureWatched();
   }
   componentWillUnmount() {
-    // React hides Suspense and Activity content by unmounting its effects while
-    // keeping its DOM and state. Keep status writes for a temporary hide, but stop
-    // reporting host errors immediately in case this is a real removal.
-    for (const store of this.active?.stores ?? []) {
-      const current = store.lifetime.current;
-      if (current) store.lifetime.current = { writeStatus: current.writeStatus, onError: () => {} };
-    }
+    // React calls this hook when Suspense or Activity hides a tree too. Mark the
+    // view as hidden; the observer below decides whether it was actually removed.
+    this.hidden = true;
   }
   private attachMarker = (element: HTMLTemplateElement | null) => {
     if (!element) return;
     this.marker = element;
-    watchMarkerRemoval(element, () => {
-      if (this.marker !== element || element.isConnected) return;
-      this.activate(undefined);
-    });
+    if (this.wantWatch) this.ensureWatched();
   };
+  private ensureMarker() {
+    this.wantMarker = true;
+    if (!this.marker && !this.state.markerReady) this.setState({ markerReady: true });
+  }
+  private ensureWatched() {
+    this.wantWatch = true;
+    this.ensureMarker();
+    const marker = this.marker;
+    if (!marker) return;
+    if (this.watched) return;
+    const observer = new MutationObserver(() => {
+      if (!this.active) {
+        observer.disconnect();
+        return;
+      }
+      // A hidden tree is removed from React without another lifecycle call. A
+      // visible container can be moved without unmounting, so only hidden trees
+      // treat disconnection as disposal.
+      if (this.hidden && !marker.isConnected) this.activate(undefined);
+    });
+    this.watched = observer;
+    const parent = marker.parentNode;
+    if (parent) observer.observe(parent, { childList: true });
+    const root = marker.getRootNode();
+    if (root instanceof Node) observer.observe(root, { childList: true, subtree: true });
+  }
   getSnapshotBeforeUpdate(previous: BoundaryProps) {
     return previous.frame.view.input !== this.props.frame.view.input ? captureFocus(document) : null;
   }
@@ -474,6 +497,8 @@ function RenderNode({ tree, state, scopePlan, store, data, actions, copyValues }
         const definition = typeof action === "function"
           ? { run: action, policy: { cancellable: false, retryable: true } }
           : { run: action.run.bind(action), policy: { cancellable: action.cancellable === true, retryable: action.retryable !== false } };
+        if (definition.policy.cancellable) store.lifetime.watch?.();
+        else store.lifetime.arm?.();
         const result = slot ? store.lifetime.tracker.run(slot, name, args, context => definition.run(args, context),
           (status, slot) => store.lifetime.current?.writeStatus(slot, status), invocation.identity, definition.policy) : definition.run(args);
         if (result) void Promise.resolve(result).catch(error => reportError(store, error, name));

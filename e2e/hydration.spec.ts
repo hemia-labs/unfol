@@ -10,5 +10,5 @@ test("React hydrates a table row without moving the internal marker", async ({ p
   }));
   expect(state.errors).toBe(0);
   expect(state.fosterParented).toBe(0);
-  expect(state.templateInBody).toBe(true);
+  expect(state.templateInBody).toBe(false);
 });

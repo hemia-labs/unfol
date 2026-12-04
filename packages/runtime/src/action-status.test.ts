@@ -1034,3 +1034,38 @@ it("does not resurrect an event association retired during a non-retryable submi
   expect(events.has("B")).toBe(true);
   expect(events.has("A")).toBe(false);
 });
+
+it("merges a split association when a non-retryable replacement settles", async () => {
+  const tracker = new ActionTracker();
+  const publish = vi.fn();
+  const revision = tracker.prepareRevision({ saving: "idle" },
+    () => new Map([["A", "saving"], ["B", "saving"]]));
+  revision.commit(revision.state);
+
+  let finish!: () => void;
+  const submit = vi.fn<(context: ActionContext) => Promise<void>>()
+    .mockRejectedValueOnce(new Error("Lost response"))
+    .mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+  const send = (event: string) => tracker.run("saving", "save", { id: 1 }, submit, publish, event, { retryable: false });
+
+  await expect(send("A")).rejects.toThrow("Lost response");
+  const pending = send("B");
+  const moved = tracker.prepareRevision({ saving: "pending", alternate: "idle" },
+    () => new Map([["B", "saving"], ["A", "alternate"]]));
+  moved.commit(moved.state);
+  finish();
+  await pending;
+
+  const internals = tracker as unknown as {
+    attempts: Map<string, { receipt?: { submission: { outcome: string }; events: Set<string> } }>;
+    displaced: Map<string, { receipt?: { submission: { outcome: string }; events: Set<string> } }>;
+  };
+  const receipts = [...internals.attempts.values(), ...internals.displaced.values()]
+    .flatMap(attempt => attempt.receipt ? [attempt.receipt] : []);
+  const withA = receipts.filter(receipt => receipt.events.has("A"));
+  const withB = receipts.filter(receipt => receipt.events.has("B"));
+  expect(withA).toHaveLength(1);
+  expect(withB).toHaveLength(1);
+  expect(withA[0]!.submission).toBe(withB[0]!.submission);
+  expect(withA[0]!.submission.outcome).toBe("confirmed");
+});
