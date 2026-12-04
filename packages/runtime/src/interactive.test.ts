@@ -1155,6 +1155,31 @@ it("retries a confirmed action status after its render fails", async () => {
   expect(host.querySelector("output")!.textContent).toBe("success");
 });
 
+it("recovers a confirmed action status after one failed success paint", async () => {
+  let fail = true;
+  const Status = defineComponent({ props: { text: { type: "string" } }, mount({ props }) {
+    const element = document.createElement("output");
+    const update = (next: Record<string, unknown>) => {
+      if (fail && next.text === "success") {
+        fail = false;
+        throw new Error("One-time success render failure");
+      }
+      element.textContent = String(next.text);
+    };
+    update(props);
+    return { element, update };
+  } });
+  const host = document.body.appendChild(document.createElement("div"));
+  createUnfol({ components: { Stack, Button, Status }, actions: { save: vi.fn(async () => {}) } }).mount(host, {
+    schemaVersion: "1.2", state: { saving: "idle" }, root: { type: "Stack", children: [
+      { id: "status", type: "Status", bind: { text: "state.saving" } },
+      { id: "save", type: "Button", props: { text: "Save" }, on: { press: { action: "save", status: "saving" } } },
+    ] },
+  });
+  host.querySelector("button")!.click();
+  await vi.waitFor(() => expect(host.querySelector("output")!.textContent).toBe("success"));
+});
+
 it("preserves the caret while typing into a mount-only input", () => {
   const Field = defineComponent({ props: { value: { type: "string", editable: true } }, mount({ props, writeBinding }) {
     const element = document.createElement("input");
