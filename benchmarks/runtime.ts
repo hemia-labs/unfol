@@ -6,12 +6,18 @@ import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { chromium } from "@playwright/test";
 
+import { benchmarkKeyedForms } from "./keyed-forms.ts";
+
 const sizes = [100, 1_000];
 const warmups = 5;
 const samples = 30;
 const updatesPerSample = 11;
 const root = fileURLToPath(new URL("../", import.meta.url));
 const output = mkdtempSync(join(tmpdir(), "unfol-runtime-benchmark-"));
+
+function percentile95(values: number[]) {
+  return [...values].sort((a, b) => a - b)[Math.ceil(values.length * 0.95) - 1]!;
+}
 
 function timings(values: number[]) {
   const sorted = [...values].sort((a, b) => a - b);
@@ -98,6 +104,14 @@ try {
       rows.push(`| ${nodes} | ${timings(result.mount)} | ${timings(result.update)} |`);
     }
 
+    const cdp = await page.context().newCDPSession(page);
+    async function heapBytes() {
+      await cdp.send("HeapProfiler.collectGarbage");
+      return (await cdp.send("Runtime.getHeapUsage")).usedSize;
+    }
+    const before = await heapBytes();
+    const forms = await page.evaluate(benchmarkKeyedForms, { source: bundle.toString("utf8"), warmups, samples });
+    const retained = (await heapBytes()) - before;
     const report = [
       "### Unfol runtime benchmark",
       "",
@@ -109,9 +123,23 @@ try {
       "| ---: | ---: | ---: | ---: | ---: |",
       ...rows,
       "",
+      "Two independent views with 1,000 keyed inputs each. Draft edits are averaged over 50 input events per sample.",
+      "",
+      "| Operation | Median (ms) | p95 (ms) |",
+      "| --- | ---: | ---: |",
+      `| Edit one draft | ${timings(forms.edit)} |`,
+      `| Patch one record | ${timings(forms.patch)} |`,
+      ...forms.mountDrafts.map(({ count, nested, times }) =>
+        `| Mount and restore ${count} ${nested ? "nested" : "top-level"} fields | ${timings(times)} |`),
+      "",
+      `JS heap change after unmount and garbage collection: ${retained} bytes.`,
+      "",
     ].join("\n");
     console.log(report);
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, report + "\n");
+    if (gzipBytes > 20 * 1024 || percentile95(forms.edit) > 16 || percentile95(forms.patch) > 16) {
+      throw new Error("Runtime budget exceeded (20 KiB gzip or 16 ms p95 for a single-row edit or patch).");
+    }
   } finally {
     await browser.close();
   }

@@ -6,6 +6,10 @@ This file records user-facing changes to Unfol. The project is in development an
 
 ### Added
 
+- Schema 1.2 adds nested bindings, conditional boolean props and opt-in action status with idempotency keys.
+- DOM and React support incremental revisions with stable sibling IDs. Catalog authors can version saved tools and declare field constraints.
+- The Chromium benchmark covers a single-row edit and data patch across two independent 1,000-input views.
+
 - The ERP playground can start a review with Fevex's OpenAI agent and resume it after a reload.
 
 - Schema 1.1 keyed collections with per-record state, Generator validation, and native DOM and React rendering. Existing 1.0 specs remain supported.

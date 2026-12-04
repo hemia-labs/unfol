@@ -1,43 +1,186 @@
+import { useLayoutEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
-import { UnfolView, defineReactComponent } from "@unfol/react";
-import { createUnfol, defineComponent, type UISpec } from "@unfol/runtime";
+import { UnfolView, defineReactComponent, type ReactComponentContext } from "@unfol/react";
+import { createUnfol, defineComponent, type ActionContext, type UISpec } from "@unfol/runtime";
 
 // Browser conformance fixture. Both renderers receive this exact serialized spec.
 const spec: UISpec = JSON.parse(JSON.stringify({
-  schemaVersion: "1.1",
-  root: { type: "Group", repeat: { from: "data.records", key: "code", state: { draft: "" }, template: {
-    type: "Group", children: [
-      { type: "Field", bind: { label: "data.name", value: "state.draft" } },
-      { type: "Commit", on: { press: { action: "commit", args: { id: { from: "data.code" }, text: { from: "state.draft" } } } } },
+  schemaVersion: "1.2",
+  id: "editor",
+  catalogVersion: "forms/1",
+  root: {
+    type: "Group",
+    children: [
+      { type: "Filter", id: "filter" },
+      {
+        type: "Group", id: "editors",
+        repeat: {
+          from: "data.queue.records", key: "code", state: { form: { draft: "" }, saving: "idle" },
+          template: { type: "Group", children: [
+            { type: "Field", bind: { label: "item.customer.name", value: "state.form.draft" } },
+            { type: "Reason", conditions: { hidden: { from: "state.form.draft", equals: "Rejected", negate: true } } },
+            { type: "Commit", conditions: { disabled: { from: "state.form.draft", equals: "" } }, on: {
+              press: { action: "commit", status: "saving", args: { id: { from: "item.code" }, text: { from: "state.form.draft" } } },
+            } },
+            { type: "Status", bind: { text: "state.saving" } },
+          ] },
+        },
+      },
     ],
-  } } },
-}));
-const props = { label: { type: "string" }, value: { type: "string", editable: true } } as const;
-const dom = createUnfol({ components: {
+  },
+} satisfies UISpec));
+const props = { label: { type: "string" }, value: { type: "string", editable: true }, kind: { type: "string" } } as const;
+const formProps = { label: { type: "string" }, form: { type: "object", editable: true } } as const;
+const mode = new URLSearchParams(location.search);
+if (mode.has("object")) {
+  const repeat = spec.root.children![1]!.repeat!;
+  repeat.state!.form = { draft: "", note: null, selection: "initial" };
+  repeat.template.children![0] = { type: "ObjectField", bind: { label: "item.customer.name", form: "state.form" } };
+  if (mode.has("mutable")) repeat.template.children![2]!.on!.press!.args!.text = { from: "state.form.note" };
+  if (mode.has("map")) repeat.template.children![2]!.on!.press!.args!.text = { from: "state.form.selection" };
+}
+if (mode.has("sharedStatus")) {
+  const repeat = spec.root.children![1]!.repeat!;
+  const retry = mode.get("sharedStatus") === "retry";
+  const alternate = structuredClone(repeat.template.children![2]!);
+  alternate.id = "alternate";
+  alternate.props = { label: retry ? "Retry" : "Reject" };
+  if (!retry) {
+    repeat.state!.rejection = "reject";
+    alternate.on!.press!.args!.text = { from: "state.rejection" };
+  }
+  repeat.template.children!.push(alternate);
+}
+
+function draftValue(draft: string | null, note: string) {
+  if (mode.has("invalidArgs") && note === "invalid") return { draft, note, selection: new Uint8Array([1]) };
+  return mode.has("map") ? { draft, note, selection: new Map([["choice", note]]) } : { draft, note };
+}
+const buttonProps = { disabled: { type: "boolean" }, label: { type: "string" } } as const;
+const statusProps = {
+  text: { type: "string" }, slot: { type: "string" }, rejectPending: { type: "boolean" }, rejectIdle: { type: "boolean" },
+} as const;
+function statusText(props: Record<string, unknown>) {
+  if (props.rejectPending && props.text === "pending") throw new Error("Pending status render failed");
+  if (props.rejectIdle && props.text === "idle") throw new Error("Idle status render failed");
+  return String(props.text);
+}
+const catalog = { version: "forms/2", compatibleVersions: ["forms/1"] };
+const dom = createUnfol({ catalog, components: {
+  ObjectField: defineComponent({ props: formProps, mount({ props, writeBinding }) {
+    const element = document.createElement("label");
+    const input = document.createElement("input");
+    element.append(String(props.label), input);
+    input.value = (props.form as { note: string | null }).note ?? "";
+    input.oninput = () => writeBinding("form", draftValue(input.value, input.value));
+    if (!mode.has("composite")) return { element };
+    const group = document.createElement("div");
+    input.setAttribute("aria-label", String(props.label));
+    group.append(input);
+    if (input.value) {
+      const reason = document.createElement("input");
+      reason.setAttribute("aria-label", "Reason");
+      group.prepend(reason);
+    }
+    return { element: group };
+  } }),
+  Filter: defineComponent({ mount() {
+    const element = document.createElement("h2");
+    element.textContent = "Filter";
+    return { element };
+  } }),
   Group: defineComponent({ acceptsChildren: true, mount: () => ({ element: document.createElement("div") }) }),
+  Reason: defineComponent({ props: { hidden: { type: "boolean" } }, mount({ props }) {
+    const element = document.createElement("p");
+    element.textContent = "Rejection reason required";
+    const update = (next: Record<string, unknown>) => { element.hidden = next.hidden === true; };
+    update(props);
+    return { element, update };
+  } }),
+  Status: defineComponent({ props: statusProps, mount({ props }) {
+    const element = document.createElement("p");
+    element.setAttribute("role", "status");
+    element.setAttribute("aria-label", "Save status");
+    const update = (next: Record<string, unknown>) => {
+      element.textContent = statusText(next);
+      element.dataset.slot = String(next.slot ?? "saving");
+    };
+    update(props);
+    return { element, update };
+  } }),
   Field: defineComponent({ props, mount({ props, writeBinding }) {
     const element = document.createElement("input");
     element.oninput = () => writeBinding("value", element.value);
     function update(next: Record<string, unknown>) {
+      element.type = String(next.kind ?? "text");
       element.setAttribute("aria-label", String(next.label));
       element.value = String(next.value);
     }
     update(props);
     return { element, update };
   } }),
-  Commit: defineComponent({ events: ["press"], mount({ emit }) {
+  Commit: defineComponent({ props: buttonProps, events: ["press"], mount({ props, emit }) {
     const element = document.createElement("button");
-    element.textContent = "Save";
     element.onclick = () => emit("press");
-    return { element };
+    const update = (next: Record<string, unknown>) => {
+      element.textContent = String(next.label ?? "Save");
+      element.disabled = next.disabled === true;
+    };
+    update(props);
+    return { element, update };
   } }),
-}, actions: { commit } });
+}, actions: { commit: (args, _view, context) => commit(args, context) } }, { onError: error => invalid(error) });
+
+function BrokenPreview(): never { throw new Error("Preview render failed"); }
+
+type Draft = { draft: string | null; note: string | null };
+
+function ObjectEditor({ label, form, write }: { label: string; form: Draft; write(value: Draft): void }) {
+  const buffer = useRef<Draft>({ draft: "", note: null });
+  const mountedWrite = useRef(write);
+  function edit(draft: string | null, note: string) {
+    Object.assign(buffer.current, draftValue(draft, note));
+    try { (mode.has("stableCallbacks") ? mountedWrite.current : write)(buffer.current); } catch (error) { invalid(error); }
+  }
+  return <><label>{label}<input value={form.note ?? ""} onChange={event => edit(event.target.value, event.target.value)} /></label>
+    {mode.has("mutable") && <button onClick={() => edit(null, "rejected")}>Reject edit</button>}</>;
+}
+
+function BrokenWidget() {
+  useLayoutEffect(() => { throw new Error("Widget setup failed"); }, []);
+  return null;
+}
+
+function CommitButton({ props, emit }: Pick<ReactComponentContext, "props" | "emit">) {
+  const button = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const element = button.current!;
+    const press = () => emit("press");
+    element.addEventListener("click", press);
+    return () => element.removeEventListener("click", press);
+  }, []);
+  return <button ref={button} disabled={props.disabled === true}>{String(props.label ?? "Save")}</button>;
+}
 
 const components = {
-  Group: defineReactComponent({ acceptsChildren: true, render: ({ children }) => <div>{children}</div> }),
+  BrokenPreview: defineReactComponent({ render: () => <BrokenPreview /> }),
+  BrokenWidget: defineReactComponent({ render: () => <BrokenWidget /> }),
+  Filter: defineReactComponent({ render: () => <h2>Filter</h2> }),
+  Group: defineReactComponent({ acceptsChildren: true, props: { wrapper: { type: "string" } }, render: ({ children, props }) => {
+    if (props.wrapper === "collapsed") return <article aria-label="Collapsed form" />;
+    return props.wrapper === "article" ? <article>{children}</article> : <div>{children}</div>;
+  } }),
+  ObjectField: defineReactComponent({ props: formProps, render: ({ props, writeBinding }) =>
+    <ObjectEditor label={String(props.label)} form={props.form as Draft} write={value => writeBinding("form", value)} /> }),
+  Reason: defineReactComponent({ props: { hidden: { type: "boolean" } },
+    render: ({ props }) => <p hidden={props.hidden === true}>Rejection reason required</p> }),
+  Status: defineReactComponent({ props: statusProps, render: ({ props }) =>
+    <p role="status" aria-label="Save status" data-slot={String(props.slot ?? "saving")}>{statusText(props)}</p> }),
   Field: defineReactComponent({ props, render: ({ props, writeBinding }) =>
-    <input aria-label={String(props.label)} value={String(props.value)} onChange={event => writeBinding("value", event.target.value)} /> }),
-  Commit: defineReactComponent({ events: ["press"], render: ({ emit }) => <button onClick={() => emit("press")}>Save</button> }),
+    <input type={String(props.kind ?? "text")} aria-label={String(props.label)} value={String(props.value)} onChange={event => writeBinding("value", event.target.value)} /> }),
+  Commit: defineReactComponent({ props: buttonProps, events: ["press"], render: ({ props, emit }) =>
+    mode.has("stableCallbacks") ? <CommitButton props={props} emit={emit} /> :
+      <button disabled={props.disabled === true} onClick={() => emit("press")}>{String(props.label ?? "Save")}</button> }),
 };
 const host = document.createElement("main");
 const target = document.createElement("section");
@@ -46,14 +189,94 @@ const reverse = document.createElement("button");
 reverse.textContent = "Reverse";
 host.append(reverse, target, receipt);
 document.body.replaceChildren(host);
-function commit(args: Record<string, unknown>) { receipt.textContent = JSON.stringify(args); }
-let records = [{ code: 1, name: "First" }, { code: 2, name: "Second" }];
-if (location.search === "?native") {
-  const view = dom.mount(target, spec, { data: { records } });
-  reverse.onclick = () => view.updateData({ records: records = [...records].reverse() });
+async function commit(args: Record<string, unknown>, context?: ActionContext) {
+  const body = JSON.stringify(args, (_key, value) => value instanceof Map ? Object.fromEntries(value) : value);
+  if (mode.has("network")) {
+    const response = await fetch("/fixture/change", { method: "POST", headers: { "Idempotency-Key": context!.idempotencyKey }, body });
+    if (response.status === 409) throw Object.assign(new Error("Save conflict."), { code: "CONFLICT" });
+    if (!response.ok) throw new Error("Save failed.");
+  }
+  receipt.textContent = body;
+}
+let records = [{ code: 1, customer: { name: "First" } }, { code: 2, customer: { name: "Second" } }];
+let revise: (next: UISpec, data: Record<string, unknown>) => void;
+const notice = document.createElement("span");
+notice.setAttribute("role", "alert");
+host.append(notice);
+const invalid = (error: unknown) => {
+  notice.textContent = error instanceof Error && "path" in error ? `${error.path}: ${error.message}` : String(error);
+};
+document.addEventListener("keydown", event => {
+  const next = structuredClone(spec);
+  const blocks = next.root.children!;
+  switch (event.key) {
+    case "F5": {
+      const repeat = blocks[1]!.repeat!;
+      const save = repeat.template.children![2]!;
+      const status = repeat.template.children![3]!;
+      if (event.altKey && event.shiftKey && !event.ctrlKey) {
+        status.props = { rejectPending: true };
+        break;
+      }
+      if (event.ctrlKey) {
+        if (mode.has("sharedStatus")) {
+          repeat.state!.alternateStatus = "idle";
+          repeat.template.children!.find(child => child.id === "alternate")!.on!.press!.status = "alternateStatus";
+          repeat.template.children!.push({ type: "Status", props: { slot: "alternateStatus" }, bind: { text: "state.alternateStatus" } });
+          break;
+        }
+        const rejectIdle = event.altKey && mode.has("rejectIdle");
+        repeat.state!.saving2 = "idle";
+        save.on!.press!.status = "saving2";
+        status.bind!.text = "state.saving2";
+        status.props = { slot: "saving2", rejectPending: event.altKey && !rejectIdle };
+        if (mode.has("reuseStatus")) {
+          const preview = structuredClone(save);
+          preview.id = "preview";
+          preview.props = { label: "Preview" };
+          preview.on!.press!.status = "saving";
+          const previous: UISpec["root"] = { type: "Status", id: "preview-status", bind: { text: "state.saving" } };
+          if (rejectIdle) previous.conditions = { rejectIdle: { from: "state.form.draft", equals: "approved" } };
+          repeat.template.children!.push(preview, previous);
+        }
+      }
+      if (event.shiftKey) save.on!.press!.args!.text = { from: mode.has("stableCallbacks") ? "item.customer.name" : "state.form.selection" };
+      if (event.altKey && !event.ctrlKey) save.conditions!.disabled = { from: "state.form.selection", equals: "" };
+      break;
+    }
+    case "F2": blocks.reverse(); break;
+    case "F3": blocks.pop(); break;
+    case "F4": blocks.unshift({ type: "Missing" }); break;
+    case "F6": next.catalogVersion = "incompatible"; break;
+    case "F7": blocks[1]!.repeat!.template.children!.push({ type: "BrokenPreview" }); break;
+    case "F8": blocks.push({ id: "extra-filter", type: "Filter" }); break;
+    case "F9": {
+      const repeat = blocks[1]!.repeat!;
+      delete repeat.state!.saving;
+      repeat.template.children = repeat.template.children!.filter(node => node.type !== "Status" && node.type !== "Commit");
+      if (!event.shiftKey) blocks.push({ type: "BrokenWidget" });
+      if (event.ctrlKey) blocks.push({ type: "Filter", id: "another-filter" });
+      break;
+    }
+    case "F10": blocks[1]!.repeat!.template.children![0]!.props = { kind: "number" }; break;
+    case "F11": break;
+    case "F12": next.root.props = { wrapper: "article" }; break;
+    case "F1": next.root.props = { wrapper: "collapsed" }; break;
+    default: return;
+  }
+  event.preventDefault();
+  const data = ["F4", "F8", "F11"].includes(event.key) ? {} : { queue: { records } };
+  try { revise(event.key === "F11" ? spec : next, data); } catch (error) { invalid(error); }
+});
+if (mode.has("native")) {
+  const view = dom.mount(target, spec, { data: { queue: { records } } });
+  revise = next => view.updateSpec(next);
+  reverse.onclick = () => view.updateData({ queue: { records: records = [...records].reverse() } });
 } else {
   const root = createRoot(target);
-  const render = () => root.render(<UnfolView spec={spec} components={components} actions={{ commit }} data={{ records }} />);
+  let current = spec;
+  const render = (data: Record<string, unknown> = { queue: { records } }) => root.render(<UnfolView catalog={catalog} onError={invalid} onInvalidSpec={invalid} spec={current} components={components} actions={{ commit }} data={data} />);
+  revise = (next, data) => { current = next; render(data); };
   reverse.onclick = () => { records = [...records].reverse(); render(); };
   render();
 }

@@ -91,6 +91,15 @@ test("a saved tool checks the operator's current permission before accepting app
 
     changeErp("INSERT INTO blocked_erp_operators (owner) VALUES (?)", owner);
     try {
+      const reopened = await operator.request.post(`${tools}/${toolId}/runs`, { data: {} });
+      expect(reopened.ok()).toBeTruthy();
+      const fresh = await reopened.json();
+      const deniedWrite = await operator.request.post(`${reviews}/${fresh.id}/decision`, {
+        data: { status: "confirmed", revision: fresh.revision, selections: fresh.selections },
+      });
+      expect(deniedWrite.status()).toBe(403);
+      const snapshot = await (await operator.request.get(`${reviews}/${fresh.id}`)).json();
+      expect(snapshot.erp.writes).toEqual([]);
       const denied = page.waitForResponse(`${reviews}/${opened.id}/decision`);
       await page.getByRole("button", { name: "Confirmar reasignaciones" }).click();
       expect((await denied).status()).toBe(403);

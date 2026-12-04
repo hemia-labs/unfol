@@ -1,13 +1,14 @@
-import { missingRequiredProp, validateSpec, type UINode, type UISpec } from "@unfol/core";
+import { acceptsCatalog, type CatalogVersion, type FieldConstraint, bindingPath, fieldValue, type BindingPath, missingRequiredProp, validateSpec, type UINode, type UISpec } from "@unfol/core";
 
 export type Shape =
   | { type: "string" | "number" | "boolean" }
   | { type: "array"; items?: Shape }
   | { type: "object"; properties?: Record<string, Shape> };
 
-export type Catalog = {
+export type Catalog = CatalogVersion & {
   components: Record<string, {
     props?: Record<string, Shape & { editable?: boolean; required?: boolean }>;
+    constraints?: readonly FieldConstraint[];
     events?: readonly string[];
     acceptsChildren?: boolean;
   }>;
@@ -22,7 +23,7 @@ export type Catalog = {
 
 export type GenerateRequest = {
   prompt: string;
-  schemaVersion: "1.0" | "1.1";
+  schemaVersion: "1.0" | "1.1" | "1.2";
   catalog: Catalog;
   dataShape: Record<string, Shape>;
 };
@@ -67,12 +68,18 @@ function compatible(actual: Shape, expected: Shape): boolean {
   return true;
 }
 
-function sourceMatches(route: string, shape: Shape, state: UISpec["state"], data: GenerateRequest["dataShape"]): boolean {
-  const [scope, name, ...rest] = route.split(".");
-  if (!name || rest.length) return false;
-  if (scope === "state") return matchesValue(own(state, name), shape);
-  const source = scope === "data" ? own(data, name) : undefined;
-  return source !== undefined && compatible(source, shape);
+function shapeAt(data: Record<string, Shape>, source: BindingPath | undefined): Shape | undefined {
+  if (source?.kind !== "data") return;
+  let shape = own(data, source.key);
+  for (const name of source.fields) shape = shape?.type === "object" ? own(shape.properties, name) : undefined;
+  return shape;
+}
+
+function sourceMatches(route: string, shape: Shape, state: UISpec["state"], data: GenerateRequest["dataShape"], inRecord: boolean): boolean {
+  const source = bindingPath(route, inRecord);
+  if (source?.kind === "state") return matchesValue(fieldValue(own(state, source.key), source.fields), shape);
+  const actual = shapeAt(data, source);
+  return !!actual && compatible(actual, shape);
 }
 
 function hasFields(actual: unknown, required: unknown): boolean {
@@ -89,19 +96,20 @@ function hasFields(actual: unknown, required: unknown): boolean {
 function localProp(node: UINode, prop: string, state: UISpec["state"]): unknown {
   const binding = node.bind?.[prop];
   if (!binding) return own(node.props, prop);
-  return binding.startsWith("state.") ? own(state, binding.slice("state.".length)) : undefined;
+  const source = bindingPath(binding);
+  return source?.kind === "state" ? fieldValue(own(state, source.key), source.fields) : undefined;
 }
 
-function checkTableColumns(node: UINode, state: UISpec["state"], dataShape: GenerateRequest["dataShape"]): boolean {
-  if (node.type !== "Table") return true;
-  const columns = localProp(node, "columns", state);
-  const rows = localProp(node, "rows", state);
-  if ((!node.bind?.columns && columns === undefined) || (!node.bind?.rows && rows === undefined)) return true;
+function validFields(rule: FieldConstraint, node: UINode, state: UISpec["state"], dataShape: GenerateRequest["dataShape"]): boolean {
+  const columns = localProp(node, rule.fields, state);
+  const rows = localProp(node, rule.records, state);
+  if ((!node.bind?.[rule.fields] && columns === undefined) || (!node.bind?.[rule.records] && rows === undefined)) return true;
   if (!Array.isArray(columns) || !columns.every((column) => typeof column === "string")) return false;
 
-  const rowBinding = node.bind?.rows;
-  if (rowBinding?.startsWith("data.")) {
-    const shape = own(dataShape, rowBinding.slice("data.".length));
+  const rowBinding = node.bind?.[rule.records];
+  const source = rowBinding && bindingPath(rowBinding, true);
+  if (source && source.kind === "data") {
+    const shape = shapeAt(dataShape, source);
     if (shape?.type !== "array" || shape.items?.type !== "object") return false;
     const { properties } = shape.items;
     return columns.every((column) => own(properties, column) !== undefined);
@@ -112,10 +120,10 @@ function checkTableColumns(node: UINode, state: UISpec["state"], dataShape: Gene
     && Object.keys(row).filter((field) => fields.has(field)).length === fields.size);
 }
 
-function checkSpec(spec: UISpec, { catalog, dataShape }: GenerateRequest): string | undefined {
+function checkSpec(spec: UISpec, { catalog, dataShape }: Pick<GenerateRequest, "catalog" | "dataShape">): string | undefined {
   const nodes: UINode[] = [];
 
-  function checkNode(node: UINode, path: string, state: UISpec["state"], data: GenerateRequest["dataShape"]): string | undefined {
+  function checkNode(node: UINode, path: string, state: UISpec["state"], data: GenerateRequest["dataShape"], inRecord = false): string | undefined {
     const component = own(catalog.components, node.type);
     if (!component) return `${path}.type: unknown component ${node.type}.`;
     nodes.push(node);
@@ -129,38 +137,49 @@ function checkSpec(spec: UISpec, { catalog, dataShape }: GenerateRequest): strin
     }
     for (const [prop, route] of Object.entries(node.bind ?? {})) {
       const shape = own(component.props, prop);
-      if (!shape || (shape.editable && !route.startsWith("state.")) || !sourceMatches(route, shape, state, data)) {
+      if (!shape || (shape.editable && !route.startsWith("state.")) || !sourceMatches(route, shape, state, data, inRecord)) {
         return `${path}.bind.${prop}: incompatible source ${route}.`;
       }
     }
-    if (!checkTableColumns(node, state, data)) {
-      const source = node.bind?.columns ? "bind" : "props";
-      return `${path}.${source}.columns: columns must exist in the bound rows.`;
+    for (const [prop, condition] of Object.entries(node.conditions ?? {})) {
+      const target = own(component.props, prop);
+      const type = typeof condition.equals as "string" | "number" | "boolean";
+      if (target?.type !== "boolean" || target.editable || Object.hasOwn(node.bind ?? {}, prop)
+        || !sourceMatches(condition.from, { type }, state, data, inRecord)) {
+        return `${path}.conditions.${prop}: incompatible condition for ${condition.from}.`;
+      }
+    }
+    const rules = component.constraints ?? (spec.schemaVersion !== "1.2" && node.type === "Table" ? [{ fields: "columns", records: "rows" }] : []);
+    for (const rule of rules) {
+      if (validFields(rule, node, state, data)) continue;
+      const source = node.bind?.[rule.fields] ? "bind" : "props";
+      return `${path}.${source}.${rule.fields}: ${rule.fields} must exist in the bound ${rule.records}.`;
     }
     for (const [event, handler] of Object.entries(node.on ?? {})) {
+      if (handler.status && typeof own(state, handler.status) !== "string") return `${path}.on.${event}.status: expected a declared string state field.`;
       const action = own(catalog.actions, handler.action);
       if (!component.events?.includes(event) || !action) return `${path}.on.${event}: unknown event or action ${handler.action}.`;
       const args = handler.args ?? {};
       if (Object.keys(args).length !== Object.keys(action.args).length) return `${path}.on.${event}: invalid arguments.`;
       for (const [name, shape] of Object.entries(action.args)) {
         const arg = own(args, name);
-        if (!arg || !sourceMatches(arg.from, shape, state, data)) return `${path}.on.${event}.args.${name}: incompatible source.`;
+        if (!arg || !sourceMatches(arg.from, shape, state, data, inRecord)) return `${path}.on.${event}.args.${name}: incompatible source.`;
       }
     }
     for (const [index, child] of (node.children ?? []).entries()) {
-      const problem = checkNode(child, `${path}.children[${index}]`, state, data);
+      const problem = checkNode(child, `${path}.children[${index}]`, state, data, inRecord);
       if (problem) return problem;
     }
     if (node.repeat) {
       const { from, key, state: localState, template } = node.repeat;
-      const collection = own(data, from.slice("data.".length));
+      const collection = shapeAt(data, bindingPath(from, inRecord));
       if (collection?.type !== "array" || collection.items?.type !== "object") {
         return `${path}.repeat.from: expected an array of records at ${from}.`;
       }
       const fields = collection.items.properties ?? {};
       const keyType = own(fields, key)?.type;
       if (keyType !== "number" && keyType !== "string") return `${path}.repeat.key: invalid key field ${key}.`;
-      return checkNode(template, `${path}.repeat.template`, localState, fields);
+      return checkNode(template, `${path}.repeat.template`, localState, fields, true);
     }
   }
 
@@ -169,6 +188,20 @@ function checkSpec(spec: UISpec, { catalog, dataShape }: GenerateRequest): strin
   for (const required of catalog.required ?? []) {
     if (!nodes.some((node) => hasFields(node, required))) return `Missing required component or links: ${required.type}.`;
   }
+}
+
+/** Revalidate a stored view against the host's current catalog without a provider. */
+export function validateSavedView(input: unknown, request: Pick<GenerateRequest, "catalog" | "dataShape">): GenerateResult {
+  const result = validateSpec(input);
+  if (!result.ok) {
+    const { path, message } = result.diagnostic;
+    return { ok: false, code: "INVALID_SPEC", message: path ? `${path}: ${message}` : message };
+  }
+  if (!acceptsCatalog(result.spec.catalogVersion, request.catalog)) {
+    return { ok: false, code: "MISSING_CAPABILITY", message: `Unsupported catalog version ${result.spec.catalogVersion}.` };
+  }
+  const problem = checkSpec(result.spec, request);
+  return problem ? { ok: false, code: "INVALID_SPEC", message: problem } : result;
 }
 
 /** A provider adapter supplies the model output; all model output is validated here. */
@@ -180,7 +213,7 @@ export function createGenerator(complete: (request: GenerateRequest) => Promise<
       if (!component) {
         return { ok: false, code: "MISSING_CAPABILITY", message: `Missing component ${required.type}.` };
       }
-      for (const prop of [...Object.keys(required.props ?? {}), ...Object.keys(required.bind ?? {})]) {
+      for (const prop of [...Object.keys(required.props ?? {}), ...Object.keys(required.bind ?? {}), ...Object.keys(required.conditions ?? {})]) {
         if (!own(component.props, prop)) return { ok: false, code: "MISSING_CAPABILITY", message: `Missing property ${required.type}.${prop}.` };
       }
       for (const [event, { action }] of Object.entries(required.on ?? {})) {
@@ -202,17 +235,26 @@ export function createGenerator(complete: (request: GenerateRequest) => Promise<
         return { ok: false, code: "INVALID_SPEC", message: "The model returned invalid JSON." };
       }
     }
-    if (isRecord(output) && output.ok === false && output.code === "MISSING_CAPABILITY" && typeof output.message === "string") {
-      return { ok: false, code: "MISSING_CAPABILITY", message: output.message };
+    let proposed = output;
+    try {
+      const ok = fieldValue(output, ["ok"]);
+      if (ok === false && fieldValue(output, ["code"]) === "MISSING_CAPABILITY") {
+        const message = fieldValue(output, ["message"]);
+        if (typeof message === "string") return { ok: false, code: "MISSING_CAPABILITY", message };
+      }
+      if (ok === true) proposed = fieldValue(output, ["spec"]);
+    } catch {
+      return { ok: false, code: "INVALID_SPEC", message: "The model response could not be read." };
     }
 
-    const result = validateSpec(isRecord(output) && output.ok === true ? output.spec : output);
-    if (!result.ok) return { ok: false, code: "INVALID_SPEC", message: result.diagnostic.message };
+    const result = validateSavedView(proposed, request);
+    if (!result.ok) return result;
     if (result.spec.schemaVersion !== request.schemaVersion) {
       return { ok: false, code: "INVALID_SPEC", message: "The spec uses a different schema version." };
     }
-    const problem = checkSpec(result.spec, request);
-    if (problem) return { ok: false, code: "INVALID_SPEC", message: problem };
+    if (request.schemaVersion === "1.2" && request.catalog.version) {
+      result.spec.catalogVersion = request.catalog.version;
+    }
     return result;
   };
 }

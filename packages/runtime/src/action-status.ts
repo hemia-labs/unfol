@@ -1,0 +1,357 @@
+export type ActionContext = { idempotencyKey: string };
+export type ActionStatus = "idle" | "pending" | "success" | "conflict" | "error";
+type StatusPublisher = (status: ActionStatus, slot: string) => void;
+
+type Submission = {
+  signature: string;
+  context: ActionContext;
+  order: number;
+  outcome: "uncertain" | "confirmed" | "conflict";
+};
+type Receipt = { submission: Submission; events: Set<string> };
+
+type Attempt = {
+  slot: string;
+  event?: string;
+  receipt?: Receipt;
+  status: ActionStatus;
+  statusRemoved?: boolean;
+};
+
+// Encode the payload the handler receives. Tags keep collections distinct from ordinary
+// records and arrays. Sorted record keys also make reference IDs stable across revisions.
+function actionSignature(name: string, args: Record<string, unknown>): string {
+  const seen = new Map<object, number>();
+  function encode(value: unknown): unknown {
+    if (value === null || typeof value === "string" || typeof value === "boolean") return value;
+    if (typeof value === "number") return Object.is(value, -0) ? ["number", "-0"] : ["number", String(value)];
+    if (typeof value === "bigint") return ["bigint", String(value)];
+    if (value === undefined) return ["undefined"];
+    if (typeof value !== "object") throw new TypeError(`Unsupported tracked action argument: ${typeof value}.`);
+
+    const reference = seen.get(value);
+    if (reference !== undefined) return ["ref", reference];
+    seen.set(value, seen.size);
+    if (value instanceof Map) return ["map", Array.from(value, ([key, item]) => [encode(key), encode(item)])];
+    if (value instanceof Set) return ["set", Array.from(value, encode)];
+    if (value instanceof Date) return ["date", value.getTime()];
+    const array = Array.isArray(value);
+    const prototype = Object.getPrototypeOf(value);
+    if (!array && prototype !== null && prototype !== Object.prototype) {
+      throw new TypeError(`Unsupported tracked action argument: ${Object.prototype.toString.call(value)}.`);
+    }
+    const record = value as Record<string, unknown>;
+    const entries = Object.keys(record).sort().map(key => [key, encode(record[key])]);
+    return array ? ["array", value.length, entries] : ["record", entries];
+  }
+  return JSON.stringify([name, encode(args)]);
+}
+
+function idempotencyKey(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  // getRandomValues is also available on ordinary HTTP origins.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
+
+function isConflict(error: unknown): boolean {
+  try {
+    return error !== null && typeof error === "object" && "code" in error && error.code === "CONFLICT";
+  } catch {
+    return false;
+  }
+}
+
+/** Each view or keyed record owns its invocation history. The host enforces the key at the write boundary. */
+export class ActionTracker {
+  private attempts = new Map<string, Attempt>();
+  private displaced = new Map<string, Attempt>();
+  private assignedSlots?: ReadonlyMap<string, string>;
+  private version = 0;
+
+  prepareRevision(state: Record<string, unknown>, slotsForRevision: () => ReadonlyMap<string, string>) {
+    const version = this.version;
+    let slots: ReadonlyMap<string, string> | undefined;
+    const moves = new Map<Attempt, string>();
+    const restored: Attempt[] = [];
+    const destinations = new Map<string, Attempt>();
+    for (const attempt of this.attempts.values()) {
+      const pending = attempt.status === "pending";
+      if (attempt.event === undefined || (!pending && !attempt.receipt)) continue;
+      const slot = (slots ??= slotsForRevision()).get(attempt.event);
+      if (slot === undefined) continue;
+      if (!Object.hasOwn(state, slot) || typeof state[slot] !== "string") continue;
+      if (slot === attempt.slot) {
+        if (pending && attempt.statusRemoved) restored.push(attempt);
+        continue;
+      }
+      const other = destinations.get(slot);
+      if (other && (!pending || other.status === "pending")) continue;
+      if (other) moves.delete(other);
+      moves.set(attempt, slot);
+      destinations.set(slot, attempt);
+    }
+    if (this.displaced.size) slots ??= slotsForRevision();
+    // Plan the full exchange so a pending action can move without discarding a relocating receipt.
+    let blocked: boolean;
+    do {
+      blocked = false;
+      for (const [attempt, slot] of moves) {
+        const occupant = this.attempts.get(slot);
+        if (!occupant || moves.has(occupant)) continue;
+        if (attempt.status === "pending" && occupant.status !== "pending") continue;
+        moves.delete(attempt);
+        blocked = true;
+      }
+    } while (blocked);
+    const updates = new Map<string, ActionStatus>();
+    for (const attempt of moves.keys()) {
+      if (Object.hasOwn(state, attempt.slot) && state[attempt.slot] === attempt.status) {
+        updates.set(attempt.slot, "idle");
+      }
+    }
+    for (const [attempt, slot] of moves) {
+      if (attempt.status === "pending") updates.set(slot, "pending");
+    }
+    for (const attempt of restored) updates.set(attempt.slot, "pending");
+    let candidate = state;
+    for (const [slot, status] of updates) {
+      if (state[slot] === status) continue;
+      if (candidate === state) candidate = { ...state };
+      candidate[slot] = status;
+    }
+    return {
+      state: candidate,
+      updates,
+      isCurrent: () => this.version === version,
+      commit: (state: Record<string, unknown>) => {
+        this.assignedSlots = slots;
+        if (moves.size || restored.length) this.version++;
+        for (const attempt of this.attempts.values()) this.splitReceipt(attempt, moves.get(attempt) ?? attempt.slot);
+        for (const attempt of moves.keys()) this.attempts.delete(attempt.slot);
+        for (const [attempt, slot] of moves) {
+          attempt.slot = slot;
+          attempt.statusRemoved = attempt.status !== "pending";
+          this.placeAttempt(attempt, true);
+        }
+        for (const attempt of restored) attempt.statusRemoved = false;
+        this.rejoinReceipts();
+        this.retain(state);
+      },
+    };
+  }
+
+  retain(state: Record<string, unknown>): void {
+    for (const [slot, attempt] of this.attempts) {
+      if (Object.hasOwn(state, slot) && typeof state[slot] === "string") continue;
+      // Hiding the status does not reset a write that may already have committed.
+      if (attempt.status === "pending" || attempt.receipt) {
+        attempt.statusRemoved = true;
+      } else this.attempts.delete(slot);
+    }
+  }
+
+  private lostSlot(attempt: Attempt): boolean {
+    return attempt.event !== undefined && this.assignedSlots !== undefined &&
+      this.assignedSlots.get(attempt.event) !== attempt.slot;
+  }
+
+  private displace(attempt: Attempt): void {
+    for (const event of attempt.receipt?.events ?? []) this.displaced.set(event, attempt);
+  }
+
+  private splitReceipt(attempt: Attempt, slot: string, movingEvent = attempt.event): void {
+    const receipt = attempt.receipt;
+    if (!receipt || receipt.submission.outcome === "conflict") return;
+    let separated: Map<string, Set<string>> | undefined;
+    for (const event of receipt.events) {
+      const target = event === movingEvent ? slot : this.assignedSlots?.get(event) ?? attempt.slot;
+      if (target === slot) continue;
+      const groups = separated ??= new Map();
+      let events = groups.get(target);
+      if (!events) groups.set(target, events = new Set());
+      events.add(event);
+    }
+    if (!separated) return;
+    // Keep the same backend result across fields, with independent history for later writes.
+    const retained = new Set(receipt.events);
+    for (const [target, events] of separated) {
+      for (const event of events) retained.delete(event);
+      this.displace({ slot: target, event: events.values().next().value, receipt: { submission: receipt.submission, events },
+        status: receipt.submission.outcome === "confirmed" ? "success" : "error", statusRemoved: true });
+    }
+    attempt.receipt = retained.size ? { submission: receipt.submission, events: retained } : undefined;
+    this.version++;
+  }
+
+  private placeAttempt(attempt: Attempt, moving = false): void {
+    const occupant = this.attempts.get(attempt.slot);
+    if (occupant?.event !== undefined && occupant.event !== attempt.event && occupant.status !== "pending" &&
+      occupant.receipt && (moving || this.lostSlot(occupant))) {
+      // A receipt can outlive the field it occupied while its event waits for another field.
+      this.displace(occupant);
+    }
+    this.attempts.set(attempt.slot, attempt);
+  }
+
+  private pendingAt(slot: string): Attempt | undefined {
+    const current = this.attempts.get(slot);
+    if (current?.status === "pending") return current;
+    if (!this.assignedSlots) return;
+    for (const attempt of this.attempts.values()) {
+      if (attempt.status === "pending" && attempt.event !== undefined && this.assignedSlots.get(attempt.event) === slot) return attempt;
+    }
+  }
+
+  private rejoinReceipts(): void {
+    const slots = this.assignedSlots;
+    if (!slots) return;
+    const bySlot = new Map<string, Map<Attempt, string[]>>();
+    for (const attempt of new Set([...this.attempts.values(), ...this.displaced.values()])) {
+      const { receipt, status } = attempt;
+      if (!receipt || status === "pending" || receipt.submission.outcome === "conflict") continue;
+      for (const event of receipt.events) {
+        const slot = slots.get(event);
+        if (slot === undefined) continue;
+        let group = bySlot.get(slot);
+        if (!group) bySlot.set(slot, group = new Map());
+        let events = group.get(attempt);
+        if (!events) group.set(attempt, events = []);
+        events.push(event);
+      }
+    }
+    for (const [slot, group] of bySlot) {
+      const current = this.attempts.get(slot);
+      if ((group.size === 1 && current && group.has(current)) || this.pendingAt(slot)) continue;
+      let latest: Submission | undefined;
+      const joined = new Set<string>();
+      for (const [attempt, events] of group) {
+        const receipt = attempt.receipt!;
+        // A new key supersedes older writes in the shared field. A retry keeps its original order.
+        if (!latest || receipt.submission.order > latest.order) {
+          latest = receipt.submission;
+          joined.clear();
+        }
+        for (const event of events) {
+          if (receipt.submission === latest) joined.add(event);
+          receipt.events.delete(event);
+          if (this.displaced.get(event) === attempt) this.displaced.delete(event);
+        }
+        attempt.event = receipt.events.values().next().value;
+        if (!receipt.events.size && this.attempts.get(attempt.slot) === attempt) this.attempts.delete(attempt.slot);
+      }
+      const submission = latest!;
+      this.placeAttempt({ slot, event: joined.values().next().value, receipt: { submission, events: joined },
+        status: current?.status ?? (submission.outcome === "confirmed" ? "success" : "error"), statusRemoved: current?.statusRemoved ?? !current }, true);
+      this.version++;
+    }
+  }
+
+  private selectAttempt(slot: string, event: string | undefined, publish: StatusPublisher): Attempt | undefined {
+    const current = this.attempts.get(slot);
+    if (event === undefined || current?.status === "pending") return current;
+    const pending = this.pendingAt(slot);
+    if (!pending && (current?.event === event || current?.receipt?.events.has(event))) return current;
+    let previous = pending ?? this.displaced.get(event);
+    if (!previous) {
+      for (const attempt of this.attempts.values()) {
+        if (attempt.event !== event && (attempt.status === "pending" || !attempt.receipt?.events.has(event))) continue;
+        previous = attempt;
+        break;
+      }
+    }
+    if (!previous) return current && this.lostSlot(current) ? undefined : current;
+    if (this.attempts.get(previous.slot) === previous) {
+      if (previous.status === "pending") publish("idle", previous.slot);
+      this.attempts.delete(previous.slot);
+    }
+    for (const participant of previous.receipt?.events ?? []) {
+      if (this.displaced.get(participant) === previous) this.displaced.delete(participant);
+    }
+    const movingEvent = pending?.event ?? event;
+    this.splitReceipt(previous, slot, movingEvent);
+    previous.slot = slot;
+    previous.event = movingEvent;
+    previous.statusRemoved = true;
+    this.placeAttempt(previous, true);
+    return previous;
+  }
+
+  async run(
+    slot: string, name: string, args: Record<string, unknown>,
+    invoke: (context: ActionContext) => void | Promise<void>,
+    publish: StatusPublisher,
+    event?: string,
+  ): Promise<void> {
+    this.version++;
+    const old = this.selectAttempt(slot, event, publish);
+    if (old?.status === "pending") {
+      if (old.statusRemoved) {
+        publish(old.status, slot);
+        old.statusRemoved = false;
+      }
+      return;
+    }
+    const receipt = old?.receipt?.submission.outcome === "conflict" ? undefined : old?.receipt;
+    let signature: string;
+    try {
+      signature = actionSignature(name, args);
+    } catch (error) {
+      this.placeAttempt({ slot, event: receipt?.events.values().next().value ?? event, receipt, status: "error" });
+      publish("error", slot);
+      throw error;
+    }
+    const matching = receipt?.submission.signature === signature ? receipt : undefined;
+    if (old && matching?.submission.outcome === "confirmed") {
+      if (old.status !== "success" || old.statusRemoved) publish("success", slot);
+      if (event !== undefined) matching.events.add(event);
+      old.status = "success";
+      old.statusRemoved = false;
+      return;
+    }
+    const submission: Submission = matching?.submission ?? {
+      signature, context: { idempotencyKey: idempotencyKey() }, order: this.version, outcome: "uncertain",
+    };
+    const events = new Set(matching?.events);
+    if (event !== undefined) events.add(event);
+    const attempt: Attempt = { slot, event, receipt: matching ? { submission, events } : receipt, status: "pending" };
+    this.placeAttempt(attempt);
+    let invoked = false;
+    try {
+      publish("pending", slot);
+      invoked = true;
+      await invoke(submission.context);
+      submission.outcome = "confirmed";
+      attempt.status = "success";
+    } catch (error) {
+      attempt.status = invoked && isConflict(error) ? "conflict" : "error";
+      if (attempt.status === "conflict" && matching && submission.outcome !== "confirmed") {
+        submission.outcome = "conflict";
+        if (attempt.receipt?.submission === submission) attempt.receipt = undefined;
+      }
+      throw error;
+    } finally {
+      // Only the latest write that may have committed can reuse its receipt.
+      if (invoked && attempt.status !== "conflict" && attempt.receipt?.submission !== submission) {
+        attempt.receipt = { submission, events: new Set(event === undefined ? [] : [event]) };
+      }
+      if (attempt.receipt) attempt.event = attempt.receipt.events.values().next().value;
+      this.version++;
+      try {
+        if (this.attempts.get(attempt.slot) === attempt) {
+          const waiting = this.pendingAt(attempt.slot);
+          if (waiting?.event !== undefined) {
+            this.selectAttempt(attempt.slot, waiting.event, publish);
+            publish("pending", attempt.slot);
+            waiting.statusRemoved = false;
+          } else publish(attempt.status, attempt.slot);
+        }
+      } finally {
+        this.rejoinReceipts();
+      }
+    }
+  }
+}

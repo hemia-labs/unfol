@@ -1,9 +1,10 @@
 "use client";
 
-import { Fragment, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Component, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
-  createSources, editableBindingKey, keyedRecords, parseViewSpec, planTree, resolveAction, resolveProps,
-  type ComponentContract, type NodePlan,
+  ActionTracker, sharedStateKeys, replaceField, assertCatalogVersion, captureFocus, createSources, editableBinding, keyedRecords, nodeIdentity, parseViewSpec,
+  planTree, readSource, resolveAction, resolveProps, revisionState, sameView, snapshotValues, trackedActionSlots, validateRecord, validateStateBindings,
+  type ActionContext, type Binding, type CatalogVersion, type ComponentContract, type NodePlan,
 } from "@unfol/runtime/view-model";
 
 type Values = Record<string, unknown>;
@@ -19,13 +20,15 @@ export type ReactComponentDefinition = ComponentContract & {
   render(context: ReactComponentContext): ReactNode;
 };
 
-export type ReactActionHandler = (args: Values) => void | Promise<void>;
+export type ReactActionHandler = (args: Values, context?: ActionContext) => void | Promise<void>;
 
 export type UnfolViewProps = {
+  catalog?: CatalogVersion;
   spec: unknown;
   components: Readonly<Record<string, ReactComponentDefinition>>;
   actions?: Readonly<Record<string, ReactActionHandler>>;
   initialState?: Values;
+  onInvalidSpec?(error: unknown): void;
   data?: Values;
   onError?(error: unknown, context: { action: string }): void;
 };
@@ -34,41 +37,244 @@ export function defineReactComponent(definition: ReactComponentDefinition): Reac
   return definition;
 }
 
-function createView(input: unknown, initialState: Values | undefined, generation: number) {
-  const spec = parseViewSpec(input);
+function createView(input: unknown, initialState: Values | undefined, generation: number, catalog?: CatalogVersion) {
+  const spec = parseViewSpec(input, catalog);
   const { state: initial } = createSources(spec, { state: initialState });
-  return { input, spec, generation, store: createState(initial) };
+  const copyValues = spec.schemaVersion === "1.2" ? snapshotValues : (values: Values) => values;
+  return { input, spec, generation, defaults: initial, store: createState(initial), copyValues };
 }
 
-function createState(initial: Values) {
+type ActiveActions = Pick<UnfolViewProps, "onError"> & { writeStatus(slot: string, value: string): void };
+type ActionLifetime = { tracker: ActionTracker; current: ActiveActions | null };
+
+function createState(initial: Values, lifetime: ActionLifetime = { tracker: new ActionTracker(), current: null }) {
   let state = initial;
+  let shared: Set<string> | undefined;
   const listeners = new Set<() => void>();
+  function publish(next: Values) {
+    state = next;
+    for (const listener of listeners) listener();
+  }
 
   return {
-    initial,
+    initial, lifetime,
     getState: () => state,
     getInitialState: () => initial,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    write(key: string, value: unknown) {
-      if (Object.is(state[key], value)) return;
-      state = { ...state, [key]: value };
-      for (const listener of listeners) listener();
+    writeStatus(key: string, value: string) {
+      if (!Object.is(state[key], value)) publish({ ...state, [key]: value });
+    },
+    edit(plan: Plan, source: Binding["source"], value: unknown) {
+      const { key, fields } = source;
+      if (!fields.length && Object.is(state[key], value)) return;
+      let next: Values;
+      if (fields.length && (shared ??= sharedStateKeys(state)).has(key)) {
+        // Clone across state keys when other routes can reach the same edited object.
+        next = replaceField(state, [key, ...fields], value) as Values;
+        for (const name of shared) validateStateBindings(plan, name, next[name]);
+      } else {
+        const branch = replaceField(state[key], fields, value);
+        validateStateBindings(plan, key, branch, fields);
+        next = { ...state, [key]: branch };
+      }
+      if (typeof value === "object") shared = undefined;
+      publish(next);
     },
   };
 }
 
 const emptyData: Values = {};
 
+type Store = ReturnType<typeof createState>;
+type PreparedScope = { store: Store; status: ReturnType<ActionTracker["prepareRevision"]> };
+type PreparedRow = { store: Store; data: Values; tree: PreparedNode };
+type PreparedNode = { plan: Plan; children: Map<string, PreparedNode>; rows?: Map<string, PreparedRow> };
+
+function reviseStore(store: Store, previousDefaults: Values, defaults: Values) {
+  const current = store.getState();
+  const state = revisionState(defaults, current, previousDefaults);
+  return state === current ? store : createState(state, store.lifetime);
+}
+
+function prepareScope(store: Store, plan: Plan, scopes: PreparedScope[]) {
+  const status = store.lifetime.tracker.prepareRevision(store.getState(), () => trackedActionSlots(plan));
+  if (status.state !== store.getState()) store = createState(status.state, store.lifetime);
+  scopes.push({ store, status });
+  return store;
+}
+
+// Row state belongs to the logical view tree, including when a host replaces its React subtree.
+function prepareNode(plan: Plan, data: Values, scopes: PreparedScope[], previous?: PreparedNode): PreparedNode {
+  const children = new Map<string, PreparedNode>();
+  for (const [index, child] of plan.children.entries()) {
+    const key = nodeIdentity(child.node, index);
+    children.set(key, prepareNode(child, data, scopes, previous?.children.get(key)));
+  }
+  const repeat = plan.repeat;
+  if (!repeat) return { plan, children };
+  const prior = previous?.plan.repeat;
+  const rows = new Map<string, PreparedRow>();
+  for (const [id, item] of keyedRecords(readSource(repeat.source, { data, state: emptyData }).value, repeat.key, repeat.path)) {
+    const old = prior?.identity === repeat.identity ? previous?.rows?.get(id) : undefined;
+    let store = old?.store;
+    if (!store || !prior) store = createState(structuredClone(repeat.state));
+    else if (prior.state !== repeat.state) store = reviseStore(store, prior.state, structuredClone(repeat.state));
+    if (old) validateRecord(repeat.template, "state", { state: store.getState(), data: item }, `${repeat.path}[${id}]`);
+    store = prepareScope(store, repeat.template, scopes);
+    rows.set(id, { store, data: item, tree: prepareNode(repeat.template, item, scopes, old?.tree) });
+  }
+  return { plan, children, rows };
+}
+
+type Frame = {
+  view: ReturnType<typeof createView>;
+  tree: PreparedNode;
+  data: Values;
+  inputData: Values;
+  actions: UnfolViewProps["actions"];
+  scopes: PreparedScope[];
+};
+
+function prepareView(props: UnfolViewProps, previous?: Frame): Frame {
+  let view = previous?.view;
+  if (!view || view.input !== props.spec) {
+    view = createView(props.spec, props.initialState, previous ? previous.view.generation + 1 : 0, props.catalog);
+    if (previous && sameView(previous.view.spec, view.spec)) {
+      const old = previous.view;
+      view.generation = old.generation;
+      view.store = reviseStore(old.store, old.defaults, view.defaults);
+    }
+  } else {
+    assertCatalogVersion(view.spec, props.catalog);
+  }
+  const { data: inputData = emptyData, components, actions } = props;
+  const data = previous?.inputData === inputData && previous.view.spec.schemaVersion === view.spec.schemaVersion
+    ? previous.data : view.copyValues(inputData);
+  const plan = planTree(view.spec.root, { state: view.store.getState(), data }, { components, actions });
+  const priorTree = previous?.view.generation === view.generation &&
+    nodeIdentity(previous.tree.plan.node, 0) === nodeIdentity(plan.node, 0) ? previous.tree : undefined;
+  const scopes: PreparedScope[] = [];
+  const store = prepareScope(view.store, plan, scopes);
+  if (store !== view.store) view = { ...view, store };
+  const tree = prepareNode(plan, data, scopes, priorTree);
+  return { view, tree, actions, inputData, data, scopes };
+}
+
+type Rejection = { error: unknown };
+
+function sameInputs(a: UnfolViewProps, b: UnfolViewProps) {
+  return a.spec === b.spec && a.data === b.data && a.components === b.components
+    && a.actions === b.actions && a.catalog === b.catalog && a.initialState === b.initialState;
+}
+
 export function UnfolView(props: UnfolViewProps) {
-  const [view, setView] = useState(() => createView(props.spec, props.initialState, 0));
-  if (view.input !== props.spec) {
-    setView(createView(props.spec, props.initialState, view.generation + 1));
+  const [attempt, setAttempt] = useState(() => ({
+    frame: prepareView(props), inputs: props, rejection: undefined as Rejection | undefined,
+  }));
+  const { frame, inputs, rejection } = attempt;
+  const notified = useRef<{ spec: unknown; error: unknown } | null>(null);
+  useLayoutEffect(() => {
+    if (!rejection) return;
+    const { error } = rejection;
+    const previous = notified.current;
+    if (previous && previous.spec === inputs.spec && (Object.is(previous.error, error) ||
+      (previous.error instanceof Error && error instanceof Error && previous.error.message === error.message))) return;
+    notified.current = { spec: inputs.spec, error };
+    props.onInvalidSpec?.(error);
+  }, [inputs, rejection, props.onInvalidSpec]);
+  function prepare(previous: Frame) {
+    try {
+      setAttempt({ frame: prepareView(props, previous), inputs: props, rejection: undefined });
+    } catch (error) {
+      if (previous.view.spec.schemaVersion !== "1.2") throw error;
+      setAttempt({ frame: previous, inputs: props, rejection: { error } });
+    }
+  }
+  if (!sameInputs(inputs, props)) {
+    prepare(frame);
     return null;
   }
-  return <RenderView key={view.generation} view={view} {...props} />;
+  return <RevisionBoundary frame={frame} onError={props.onError}
+    onRetry={prepare}
+    onCommit={() => { if (!rejection) notified.current = null; }}
+    onReject={(accepted, error) => setAttempt({ frame: accepted, inputs, rejection: { error } })} />;
+}
+
+type BoundaryProps = Pick<UnfolViewProps, "onError"> & {
+  frame: Frame;
+  onCommit(): void;
+  onReject(accepted: Frame, error: unknown): void;
+  onRetry(accepted: Frame): void;
+};
+
+type BoundaryState = { failure: Rejection | null; accepted: Frame | null };
+
+class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
+  state: BoundaryState = { failure: null, accepted: null };
+  private active?: Frame;
+
+  static getDerivedStateFromError(error: unknown) { return { failure: { error } }; }
+  componentDidCatch(error: unknown) {
+    this.props.onReject(this.state.accepted!, error);
+    this.setState({ failure: null });
+  }
+  private confirmFrame() {
+    const { frame } = this.props;
+    if (frame === this.state.accepted) {
+      this.activate(frame);
+      return;
+    }
+    const current = () => frame.scopes.every(({ status }) => status.isCurrent());
+    // Child layout errors enqueue recovery before this update. Keep the last good frame in that batch.
+    this.setState(state => state.failure || !current() ? null : { accepted: frame }, () => {
+      if (this.props.frame !== frame || this.state.failure || this.active === frame) return;
+      if (this.state.accepted !== frame) {
+        // A submission can settle while React is preparing the new tree.
+        if (this.state.accepted && !current()) this.props.onRetry(this.state.accepted);
+        return;
+      }
+      for (const { store, status } of frame.scopes) status.commit(store.getState());
+      this.activate(frame);
+      this.props.onCommit();
+    });
+  }
+  private activate(frame?: Frame) {
+    for (const { store } of this.active?.scopes ?? []) store.lifetime.current = null;
+    this.active = frame;
+    for (const { store } of frame?.scopes ?? []) {
+      function writeStatus(slot: string, value: string) {
+        const state = store.getState();
+        if (Object.hasOwn(state, slot) && typeof state[slot] === "string") store.writeStatus(slot, value);
+      }
+      store.lifetime.current = { onError: this.props.onError, writeStatus };
+    }
+  }
+  shouldComponentUpdate(next: BoundaryProps, state: BoundaryState) {
+    return next.frame !== this.props.frame || next.onError !== this.props.onError || state.failure !== this.state.failure;
+  }
+  componentDidMount() { this.confirmFrame(); }
+  componentWillUnmount() { this.activate(undefined); }
+  getSnapshotBeforeUpdate(previous: BoundaryProps) {
+    return previous.frame.view.input !== this.props.frame.view.input ? captureFocus(document) : null;
+  }
+  componentDidUpdate(previous: BoundaryProps, _state: BoundaryState, restore: (() => void) | null) {
+    if (!this.state.failure && previous.frame !== this.props.frame) this.confirmFrame();
+    else if (previous.onError !== this.props.onError) this.activate(this.active);
+    restore?.();
+  }
+  render() {
+    let frame = this.props.frame;
+    if (this.state.failure) {
+      const { accepted } = this.state;
+      if (!accepted || accepted === frame || accepted.view.spec.schemaVersion !== "1.2") throw this.state.failure.error;
+      frame = accepted;
+    }
+    return <RenderScope key={frame.view.generation} store={frame.view.store} tree={frame.tree}
+      data={frame.data} actions={frame.actions} copyValues={frame.view.copyValues} />;
+  }
 }
 
 export type UnfolCollectionProps = Omit<UnfolViewProps, "data"> & {
@@ -82,76 +288,73 @@ export function UnfolCollection({ items, keyField, ...view }: UnfolCollectionPro
     <UnfolView key={identity} {...view} data={item} />)}</>;
 }
 
-type ScopeProps = Pick<UnfolViewProps, "actions" | "onError"> & { data: Values };
+type ScopeProps = Pick<Frame, "data" | "actions"> & { store: Store; tree: PreparedNode; copyValues(values: Values): Values };
 type Plan = NodePlan<ReactComponentDefinition>;
 
-function RenderView({
-  view, components, actions, data = emptyData, onError,
-}: UnfolViewProps & { view: ReturnType<typeof createView> }) {
-  const plan = useMemo(
-    () => planTree(view.spec.root, { state: view.store.initial, data }, { components, actions }),
-    [view, data, components, actions],
-  );
-  return <RenderScope store={view.store} plan={plan} data={data} actions={actions} onError={onError} />;
-}
-
-function RecordScope({ repeat, ...scope }: ScopeProps & { repeat: NonNullable<Plan["repeat"]> }) {
-  const [store] = useState(() => createState(structuredClone(repeat.state)));
-  return <RenderScope {...scope} plan={repeat.template} store={store} />;
-}
-
-function RenderScope({ store, plan, data, actions, onError }: ScopeProps & { plan: Plan; store: ReturnType<typeof createState> }) {
+function RenderScope(props: ScopeProps) {
+  const { store, tree } = props;
   const state = useSyncExternalStore(store.subscribe, store.getState, store.getInitialState);
-  const committed = useRef<ScopeProps | null>(null);
+  return <RenderNode key={nodeIdentity(tree.plan.node, 0)} {...props} state={state} scopePlan={tree.plan} />;
+}
+
+type RenderNodeProps = ScopeProps & { state: Values; scopePlan: Plan };
+
+function RenderNode({ tree, state, scopePlan, store, data, actions, copyValues }: RenderNodeProps) {
+  const { plan } = tree;
+  const committed = useRef<(Omit<ScopeProps, "tree"> & { plan: Plan; scopePlan: Plan }) | null>(null);
   useLayoutEffect(() => {
-    committed.current = { data, actions, onError };
+    committed.current = { data, actions, plan, scopePlan, store, copyValues };
     return () => { committed.current = null; };
-  }, [data, actions, onError]);
+  }, [data, actions, plan, scopePlan, store, copyValues]);
 
-  function reportError(error: unknown, action: string) {
-    const current = committed.current;
-    if (!current) return;
-    if (current.onError) {
+  const children = Array.from(tree.children, ([key, child]) =>
+    <RenderNode key={key} tree={child} state={state} scopePlan={scopePlan} store={store} data={data} actions={actions} copyValues={copyValues} />);
+  if (tree.rows) {
+    for (const [id, row] of tree.rows) {
+      children.push(<RenderScope key={JSON.stringify([plan.repeat!.identity, id])} {...row} actions={actions} copyValues={copyValues} />);
+    }
+  }
+
+  return plan.component.render({
+    props: copyValues(resolveProps(plan, { state, data })),
+    children,
+    writeBinding(prop, value) {
+      const current = committed.current;
+      if (!current) return;
+      const input = value !== null && typeof value === "object" ? current.copyValues({ value }).value : value;
+      const source = editableBinding(current.plan, prop, input);
+      current.store.edit(current.scopePlan, source, input);
+    },
+    emit(event) {
+      const current = committed.current;
+      if (!current) return;
+      const { store } = current;
+      const invocation = resolveAction(current.plan, event, { state: store.getState(), data: current.data }, current.actions);
+      if (!invocation) return;
+      const { name, action } = invocation;
       try {
-        current.onError(error, { action });
-      } catch (hostError) {
-        console.error("Unfol: onError handler threw.", hostError);
+        const args = current.copyValues(invocation.args);
+        const slot = invocation.status;
+        const result = slot ? store.lifetime.tracker.run(slot, name, args, context => action(args, context),
+          (status, slot) => store.lifetime.current?.writeStatus(slot, status), invocation.identity) : action(args);
+        if (result) void Promise.resolve(result).catch(error => reportError(store, error, name));
+      } catch (error) {
+        reportError(store, error, name);
       }
-      return;
-    }
-    console.error(`Unfol: action "${action}" failed.`, error);
-  }
+    },
+  });
+}
 
-  function renderNode(node: NodePlan<ReactComponentDefinition>, key?: number) {
-    const children = node.children.map((child, index) => renderNode(child, index));
-    const repeat = node.repeat;
-    if (repeat) {
-      for (const [id, item] of keyedRecords(data[repeat.source], repeat.key, repeat.path)) {
-        children.push(<RecordScope key={id} repeat={repeat} data={item} actions={actions} onError={onError} />);
-      }
+function reportError(store: Store, error: unknown, action: string) {
+  const current = store.lifetime.current;
+  if (!current) return;
+  if (current.onError) {
+    try {
+      current.onError(error, { action });
+    } catch (hostError) {
+      console.error("Unfol: onError handler threw.", hostError);
     }
-    return <Fragment key={key}>{node.component.render({
-      props: resolveProps(node, { state, data }),
-      children,
-      writeBinding(prop, value) {
-        if (!committed.current) return;
-        store.write(editableBindingKey(node, prop, value), value);
-      },
-      emit(event) {
-        const current = committed.current;
-        if (!current) return;
-        const invocation = resolveAction(node, event, { state: store.getState(), data: current.data }, current.actions);
-        if (!invocation) return;
-        const { name, action, args } = invocation;
-        try {
-          const result = action(args);
-          if (result) void Promise.resolve(result).catch((error) => reportError(error, name));
-        } catch (error) {
-          reportError(error, name);
-        }
-      },
-    })}</Fragment>;
+    return;
   }
-
-  return renderNode(plan);
+  console.error(`Unfol: action "${action}" failed.`, error);
 }

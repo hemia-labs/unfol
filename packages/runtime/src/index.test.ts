@@ -54,6 +54,13 @@ describe("mount", () => {
     expect(container.innerHTML).toBe("");
   });
 
+  it("mounts inside a detached hyperlink container", () => {
+    const container = document.createElement("a");
+    const view = createUnfol({ components: { Heading } }).mount(container, spec);
+
+    expect(container.firstElementChild).toBe(view.element);
+  });
+
   it("validates once and preserves the DOM when the version is unsupported", () => {
     const container = document.createElement("div");
     document.body.append(container);
@@ -95,6 +102,22 @@ describe("mount", () => {
     expect(container.innerHTML).toBe("<h1>My orders</h1>");
   });
 
+  it.each([new Error("cleanup failed"), undefined])("keeps the replacement mounted when previous cleanup throws %s", failure => {
+    const container = document.createElement("div");
+    const cleanup = vi.fn(() => { throw failure; });
+    const previous = createUnfol({
+      components: { Heading: { ...Heading, mount: context => ({ ...Heading.mount(context), unmount: cleanup }) } },
+    }).mount(container, spec);
+    const onCleanupError = vi.fn();
+    const next = createUnfol({ components: { Heading } }, { onCleanupError }).mount(container, spec);
+
+    expect(previous.active).toBe(false);
+    expect(next.active).toBe(true);
+    expect(container.firstElementChild).toBe(next.element);
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(onCleanupError).toHaveBeenCalledExactlyOnceWith(failure, { view: next, revision: "committed" });
+  });
+
   it("blocks a nested mount into a container being replaced across runtime instances", () => {
     const container = document.createElement("div");
     const mountHeading = vi.fn(Heading.mount);
@@ -116,6 +139,29 @@ describe("mount", () => {
     expect(container.firstElementChild).toBe(next.element);
     expect(nextRuntime.mount(container, spec).active).toBe(true);
     expect(next.active).toBe(false);
+  });
+
+  it("blocks a replacement while the previous view is updating", () => {
+    const container = document.createElement("div");
+    const replacement = createUnfol({ components: { Heading } });
+    const Updating = defineComponent({
+      ...Heading,
+      mount(context) {
+        const { element } = Heading.mount(context);
+        return { element, update(props) {
+          expect(() => replacement.mount(container, spec)).toThrow("cannot unmount during a component update");
+          element.textContent = String(props.text);
+        } };
+      },
+    });
+    const view = createUnfol({ components: { Heading: Updating } }).mount(container, {
+      schemaVersion: "1.0", root: { type: "Heading", bind: { text: "data.text" } },
+    }, { data: { text: "Before" } });
+
+    view.updateData({ text: "After" });
+    expect(view.active).toBe(true);
+    expect(container.firstElementChild).toBe(view.element);
+    expect(container.textContent).toBe("After");
   });
 
   it("keeps the previous view when the new component fails to mount", () => {
@@ -141,6 +187,29 @@ describe("mount", () => {
 
     view.unmount();
     expect(container.innerHTML).toBe("");
+  });
+
+  it.each(["container", "ancestor", "shadow host"])("keeps the previous view when a component returns its %s", kind => {
+    const ancestor = document.createElement("div");
+    const container = document.createElement("div");
+    const parent = kind === "shadow host" ? ancestor.attachShadow({ mode: "closed" }) : ancestor;
+    parent.append(container);
+    document.body.append(ancestor);
+    const cleanup = vi.fn();
+    const runtime = createUnfol({ components: {
+      Heading: { ...Heading, mount: context => ({ ...Heading.mount(context), unmount: cleanup }) },
+      Invalid: { mount: () => ({ element: kind === "container" ? container : ancestor }) },
+    } });
+    const view = runtime.mount(container, spec);
+
+    expect(() => runtime.mount(container, { schemaVersion: "1.0", root: { type: "Invalid" } }))
+      .toThrow("a component cannot return the mount container or one of its ancestors");
+
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(view.active).toBe(true);
+    expect(container.isConnected).toBe(true);
+    expect(container.parentNode).toBe(parent);
+    expect(container.firstElementChild).toBe(view.element);
   });
 
   it("removes the element and stays idempotent when cleanup throws", () => {

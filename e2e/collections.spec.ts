@@ -1,11 +1,236 @@
 import { expect, test } from "@playwright/test";
 
+test("React callbacks captured at mount use the latest data and spec of a retained row", async ({ page }) => {
+  await page.goto("/tests/collections.html?react&object&stableCallbacks");
+  const first = page.getByRole("textbox", { name: "First" });
+  const receipt = page.locator("output");
+  await first.fill("initial draft");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(receipt).toHaveText(JSON.stringify({ id: 1, text: "initial draft" }));
+
+  await page.getByRole("button", { name: "Reverse" }).click();
+  await expect(page.getByRole("textbox").first()).toHaveAccessibleName("Second");
+  await first.fill("updated draft");
+  await page.getByRole("button", { name: "Save" }).last().click();
+  await expect(receipt).toHaveText(JSON.stringify({ id: 1, text: "updated draft" }));
+
+  await first.press("Shift+F5");
+  await page.getByRole("button", { name: "Save" }).last().click();
+  await expect(receipt).toHaveText(JSON.stringify({ id: 1, text: "First" }));
+});
+
+test("React keeps a pending save when its host wrapper changes", async ({ page }) => {
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  const requests: unknown[] = [];
+  await page.route("**/fixture/change", async route => {
+    requests.push(route.request().postDataJSON());
+    await pending;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network");
+  const field = page.getByRole("textbox", { name: "First" });
+  const save = page.getByRole("button", { name: "Save" }).first();
+  const status = page.getByRole("status", { name: "Save status" }).first();
+  try {
+    await field.fill("approved");
+    await save.click();
+    await expect(status).toHaveText("pending");
+    await field.press("F12");
+    await expect(page.locator("article")).toBeVisible();
+    await expect(field).toHaveValue("approved");
+    await expect(status).toHaveText("pending");
+    await save.click();
+    await field.press("F1");
+    await expect(page.getByRole("article", { name: "Collapsed form" })).toBeAttached();
+    await expect(field).toHaveCount(0);
+  } finally {
+    finish();
+  }
+  await expect(page.locator("output")).toHaveText(JSON.stringify({ id: 1, text: "approved" }));
+  await page.keyboard.press("F5");
+  await expect(field).toHaveValue("approved");
+  await expect(status).toHaveText("success");
+  expect(requests).toEqual([{ id: 1, text: "approved" }]);
+});
+
 for (const renderer of ["native", "react"]) {
+  test(`${renderer} validates new actions and conditions against each preserved row draft`, async ({ page }) => {
+    await page.goto(`/tests/collections.html?${renderer}&object`);
+    const second = page.getByRole("textbox", { name: "Second" });
+    await second.fill("accepted draft");
+    await second.press("Shift+F5");
+    const alert = page.getByRole("alert");
+    await expect(alert).toContainText("repeat[number:2].children[2].on.press.args.text");
+    await expect(alert).toContainText("state.form.selection");
+    await second.press("Alt+F5");
+    await expect(alert).toContainText("repeat[number:2].children[2].conditions.disabled");
+    await expect(second).toHaveValue("accepted draft");
+    const first = page.getByRole("textbox", { name: "First" });
+    await first.fill("first after rollback");
+    await page.getByRole("button", { name: "Save" }).first().click();
+    await expect(page.locator("output")).toHaveText(JSON.stringify({ id: 1, text: "first after rollback" }));
+    await page.getByRole("button", { name: "Save" }).last().click();
+    await expect(page.locator("output")).toHaveText(JSON.stringify({ id: 2, text: "accepted draft" }));
+  });
+
+  test(`${renderer} preserves a nullable note in an object draft across identical revisions`, async ({ page }) => {
+    await page.goto(`/tests/collections.html?${renderer}&object`);
+    const field = page.getByRole("textbox", { name: "First" });
+    await field.fill("deliver after six");
+    for (let revision = 0; revision < 2; revision++) {
+      await field.press("F5");
+      await expect(field).toHaveValue("deliver after six");
+    }
+    await page.getByRole("button", { name: "Save" }).first().click();
+    await expect(page.locator("output")).toHaveText(JSON.stringify({ id: 1, text: "deliver after six" }));
+  });
+}
+
+test("React isolates an accepted edit from a reused mutable buffer", async ({ page }) => {
+  await page.goto("/tests/collections.html?react&object&mutable");
+  const first = page.getByRole("textbox", { name: "First" });
+  await first.fill("accepted");
+  await page.getByRole("button", { name: "Reject edit" }).first().click();
+  await expect(page.getByRole("alert")).toContainText("state.form.draft");
+  await expect(first).toHaveValue("accepted");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.locator("output")).toHaveText(JSON.stringify({ id: 1, text: "accepted" }));
+});
+
+test("a mount-only editor keeps typing in the same control when a sibling appears", async ({ page }) => {
+  await page.goto("/tests/collections.html?native&object&composite");
+  const field = page.getByRole("textbox", { name: "Second" });
+  await field.focus();
+  await page.keyboard.type("AC");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.type("B");
+  await expect(field).toHaveValue("ABC");
+  await expect(field).toBeFocused();
+  expect(await field.evaluate((input: HTMLInputElement) => input.selectionStart)).toBe(2);
+  await expect(page.getByRole("textbox", { name: "Reason" })).toHaveValue("");
+});
+
+test("typing in a mount-only composite field keeps its focus and caret", async ({ page }) => {
+  await page.goto("/tests/collections.html?native&object");
+  const field = page.getByRole("textbox", { name: "Second" });
+  await field.focus();
+  await page.keyboard.type("AC");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.type("B");
+  await expect(field).toHaveValue("ABC");
+  await expect(field).toBeFocused();
+  expect(await field.evaluate((input: HTMLInputElement) => input.selectionStart)).toBe(2);
+});
+
+for (const [phase, key, diagnostic] of [
+  ["render", "F7", "Preview render failed"],
+  ["layout", "F9", "Widget setup failed"],
+] as const) {
+  test(`React restores editable row drafts and a pending action after a ${phase} error`, async ({ page }) => {
+    let respond!: () => void;
+    const response = new Promise<void>(resolve => { respond = resolve; });
+    const writes: unknown[] = [];
+    await page.route("**/fixture/change", async route => {
+      writes.push(route.request().postDataJSON());
+      await response;
+      await route.fulfill({ status: 200, body: "{}" });
+    });
+    await page.goto("/tests/collections.html?react&network");
+    const first = page.getByRole("textbox", { name: "First" });
+    const second = page.getByRole("textbox", { name: "Second" });
+    const status = page.getByRole("status", { name: "Save status" }).first();
+    await first.fill("A");
+    await second.fill("B");
+    await page.getByRole("button", { name: "Save" }).first().click();
+    await expect(status).toHaveText("pending");
+    await second.press(key);
+    await expect(page.getByRole("alert")).toContainText(diagnostic);
+    await expect(first).toHaveValue("A");
+    await expect(second).toHaveValue("B");
+    respond();
+    await expect(status).toHaveText("success");
+    await second.fill("B after recovery");
+    await page.getByRole("button", { name: "Save" }).last().click();
+    await expect(page.locator("output")).toContainText("B after recovery");
+    expect(writes).toEqual([{ id: 1, text: "A" }, { id: 2, text: "B after recovery" }]);
+    await second.press("F2");
+    await expect(page.locator("section > div > :last-child")).toHaveText("Filter");
+    await expect(second).toHaveValue("B after recovery");
+  });
+}
+
+test("React preserves the form when the accepted spec object returns before its data", async ({ page }) => {
+  await page.goto("/tests/collections.html?react");
+  const first = page.getByRole("textbox", { name: "First" });
+  await first.fill("draft from A");
+  await first.press("F4");
+  await expect(page.getByRole("alert")).toContainText("Missing");
+  await first.press("F11");
+  await expect(page.getByRole("alert")).toContainText("Expected an array of records");
+  await expect(first).toBeFocused();
+  await expect(first).toHaveValue("draft from A");
+  await page.getByRole("button", { name: "Reverse" }).click();
+  await expect(page.getByRole("textbox").first()).toHaveAccessibleName("Second");
+  await expect(first).toHaveValue("draft from A");
+  await page.getByRole("button", { name: "Save" }).last().click();
+  await expect(page.locator("output")).toHaveText(JSON.stringify({ id: 1, text: "draft from A" }));
+});
+
+test("React retries the same spec when the missing input arrives", async ({ page }) => {
+  await page.goto("/tests/collections.html?react");
+  const first = page.getByRole("textbox", { name: "First" });
+  await first.fill("keep this draft");
+  await first.press("F8");
+  await expect(page.getByRole("alert")).not.toBeEmpty();
+  await expect(page.getByRole("heading", { name: "Filter" })).toHaveCount(1);
+  await page.getByRole("button", { name: "Reverse" }).click();
+  await expect(page.getByRole("heading", { name: "Filter" })).toHaveCount(2);
+  await expect(page.getByRole("textbox").first()).toHaveAccessibleName("Second");
+  await expect(first).toHaveValue("keep this draft");
+});
+
+test("React keeps the latest accepted data and actions when a revision replaces its inputs", async ({ page }) => {
+  await page.goto("/tests/collections.html?react");
+  await page.getByRole("button", { name: "Reverse" }).click();
+  const input = page.getByRole("textbox").first();
+  await expect(input).toHaveAccessibleName("Second");
+  await input.fill("draft for second");
+  await input.press("F4");
+  await expect(page.getByRole("alert")).toContainText("Missing");
+  await expect(input).toBeFocused();
+  await expect(input).toHaveAccessibleName("Second");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.locator("output")).toHaveText(JSON.stringify({ id: 2, text: "draft for second" }));
+  await input.press("F2");
+  await expect(page.locator("section > div > :last-child")).toHaveText("Filter");
+  await expect(input).toHaveValue("draft for second");
+});
+
+for (const renderer of ["native", "react"]) {
+  test(`${renderer} revises a focused text field to a number field`, async ({ page }) => {
+    await page.goto(`/tests/collections.html?${renderer}`);
+    const text = page.getByRole("textbox", { name: "First" });
+    await text.fill("12345");
+    await text.press("Home");
+    await text.press("Shift+ArrowRight");
+    await text.press("F10");
+    const number = page.getByRole("spinbutton", { name: "First" });
+    await expect(number).toBeFocused();
+    await expect(number).toHaveValue("12345");
+    await expect(page.getByRole("alert")).toBeEmpty();
+    await page.getByRole("button", { name: "Save" }).first().click();
+    await expect(page.locator("output")).toHaveText(JSON.stringify({ id: 1, text: "12345" }));
+  });
+
   test(`${renderer} uses the same keyed collection spec and dispatches only the edited record`, async ({ page }) => {
     await page.goto(`/tests/collections.html?${renderer}`);
     const first = page.getByRole("textbox", { name: "First" });
     const second = page.getByRole("textbox", { name: "Second" });
+    await expect(page.getByRole("button", { name: "Save" }).first()).toBeDisabled();
     await first.fill("A");
+    await expect(page.getByRole("button", { name: "Save" }).first()).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Save" }).last()).toBeDisabled();
     await second.fill("B");
     await page.getByRole("button", { name: "Reverse" }).click();
     await expect(page.getByRole("textbox").first()).toHaveAccessibleName("Second");
@@ -16,3 +241,566 @@ for (const renderer of ["native", "react"]) {
     await expect(page.locator("output")).toHaveText(JSON.stringify({ id: 1, text: "A" }));
   });
 }
+
+for (const renderer of ["native", "react"]) {
+  test(`${renderer} preserves the active keyed editor through a revision and rejects an invalid revision`, async ({ page }) => {
+    await page.goto(`/tests/collections.html?${renderer}`);
+    const input = page.getByRole("textbox", { name: "First" });
+    const requests: string[] = [];
+    page.on("request", request => {
+      if (["fetch", "xhr"].includes(request.resourceType())) requests.push(request.url());
+    });
+    await input.fill("Rejected");
+    await expect(page.getByText("Rejection reason required").first()).toBeVisible();
+    await input.press("Home");
+    await input.press("Shift+ArrowRight");
+    await expect(page.locator("section > div > :first-child")).toHaveText("Filter");
+    await input.press("F2");
+    await expect(page.locator("section > div > :last-child")).toHaveText("Filter");
+    await expect(input).toBeFocused();
+    expect(await input.evaluate((node: HTMLInputElement) => [node.selectionStart, node.selectionEnd])).toEqual([0, 1]);
+    await input.press("F4");
+    await expect(page.getByRole("alert")).toContainText("Missing");
+    await expect(input).toHaveValue("Rejected");
+    await input.press("F6");
+    await expect(page.getByRole("alert")).toContainText("Unsupported catalog version");
+    await expect(input).toHaveValue("Rejected");
+    await input.press("Tab");
+    await expect(page.getByRole("button", { name: "Save" }).first()).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("output")).toContainText("Rejected");
+    await page.keyboard.press("F3");
+    await expect(input).toHaveCount(0);
+    await page.keyboard.press("F5");
+    await expect(input).toHaveValue("");
+    await expect(page.getByText("Rejection reason required").first()).toBeHidden();
+    expect(requests).toEqual([]);
+  });
+}
+
+for (const renderer of ["native", "react"]) {
+  test(`${renderer} keeps a confirmed save when a conflicting action leaves its shared status field`, async ({ page }) => {
+    const saves: { text: string; key: string }[] = [];
+    await page.route("**/fixture/change", async route => {
+      const { text } = route.request().postDataJSON() as { text: string };
+      if (text === "reject") {
+        await route.fulfill({ status: 409 });
+        return;
+      }
+      saves.push({ text, key: route.request().headers()["idempotency-key"]! });
+      await route.fulfill({ status: 200, body: "{}" });
+    });
+    await page.goto(`/tests/collections.html?${renderer}&network&sharedStatus`);
+    const field = page.getByRole("textbox", { name: "First" });
+    const status = page.locator('[data-slot="saving"]').first();
+    const save = page.getByRole("button", { name: "Save" }).first();
+    await field.fill("approved");
+    await save.click();
+    await expect(status).toHaveText("success");
+
+    await page.getByRole("button", { name: "Reject" }).first().click();
+    await expect(status).toHaveText("conflict");
+    await field.press("Control+F5");
+    await expect(page.locator('[data-slot="alternateStatus"]').first()).toHaveText("idle");
+    await save.click();
+    await expect(status).toHaveText("success");
+
+    await field.fill("updated approval");
+    await save.click();
+    await expect(page.locator("output")).toHaveText(JSON.stringify({ id: 1, text: "updated approval" }));
+    expect(saves.map(({ text }) => text)).toEqual(["approved", "updated approval"]);
+    expect(saves[0]!.key).toBeTruthy();
+    expect(saves[1]!.key).not.toBe(saves[0]!.key);
+  });
+
+  test(`${renderer} keeps a confirmed retry on both buttons when their status fields split`, async ({ page }) => {
+    const keys: string[] = [];
+    const writes = new Set<string>();
+    await page.route("**/fixture/change", async route => {
+      const key = route.request().headers()["idempotency-key"]!;
+      keys.push(key);
+      writes.add(key);
+      if (keys.length === 1) await route.abort("failed");
+      else await route.fulfill({ status: 200, body: "{}" });
+    });
+    await page.goto(`/tests/collections.html?${renderer}&network&sharedStatus=retry`);
+    const field = page.getByRole("textbox", { name: "First" });
+    const original = page.locator('[data-slot="saving"]').first();
+    const alternate = page.locator('[data-slot="alternateStatus"]').first();
+    const save = page.getByRole("button", { name: "Save" }).first();
+    const retry = page.getByRole("button", { name: "Retry" }).first();
+
+    await field.fill("approved");
+    await save.click();
+    await expect(original).toHaveText("error");
+    await retry.click();
+    await expect(original).toHaveText("success");
+    expect(keys[0]).toBeTruthy();
+    expect(keys).toEqual([keys[0], keys[0]]);
+
+    await field.press("Control+F5");
+    await expect(alternate).toHaveText("idle");
+    await retry.click();
+    await expect(alternate).toHaveText("success");
+    await save.click();
+    await expect(original).toHaveText("success");
+    expect(keys).toEqual([keys[0], keys[0]]);
+    expect(writes.size).toBe(1);
+  });
+
+  test(`${renderer} keeps the only confirmed write when a field with a conflict rejoins it`, async ({ page }) => {
+    const writes = new Set<string>();
+    let requests = 0;
+    await page.route("**/fixture/change", async route => {
+      if (++requests === 1) {
+        await route.fulfill({ status: 409 });
+        return;
+      }
+      writes.add(route.request().headers()["idempotency-key"]!);
+      await route.fulfill({ status: 200, body: "{}" });
+    });
+    await page.goto(`/tests/collections.html?${renderer}&network&sharedStatus=retry`);
+    const field = page.getByRole("textbox", { name: "First" });
+    const original = page.locator('[data-slot="saving"]').first();
+    const alternate = page.locator('[data-slot="alternateStatus"]').first();
+    const save = page.getByRole("button", { name: "Save" }).first();
+
+    await field.fill("approved");
+    await save.click();
+    await expect(original).toHaveText("conflict");
+    await field.press("Control+F5");
+    await expect(alternate).toHaveText("idle");
+    await page.getByRole("button", { name: "Retry" }).first().click();
+    await expect(alternate).toHaveText("success");
+    await field.press("F5");
+    await expect(alternate).toHaveCount(0);
+
+    await save.click();
+    await expect(original).toHaveText("success");
+    expect(requests).toBe(2);
+    expect(writes.size).toBe(1);
+  });
+
+  for (const usedSeparateField of [false, true]) {
+    test(`${renderer} saves again after rejoining fields ${usedSeparateField ? "with both receipts visible" : "with an unused separate field"}`, async ({ page }) => {
+      const writes = new Map<string, string>();
+      let requests = 0;
+      await page.route("**/fixture/change", async route => {
+        const key = route.request().headers()["idempotency-key"]!;
+        const { text } = route.request().postDataJSON() as { text: string };
+        if (!writes.has(key)) writes.set(key, text);
+        if (++requests === 1) await route.abort("failed");
+        else await route.fulfill({ status: 200, body: "{}" });
+      });
+      await page.goto(`/tests/collections.html?${renderer}&network&sharedStatus=retry`);
+      const field = page.getByRole("textbox", { name: "First" });
+      const original = page.locator('[data-slot="saving"]').first();
+      const alternate = page.locator('[data-slot="alternateStatus"]').first();
+      const receipt = page.locator("output");
+      const save = page.getByRole("button", { name: "Save" }).first();
+      const retry = page.getByRole("button", { name: "Retry" }).first();
+
+      await field.fill("approved");
+      await save.click();
+      await expect(original).toHaveText("error");
+      await retry.click();
+      await expect(original).toHaveText("success");
+      await field.press("Control+F5");
+      await expect(alternate).toHaveText("idle");
+      if (usedSeparateField) {
+        await retry.click();
+        await expect(alternate).toHaveText("success");
+      }
+      expect(requests).toBe(2);
+      await field.press("F5");
+      await expect(alternate).toHaveCount(0);
+
+      await field.fill("revised");
+      await save.click();
+      await expect(receipt).toHaveText(JSON.stringify({ id: 1, text: "revised" }));
+      await field.fill("approved");
+      await retry.click();
+      await expect(receipt).toHaveText(JSON.stringify({ id: 1, text: "approved" }));
+      expect([...writes.values()]).toEqual(["approved", "revised", "approved"]);
+      expect(requests).toBe(4);
+    });
+  }
+
+  for (const [failure, flags, diagnostic] of [
+    ["renamed field renders pending", "", "Pending status render failed"],
+    ["previous field renders idle", "&reuseStatus&rejectIdle", "Idle status render failed"],
+  ] as const) {
+    test(`${renderer} rejects a status transfer when the ${failure} and throws`, async ({ page }) => {
+      const writes: unknown[] = [];
+      let confirmWrite!: () => void;
+      const response = new Promise<void>(resolve => { confirmWrite = resolve; });
+      await page.route("**/fixture/change", async route => {
+        writes.push(route.request().postDataJSON());
+        await response;
+        await route.fulfill({ status: 200, body: "{}" });
+      });
+      await page.goto(`/tests/collections.html?${renderer}&network${flags}`);
+      const field = page.getByRole("textbox", { name: "First" });
+      const save = page.getByRole("button", { name: "Save" }).first();
+      const status = page.getByRole("status", { name: "Save status" }).first();
+      try {
+        await field.fill("approved");
+        await save.click();
+        await expect(status).toHaveText("pending");
+        await field.press("Control+Alt+F5");
+        await expect(page.getByRole("alert")).toContainText(diagnostic);
+        await expect(page.getByRole("button", { name: "Preview" })).toHaveCount(0);
+        await expect(status).toHaveAttribute("data-slot", "saving");
+        await expect(status).toHaveText("pending");
+        await expect(field).toHaveValue("approved");
+        await save.click();
+        confirmWrite();
+        await expect(status).toHaveText("success");
+        await save.click();
+        await expect(page.locator("output")).toHaveText(JSON.stringify({ id: 1, text: "approved" }));
+        expect(writes).toEqual([{ id: 1, text: "approved" }]);
+      } finally {
+        confirmWrite();
+      }
+    });
+  }
+
+  test(`${renderer} moves a pending save and frees its previous status field`, async ({ page }) => {
+    let writes = 0;
+    let confirmWrite!: () => void;
+    const response = new Promise<void>(resolve => { confirmWrite = resolve; });
+    await page.route("**/fixture/change", async route => {
+      writes++;
+      await response;
+      await route.fulfill({ status: 200, body: "{}" });
+    });
+    await page.goto(`/tests/collections.html?${renderer}&network&reuseStatus`);
+    const field = page.getByRole("textbox", { name: "First" });
+    const status = page.getByRole("status", { name: "Save status" });
+    const previousStatus = status.and(page.locator('[data-slot="saving"]')).first();
+    try {
+      await field.fill("approved");
+      await page.getByRole("button", { name: "Save" }).first().click();
+      await expect(status.first()).toHaveText("pending");
+      await expect.poll(() => writes).toBe(1);
+
+      await field.press("Control+Shift+F5");
+      await expect(page.getByRole("alert")).toContainText("state.form.selection");
+      await expect(status.first()).toHaveAttribute("data-slot", "saving");
+      await expect(status.first()).toHaveText("pending");
+      await field.press("Control+F5");
+      await expect(status.first()).toHaveAttribute("data-slot", "saving2");
+      await expect(status.first()).toHaveText("pending");
+      await expect(previousStatus).toHaveText("idle");
+      await expect(status.last()).toHaveText("idle");
+      confirmWrite();
+      await expect(status.first()).toHaveText("success");
+      await expect(previousStatus).toHaveText("idle");
+      await expect(page.locator("output")).toHaveText(JSON.stringify({ id: 1, text: "approved" }));
+      expect(writes).toBe(1);
+      await page.getByRole("button", { name: "Preview" }).first().click();
+      await expect(previousStatus).toHaveText("success");
+      expect(writes).toBe(2);
+    } finally {
+      confirmWrite();
+    }
+  });
+
+  for (const loss of ["before removal", "while removed"]) {
+    test(`${renderer} retries with the same key after removing the status field and losing the response ${loss}`, async ({ page }) => {
+      const keys: string[] = [];
+      const writes = new Set<string>();
+      let loseResponse!: () => void;
+      const lost = new Promise<void>(resolve => { loseResponse = resolve; });
+      await page.route("**/fixture/change", async route => {
+        const key = route.request().headers()["idempotency-key"]!;
+        keys.push(key);
+        writes.add(key);
+        if (keys.length === 1) {
+          await lost;
+          await route.abort("failed");
+        } else {
+          await route.fulfill({ status: 200, body: "{}" });
+        }
+      });
+      await page.goto(`/tests/collections.html?${renderer}&network`);
+      const field = page.getByRole("textbox", { name: "First" });
+      const status = page.getByRole("status", { name: "Save status" });
+      const save = page.getByRole("button", { name: "Save" });
+      const alert = page.getByRole("alert");
+      try {
+        await field.fill("approved");
+        await save.first().click();
+        await expect(status.first()).toHaveText("pending");
+        await expect.poll(() => writes.size).toBe(1);
+        if (loss === "before removal") {
+          loseResponse();
+          await expect(status.first()).toHaveText("error");
+        }
+        await field.press("Shift+F9");
+        await expect(status).toHaveCount(0);
+        await expect(save).toHaveCount(0);
+        loseResponse();
+        await expect(alert).toContainText("Failed to fetch");
+        await field.press("F5");
+        await expect(field).toHaveValue("approved");
+        await save.first().click();
+        await expect(status.first()).toHaveText("success");
+        await expect(page.locator("output")).toHaveText(JSON.stringify({ id: 1, text: "approved" }));
+        expect(keys[0]).toBeTruthy();
+        expect(keys).toEqual([keys[0], keys[0]]);
+        expect(writes.size).toBe(1);
+      } finally {
+        loseResponse();
+      }
+    });
+  }
+
+  for (const confirmation of ["before removal", "while removed", "after restoration"]) {
+    const restoresPending = confirmation === "after restoration";
+    const title = restoresPending ? "restores pending before the save responds" : `keeps a save confirmed ${confirmation} of its status field`;
+    test(`${renderer} ${title}`, async ({ page }) => {
+      const keys: string[] = [];
+      const writes = new Set<string>();
+      let confirmWrite!: () => void;
+      const firstResponse = new Promise<void>(resolve => { confirmWrite = resolve; });
+      await page.route("**/fixture/change", async route => {
+        const key = route.request().headers()["idempotency-key"]!;
+        keys.push(key);
+        writes.add(key);
+        if (keys.length === 1) await firstResponse;
+        await route.fulfill({ status: 200, body: "{}" });
+      });
+      await page.goto(`/tests/collections.html?${renderer}&network`);
+      const field = page.getByRole("textbox", { name: "First" });
+      const status = page.getByRole("status", { name: "Save status" });
+      const save = page.getByRole("button", { name: "Save" });
+      try {
+        await field.fill("approved");
+        await save.first().click();
+        await expect(status.first()).toHaveText("pending");
+        await expect.poll(() => writes.size).toBe(1);
+        if (confirmation === "before removal") {
+          confirmWrite();
+          await expect(status.first()).toHaveText("success");
+        }
+        await field.press("Shift+F9");
+        await expect(status).toHaveCount(0);
+        await expect(save).toHaveCount(0);
+        if (!restoresPending) {
+          confirmWrite();
+          await expect(page.locator("output")).toHaveText(JSON.stringify({ id: 1, text: "approved" }));
+        }
+
+        await field.press("Control+Shift+F9");
+        await expect(page.getByRole("heading", { name: "Filter" })).toHaveCount(2);
+        await expect(status).toHaveCount(0);
+        if (restoresPending) {
+          await field.press("Alt+Shift+F5");
+          await expect(page.getByRole("alert")).toContainText("Pending status render failed");
+          await expect(page.getByRole("heading", { name: "Filter" })).toHaveCount(2);
+          await expect(status).toHaveCount(0);
+        }
+        await field.press("F5");
+        await expect(field).toHaveValue("approved");
+        if (restoresPending) await expect(status.first()).toHaveText("pending");
+        await save.first().click();
+        confirmWrite();
+        await expect(status.first()).toHaveText("success");
+        await expect(page.locator("output")).toHaveText(JSON.stringify({ id: 1, text: "approved" }));
+        expect(keys).toHaveLength(1);
+        expect(keys[0]).toBeTruthy();
+        expect(writes.size).toBe(1);
+      } finally {
+        confirmWrite();
+      }
+    });
+  }
+
+  for (const rejection of ["unsupported argument", "conflict"]) {
+    test(`${renderer} keeps the confirmed save after a later ${rejection}`, async ({ page }) => {
+      if (rejection === "conflict") await page.addInitScript(() => {
+        const fetch = window.fetch.bind(window);
+        window.fetch = async (resource, init) => {
+          if (resource === "/fixture/change" && JSON.parse(String(init?.body)).text === "denied") {
+            throw Object.assign(new Error("Revision conflict"), { code: "CONFLICT" });
+          }
+          return fetch(resource, init);
+        };
+      });
+      const keys: string[] = [];
+      await page.route("**/fixture/change", async route => {
+        keys.push(route.request().headers()["idempotency-key"]!);
+        await route.fulfill({ status: 200, body: "{}" });
+      });
+      const unsupported = rejection === "unsupported argument";
+      await page.goto(`/tests/collections.html?${renderer}&network${unsupported ? "&object&map&invalidArgs" : ""}`);
+      const field = page.getByRole("textbox", { name: "First" });
+      const status = page.getByRole("status", { name: "Save status" }).first();
+      const save = page.getByRole("button", { name: "Save" }).first();
+      await field.fill("approved");
+      await save.click();
+      await expect(status).toHaveText("success");
+      expect(keys[0]).toBeTruthy();
+
+      await field.fill(unsupported ? "invalid" : "denied");
+      await save.click();
+      await expect(status).toHaveText(unsupported ? "error" : "conflict");
+      if (unsupported) await expect(page.getByRole("alert")).toContainText("Unsupported tracked action argument");
+      expect(keys).toHaveLength(1);
+
+      await field.fill("approved");
+      await save.click();
+      await expect(status).toHaveText("success");
+      expect(keys).toHaveLength(1);
+    });
+  }
+
+  for (const renameStatus of [false, true]) {
+    test(`${renderer} saves a fresh write after losing a receipt${renameStatus ? " and changing status fields" : ""}`, async ({ page }) => {
+      const keys = new Set<string>();
+      let stored = "";
+      let loseResponse = true;
+      await page.route("**/fixture/change", async route => {
+        const key = route.request().headers()["idempotency-key"]!;
+        const { text } = route.request().postDataJSON() as { text: string };
+        if (!keys.has(key)) {
+          keys.add(key);
+          stored = text;
+        }
+        if (text === "revised" && loseResponse) {
+          loseResponse = false;
+          await route.abort("failed");
+        } else await route.fulfill({ status: 200, body: "{}" });
+      });
+      await page.goto(`/tests/collections.html?${renderer}&network`);
+      const field = page.getByRole("textbox", { name: "First" });
+      const save = page.getByRole("button", { name: "Save" }).first();
+      const status = page.getByRole("status", { name: "Save status" }).first();
+      await field.fill("approved");
+      await save.click();
+      await expect(status).toHaveText("success");
+      expect(stored).toBe("approved");
+      await field.fill("revised");
+      await save.click();
+      await expect(status).toHaveText("error");
+      expect(stored).toBe("revised");
+      expect(keys.size).toBe(2);
+
+      if (renameStatus) {
+        await field.press("Control+F5");
+        await expect(status).toHaveText("idle");
+      }
+      await field.fill("approved");
+      await save.click();
+      await expect(status).toHaveText("success");
+      expect(stored).toBe("approved");
+      expect(keys.size).toBe(3);
+      await save.click();
+      await expect(status).toHaveText("success");
+      expect(keys.size).toBe(3);
+
+      if (renameStatus) await field.press("F5");
+      await field.fill("revised");
+      await save.click();
+      await expect(status).toHaveText("success");
+      expect(stored).toBe("revised");
+      expect(keys.size).toBe(4);
+    });
+  }
+
+  test(`${renderer} coalesces double submits and identifies each Map payload`, async ({ page }) => {
+    const keys: string[] = [];
+    const records = new Map<string, unknown>();
+    let loseResponse!: () => void;
+    const lost = new Promise<void>(resolve => { loseResponse = resolve; });
+    await page.route("**/fixture/change", async route => {
+      const key = route.request().headers()["idempotency-key"]!;
+      keys.push(key);
+      if (!records.has(key)) records.set(key, route.request().postDataJSON());
+      if (keys.length === 1) {
+        await lost;
+        await route.abort("failed");
+      } else {
+        await route.fulfill({ status: 200, body: "{}" });
+      }
+    });
+    await page.goto(`/tests/collections.html?${renderer}&object&map&network`);
+    const status = page.getByRole("status", { name: "Save status" });
+    const field = page.getByRole("textbox", { name: "First" });
+    await field.fill("approved");
+    const button = page.getByRole("button", { name: "Save" }).first();
+    await button.dblclick();
+    await expect(status.first()).toHaveText("pending");
+    await expect(status.last()).toHaveText("idle");
+    await expect.poll(() => keys.length).toBe(1);
+    loseResponse();
+    await expect(status.first()).toHaveText("error");
+    await field.fill("revised");
+    await button.press("Enter");
+    await expect(status.first()).toHaveText("success");
+    await expect(page.locator("output")).toHaveText(JSON.stringify({ id: 1, text: { choice: "revised" } }));
+    await field.fill("approved");
+    await button.press("Enter");
+    await expect(page.locator("output")).toHaveText(JSON.stringify({ id: 1, text: { choice: "approved" } }));
+    expect(keys).toHaveLength(3);
+    expect(keys[0]).toBeTruthy();
+    expect(records.size).toBe(3);
+    expect([...records.values()]).toEqual([
+      { id: 1, text: { choice: "approved" } }, { id: 1, text: { choice: "revised" } }, { id: 1, text: { choice: "approved" } },
+    ]);
+  });
+}
+
+test("a tracked action retries the same UUID on a non-secure HTTP origin", async ({ page, baseURL }) => {
+  const keys: string[] = [];
+  await page.route("http://unfol.test/**", async route => {
+    const { pathname, search } = new URL(route.request().url());
+    if (pathname === "/fixture/change") {
+      keys.push(route.request().headers()["idempotency-key"]!);
+      await route.fulfill({ status: keys.length === 1 ? 503 : 200, body: "{}" });
+    } else {
+      const response = await route.fetch({ url: new URL(pathname + search, baseURL).href });
+      await route.fulfill({ response });
+    }
+  });
+  await page.goto("http://unfol.test/tests/collections.html?native&network");
+  expect(await page.evaluate(() => [isSecureContext, typeof crypto.randomUUID])).toEqual([false, "undefined"]);
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  const button = page.getByRole("button", { name: "Save" }).first();
+  const status = page.getByRole("status", { name: "Save status" }).first();
+  await button.click();
+  await expect(status).toHaveText("error");
+  await button.click();
+  await expect(status).toHaveText("success");
+  expect(keys).toHaveLength(2);
+  expect(keys[0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  expect(keys[1]).toBe(keys[0]);
+});
+
+test("an iframe conflict publishes conflict and a new submission receives a fresh key", async ({ page }) => {
+  await page.goto("/tests/collections.html?native&network");
+  const keys = await page.evaluateHandle(() => {
+    const keys: string[] = [];
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    const remote = frame.contentWindow as Window & typeof globalThis;
+    const fetch = window.fetch;
+    window.fetch = async (url, init) => {
+      if (url !== "/fixture/change") return fetch(url, init);
+      keys.push(new Headers(init?.headers).get("Idempotency-Key")!);
+      if (keys.length === 1) throw Object.assign(new remote.Error("Revision conflict"), { code: "CONFLICT" });
+      return new Response("{}");
+    };
+    return keys;
+  });
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  const button = page.getByRole("button", { name: "Save" }).first();
+  const status = page.getByRole("status", { name: "Save status" }).first();
+  await button.click();
+  await expect(status).toHaveText("conflict");
+  await button.click();
+  await expect(status).toHaveText("success");
+  const sent = await keys.jsonValue();
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).not.toBe(sent[0]);
+});

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { UISpec } from "@unfol/core";
-import { createGenerator, type GenerateRequest } from "./index";
+import { createGenerator, validateSavedView, type GenerateRequest } from "./index";
 
 const request: GenerateRequest = {
   prompt: "Search orders by number and show their status",
@@ -65,6 +65,25 @@ describe("generate", () => {
   it("can report a missing capability identified by the provider", async () => {
     const response = { ok: false, code: "MISSING_CAPABILITY", message: "Sales by region are unavailable." };
     expect(await createGenerator(async () => response)(request)).toEqual(response);
+  });
+
+  it("accepts a spec wrapped in a successful provider response", async () => {
+    expect(await createGenerator(async () => ({ ok: true, spec }))(request)).toEqual({ ok: true, spec });
+  });
+
+  it.each(["ok", "spec", "code", "message"])("rejects a provider getter for %s without reading it", async key => {
+    const output = key === "ok" || key === "spec"
+      ? { ok: true, spec } : { ok: false, code: "MISSING_CAPABILITY", message: "Unavailable." };
+    const get = vi.fn(() => { throw new Error("Unreadable provider output"); });
+    Object.defineProperty(output, key, { enumerable: true, get });
+    await expect(createGenerator(async () => output)(request)).resolves.toMatchObject({ ok: false, code: "INVALID_SPEC" });
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it("reports unreadable provider envelopes and saved specs", async () => {
+    const unreadable = new Proxy(spec, { getOwnPropertyDescriptor() { throw new Error("Unreadable spec"); } });
+    await expect(createGenerator(async () => unreadable)(request)).resolves.toMatchObject({ ok: false, code: "INVALID_SPEC" });
+    expect(validateSavedView(unreadable, request)).toEqual({ ok: false, code: "INVALID_SPEC", message: "The spec could not be read." });
   });
 
   it.each([
@@ -166,5 +185,57 @@ describe("validate collection templates against item and local state shapes", ()
     { template: { type: "Button", on: { press: { action: "orders.search", args: { query: { from: "data.orders" } } } } } },
   ])("rejects missing fields and outer-scope references", async (changes) => {
     expect(await generate(changes)).toMatchObject({ ok: false, code: "INVALID_SPEC" });
+  });
+});
+
+it("validates nested record fields against the declared shape at the exact binding", async () => {
+  const config: GenerateRequest = { ...request, schemaVersion: "1.2", catalog: { ...request.catalog, required: [],
+    components: { ...request.catalog.components, Label: { props: { text: { type: "string" } } } } },
+    dataShape: { orders: { type: "array", items: { type: "object", properties: {
+      id: { type: "number" }, customer: { type: "object", properties: { name: { type: "string" } } },
+    } } } } };
+  const generate = (route: string) => createGenerator(async () => ({ schemaVersion: "1.2", root: {
+    type: "Stack", repeat: { from: "data.orders", key: "id", template: { type: "Label", bind: { text: route } } },
+  } }))(config);
+  expect((await generate("item.customer.name")).ok).toBe(true);
+  for (const route of ["item.customer.unknown", "item.customer.toString", "item..name", "item.id"]) {
+    expect(await generate(route)).toMatchObject({ ok: false, message: expect.stringContaining("root.repeat.template.bind.text") });
+  }
+});
+
+it("restores an older catalog and validates a custom projection in another domain without inference", async () => {
+  const { validateSavedView } = await import("./index");
+  const config: GenerateRequest = { prompt: "List stations", schemaVersion: "1.2", catalog: {
+    version: "weather/1", actions: {}, components: { StationList: { props: {
+      readings: { type: "array" }, metrics: { type: "array" },
+    }, constraints: [{ fields: "metrics", records: "readings" }] } },
+  }, dataShape: { sites: { type: "array", items: { type: "object", properties: { rain: { type: "number" } } } } } };
+  const node = { type: "StationList", props: { metrics: ["rain"] }, bind: { readings: "data.sites" } };
+  const model = vi.fn(async () => ({ schemaVersion: "1.2", root: node }));
+  const generated = await createGenerator(model)(config);
+  if (!generated.ok) throw new Error(generated.message);
+  expect(generated.spec.catalogVersion).toBe("weather/1");
+  const upgraded = { ...config, catalog: { ...config.catalog, version: "weather/2", compatibleVersions: ["weather/1"] } };
+  expect(validateSavedView(generated.spec, upgraded).ok).toBe(true);
+  expect(validateSavedView(generated.spec, { ...config, catalog: { ...config.catalog, version: "other" } })).toMatchObject({ ok: false, code: "MISSING_CAPABILITY" });
+  expect(validateSavedView({ ...generated.spec, root: { ...node, props: { metrics: ["unknown"] } } }, upgraded)).toMatchObject({
+    ok: false, message: expect.stringContaining("root.props.metrics"),
+  });
+  expect(model).toHaveBeenCalledTimes(1);
+});
+
+it("validates derived boolean props and tracked actions before returning a proposal", async () => {
+  const config: GenerateRequest = { ...request, schemaVersion: "1.2", catalog: {
+    ...request.catalog, required: [], components: { Button: { props: { disabled: { type: "boolean" } }, events: ["press"] } },
+  } };
+  const node = { type: "Button", conditions: { disabled: { from: "state.query", equals: "" } },
+    on: { press: { action: "orders.search", status: "saving", args: { query: { from: "state.query" } } } } };
+  const run = (root: unknown) => createGenerator(async () => ({ schemaVersion: "1.2", state: { query: "", saving: "idle" }, root }))(config);
+  expect((await run(node)).ok).toBe(true);
+  expect(await run({ ...node, conditions: { disabled: { from: "state.query", equals: true } } })).toMatchObject({
+    ok: false, message: expect.stringContaining("root.conditions.disabled"),
+  });
+  expect(await run({ ...node, on: { press: { ...node.on.press, status: "absent" } } })).toMatchObject({
+    ok: false, message: expect.stringContaining("root.on.press.status"),
   });
 });

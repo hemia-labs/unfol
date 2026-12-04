@@ -10,6 +10,23 @@ type TwoViewsWindow = Window & {
   };
 };
 
+test("a search for an inherited name clears the previous order without an error", async ({ page }) => {
+  await page.goto("/two-views/");
+
+  const view = page.locator("#view-a");
+  const input = view.getByLabel("Order number");
+  const search = view.getByRole("button", { name: "Search" });
+
+  await input.fill("A-17");
+  await search.click();
+  await expect(view.getByRole("table")).toContainText("A-17");
+
+  await input.fill("constructor");
+  await search.click();
+  await expect(view.locator("tbody tr")).toHaveCount(0);
+  await expect(page.locator("#two-views-errors")).toBeHidden();
+});
+
 test("only the latest search publishes rows and two views stay isolated", async ({ page }) => {
   await page.goto("/two-views/?manual=1");
 
