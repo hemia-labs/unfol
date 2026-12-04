@@ -24,7 +24,7 @@ This file records user-facing changes to Unfol. The project is in development an
 
 - Reset a state draft when a revision changes its record ID, so a save cannot pair a new record with the previous draft.
 - Rolled back a DOM edit whose render failed before a later save could publish it.
-- Preserved pending and completed action results for reused React rows, including action argument alias identity.
+- Preserved pending and completed action results for reused React rows, including nested rows and action argument alias identity.
 - Kept a confirmed action status authoritative when its first render failed, so a later data refresh can surface it.
 - Bounded retired action receipts in both active and displaced histories while preserving live retry keys.
 - Reused unchanged React keyed rows without re-rendering the whole list.

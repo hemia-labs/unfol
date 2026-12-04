@@ -162,6 +162,14 @@ function prepareScope(store: Store, plan: Plan, scopes: PreparedScope[]) {
   return store;
 }
 
+function collectRowStores(node: PreparedNode, stores: Store[]): void {
+  for (const child of node.children.values()) collectRowStores(child, stores);
+  for (const row of node.rows?.values() ?? []) {
+    stores.push(row.store);
+    collectRowStores(row.tree, stores);
+  }
+}
+
 // Row state belongs to the logical view tree, including when a host replaces its React subtree.
 function prepareNode(plan: Plan, data: Values, scopes: PreparedScope[], stores: Store[], previous?: PreparedNode): PreparedNode {
   const children = new Map<string, PreparedNode>();
@@ -180,6 +188,7 @@ function prepareNode(plan: Plan, data: Values, scopes: PreparedScope[], stores: 
     if (old && reusable && sameData(old.data, item)) {
       rows.set(id, old);
       stores.push(old.store);
+      collectRowStores(old.tree, stores);
       continue;
     }
     let store = old?.store;
