@@ -1475,6 +1475,15 @@ test("React keeps read-only views free of the action marker", async ({ page }) =
   await expect(page.locator("template")).toHaveCount(0);
 });
 
+test("React removes the action marker when a revision makes a view static", async ({ page }) => {
+  await page.goto("/tests/collections.html?react&switchStatic");
+  await expect(page.locator("template")).toHaveCount(1);
+  await expect(page.locator("li:last-child")).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as { setStatic(): void }).setStatic());
+  await expect(page.locator("template")).toHaveCount(0);
+  await expect(page.locator("li:last-child")).toHaveCount(1);
+});
+
 test("React keeps a pending save when a portal destination is moved", async ({ page }) => {
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });

@@ -112,6 +112,36 @@ function childWithin(node: Node, boundary: Node): Node | undefined {
   return current.parentNode === boundary ? current : undefined;
 }
 
+// Hidden portals skip the unmount lifecycle, so their destination children are
+// observed until the view is shown again. Share one observer per destination
+// and only inspect watches after an actual removal.
+type HiddenWatch = { marker: Node; check(): void };
+const hiddenWatches = new WeakMap<Node, { observer: MutationObserver; watches: Set<HiddenWatch> }>();
+
+function watchHiddenBoundary(boundary: Node, watch: HiddenWatch): () => void {
+  let entry = hiddenWatches.get(boundary);
+  if (!entry) {
+    const watches = new Set<HiddenWatch>();
+    const observer = new MutationObserver(records => {
+      if (!records.some(record => record.removedNodes.length)) return;
+      for (const item of [...watches]) {
+        if (!item.marker.isConnected) item.check();
+      }
+    });
+    observer.observe(boundary, { childList: true });
+    entry = { observer, watches };
+    hiddenWatches.set(boundary, entry);
+  }
+  entry.watches.add(watch);
+  return () => {
+    entry!.watches.delete(watch);
+    if (!entry!.watches.size) {
+      entry!.observer.disconnect();
+      hiddenWatches.delete(boundary);
+    }
+  };
+}
+
 function createState(initial: Values, lifetime: ActionLifetime = { tracker: new ActionTracker(), current: null }) {
   let state = initial;
   let shared: Set<string> | undefined;
@@ -359,7 +389,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   private boundary?: Node;
   private portalTop?: Node;
   private watched?: MutationObserver;
-  private hiddenWatch?: MutationObserver;
+  private hiddenUnsubscribe?: () => void;
   private hidden = false;
   private wantMarker = false;
   private wantWatch = false;
@@ -411,8 +441,8 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     if (!frame) {
       this.watched?.disconnect();
       this.watched = undefined;
-      this.hiddenWatch?.disconnect();
-      this.hiddenWatch = undefined;
+      this.stopHiddenWatch();
+      this.marker = undefined;
       this.wantMarker = false;
       this.wantWatch = false;
       this.pendingCancellable.clear();
@@ -454,8 +484,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   }
   componentDidMount() {
     this.hidden = false;
-    this.hiddenWatch?.disconnect();
-    this.hiddenWatch = undefined;
+    this.stopHiddenWatch();
     this.confirmFrame();
     // Install the marker before the first interaction only when this spec
     // actually dispatches actions, so read-only views keep their DOM structure.
@@ -477,7 +506,15 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     });
   }
   private attachMarker = (element: HTMLTemplateElement | null) => {
-    if (!element) return;
+    if (!element) {
+      // Keep the last marker while an action view may be unmounting so its
+      // observers can still see the removal. A revision that makes the view
+      // static drops the marker and its watchers immediately.
+      if (hasPlanActions(this.props.frame.tree.plan) || this.pendingTotal > 0) return;
+      this.marker = undefined;
+      this.stopWatching();
+      return;
+    }
     this.marker = element;
     // Remember the host boundary while the marker is still inside it. Deferred
     // errors can arrive after an ancestor removal has broken that path.
@@ -535,18 +572,21 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     if (this.hidden) this.ensureHiddenWatch();
   }
   private ensureHiddenWatch() {
-    if (!this.hidden || !this.portalTop || !this.boundary || this.hiddenWatch) return;
-    const observer = new MutationObserver(() => {
-      if (!this.active) {
-        observer.disconnect();
-        return;
-      }
-      // A hidden portal skips the unmount lifecycle. Watch its destination so
-      // React removing the portal's top node still closes pending work.
-      if (this.removedFromMountedParent()) this.activate(undefined);
+    if (!this.hidden || !this.portalTop || !this.boundary || this.hiddenUnsubscribe) return;
+    const marker = this.marker;
+    if (!marker) return;
+    this.hiddenUnsubscribe = watchHiddenBoundary(this.boundary, {
+      marker,
+      check: () => {
+        // A hidden portal skips the unmount lifecycle. The shared destination
+        // observer only checks this view after an actual removal.
+        if (this.active && this.removedFromMountedParent()) this.activate(undefined);
+      },
     });
-    this.hiddenWatch = observer;
-    observer.observe(this.boundary, { childList: true });
+  }
+  private stopHiddenWatch() {
+    this.hiddenUnsubscribe?.();
+    this.hiddenUnsubscribe = undefined;
   }
   private startCancellable(lifetime: ActionLifetime) {
     this.ensureWatched();
@@ -559,13 +599,17 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     if (pending <= 1) this.pendingCancellable.delete(lifetime);
     else this.pendingCancellable.set(lifetime, pending - 1);
     this.pendingTotal--;
-    if (!this.pendingTotal) this.stopWatching();
+    if (!this.pendingTotal) {
+      this.stopWatching();
+      // The marker stays while a removed action is still pending. Once it
+      // settles, a now-static view must drop the marker from its DOM.
+      if (this.active && !hasPlanActions(this.props.frame.tree.plan)) this.forceUpdate();
+    }
   }
   private stopWatching() {
     this.watched?.disconnect();
     this.watched = undefined;
-    this.hiddenWatch?.disconnect();
-    this.hiddenWatch = undefined;
+    this.stopHiddenWatch();
     this.wantWatch = false;
   }
   getSnapshotBeforeUpdate(previous: BoundaryProps) {
@@ -587,7 +631,8 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     return <>
       <RenderScope key={frame.view.generation} store={frame.view.store} tree={frame.tree}
         data={frame.data} actions={frame.actions} copyValues={frame.view.copyValues} />
-      {this.state.markerReady && <template ref={this.attachMarker} />}
+      {this.state.markerReady && (hasPlanActions(frame.tree.plan) || this.pendingTotal > 0) &&
+        <template ref={this.attachMarker} />}
     </>;
   }
 }
