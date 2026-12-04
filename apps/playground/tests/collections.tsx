@@ -1,4 +1,5 @@
 import { Activity, Suspense, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { UnfolView, defineReactComponent, type ReactActionHandler, type ReactComponentContext } from "@unfol/react";
 import { createUnfol, defineComponent, type ActionContext, type ActionHandler, type UISpec } from "@unfol/runtime";
@@ -86,7 +87,7 @@ const reactReceiver = {
 const commitAction = mode.has("methodReceiver") ? domReceiver
   : mode.has("nonRetryable") ? { run: commitHandler, retryable: false } : commitHandler;
 const reactCommitAction = mode.has("methodReceiver") ? reactReceiver
-  : mode.has("suspense") ? { run: reactCommitHandler, cancellable: true }
+  : mode.has("suspense") && !mode.has("uncancellable") ? { run: reactCommitHandler, cancellable: true }
   : mode.has("nonRetryable") ? { run: reactCommitHandler, retryable: false } : reactCommitHandler;
 const dom = createUnfol({ catalog, components: {
   ObjectField: defineComponent({ props: formProps, mount({ props, writeBinding }) {
@@ -284,6 +285,25 @@ const reactOnError = (error: unknown) => {
   if (mode.has("throwingError")) throw new Error("Host onError failed");
   invalid(error);
 };
+// Hold deferred host errors so a test can commit a revision before delivery.
+const holdErrorTimers = () => {
+  const fixture = window as unknown as { releaseErrorTimers?: () => void };
+  const real = window.setTimeout;
+  const invoke = real as unknown as (handler: TimerHandler, timeout?: number, ...args: unknown[]) => number;
+  const held: Array<() => void> = [];
+  window.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+    if (timeout === 0) {
+      held.push(() => invoke(handler, timeout, ...args));
+      return 0;
+    }
+    return invoke(handler, timeout, ...args);
+  }) as typeof window.setTimeout;
+  fixture.releaseErrorTimers = () => {
+    window.setTimeout = real;
+    fixture.releaseErrorTimers = undefined;
+    for (const run of held.splice(0)) run();
+  };
+};
 document.addEventListener("keydown", event => {
   const next = structuredClone(spec);
   const blocks = next.root.children!;
@@ -351,18 +371,32 @@ if (mode.has("native")) {
   revise = next => view.updateSpec(next);
   reverse.onclick = () => view.updateData({ queue: { records: records = [...records].reverse() } });
 } else {
-  const root = createRoot(target);
+  const frame = mode.has("iframe") ? document.body.appendChild(document.createElement("iframe")) : undefined;
+  if (frame) Object.assign(frame.style, { width: "480px", height: "320px" });
+  const rootTarget = frame?.contentDocument?.body ?? target;
+  const root = createRoot(rootTarget);
+  const portalTarget = mode.has("portal") ? document.body.appendChild(document.createElement("aside")) : undefined;
   let current = spec;
   const render = (data: Record<string, unknown> = { queue: { records } }) => {
     const view = <UnfolView catalog={catalog} onError={reactOnError} onInvalidSpec={invalid} spec={current} components={components} actions={{ commit: reactCommitAction }} data={data} />;
-    root.render(mode.has("suspense")
+    const content = mode.has("suspense")
       ? <SuspenseHost spec={current} data={data} unmount={() => root.unmount()} />
-      : mode.has("nested") ? <section>{view}</section> : view);
+      : mode.has("nested") ? <section>{view}</section> : view;
+    root.render(portalTarget ? createPortal(<section>{content}</section>, portalTarget) : content);
   };
   revise = (next, data) => { current = next; render(data); };
   reverse.onclick = () => { records = [...records].reverse(); render(); };
   render();
   (window as unknown as { unmountView: () => void }).unmountView = () => root.unmount();
+  (window as unknown as { removeViewContainer: () => void }).removeViewContainer = () => {
+    // Remove the nearest container React rendered, without unmounting the root.
+    (portalTarget ?? target).firstElementChild?.remove();
+  };
+  (window as unknown as { mutateDetachedView: () => void }).mutateDetachedView = () => {
+    const container = (portalTarget ?? target).firstElementChild;
+    container?.setAttribute("data-mutated", "true");
+    (portalTarget ?? target).append(document.createElement("i"));
+  };
   (window as unknown as { removeFirstRow: () => void }).removeFirstRow = () => {
     records = records.slice(1);
     render();
@@ -370,10 +404,14 @@ if (mode.has("native")) {
   (window as unknown as { addStateField: () => void }).addStateField = () => {
     const next = structuredClone(current);
     const repeat = next.root.children?.[1]?.repeat;
-    if (repeat) repeat.state = { ...(repeat.state ?? {}), added: "new" };
+    if (repeat) {
+      repeat.state = { ...(repeat.state ?? {}), added: "new" };
+      repeat.template.children!.push({ id: "revision", type: "Filter" });
+    }
     current = next;
     render();
   };
+  (window as unknown as { holdErrorTimers: () => void }).holdErrorTimers = holdErrorTimers;
   if (mode.has("suspense")) {
     (window as unknown as { suspense: SuspenseControl }).suspense = {
       hide: () => suspenseControl!.hide(),

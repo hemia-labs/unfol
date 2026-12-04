@@ -1208,6 +1208,8 @@ test("React keeps a pending save when a hidden Activity container is moved", asy
   await expect(save).toBeHidden();
   await page.evaluate(() => (window as unknown as { moveHost(connected: boolean): void }).moveHost(false));
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+  await page.evaluate(() => (window as unknown as { mutateDetachedView(): void }).mutateDetachedView());
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
   expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
   await page.evaluate(() => (window as unknown as { moveHost(connected: boolean): void }).moveHost(true));
   await page.evaluate(() => (window as unknown as { suspense: { show(): void } }).suspense.show());
@@ -1245,7 +1247,9 @@ test("React suppresses an error from a row removed before the deferred callback"
 
 test("React catches an exception thrown by the host onError callback", async ({ page }) => {
   const pageErrors: string[] = [];
+  const consoleErrors: string[] = [];
   page.on("pageerror", error => pageErrors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") consoleErrors.push(message.text()); });
   await page.goto("/tests/collections.html?react&lateReject&throwingError");
   await page.getByRole("textbox", { name: "First" }).fill("approved");
   await page.getByRole("button", { name: "Save" }).first().click();
@@ -1255,6 +1259,7 @@ test("React catches an exception thrown by the host onError callback", async ({ 
   await expect(status).toHaveText("error");
   await expect.poll(() => page.evaluate(() => (window as unknown as { onErrorCalls?: number }).onErrorCalls ?? 0)).toBe(1);
   expect(pageErrors).toEqual([]);
+  expect(consoleErrors.some(message => message.includes("Unfol: onError handler threw.") && message.includes("Host onError failed"))).toBe(true);
 });
 
 test("React cancels a pending save when an ancestor container is unmounted", async ({ page }) => {
@@ -1295,16 +1300,139 @@ test("React cancels a pending save when a hidden ancestor container is unmounted
   release();
 });
 
-test("React keeps a deferred row error across a state-schema revision", async ({ page }) => {
-  await page.goto("/tests/collections.html?react&lateReject");
+test("React cancels a pending save when a visible ancestor container is removed", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&nested");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { removeViewContainer(): void }).removeViewContainer());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
+test("React cancels a pending save when a hidden ancestor container is removed", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&nested&activity");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  const save = page.locator("button", { hasText: "Save" }).first();
+  await save.click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { suspense: { hide(): void } }).suspense.hide());
+  await expect(save).toBeHidden();
+  await page.evaluate(() => (window as unknown as { removeViewContainer(): void }).removeViewContainer());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
+test("React suppresses an error after a hidden Activity view is unmounted", async ({ page }) => {
+  await page.goto("/tests/collections.html?react&suspense&activity&lateReject&uncancellable");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { suspense: { hide(): void } }).suspense.hide());
+  await page.evaluate(() => {
+    const fixture = window as unknown as { unmountView(): void; rejectSave(error: Error): void };
+    fixture.unmountView();
+    fixture.rejectSave(new Error("hidden late failure"));
+  });
+  await page.waitForTimeout(50);
+  await expect(page.getByRole("alert")).toBeEmpty();
+});
+
+test("React cancels a pending save when a root in another document is unmounted", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&iframe");
+  const view = page.frameLocator("iframe");
+  await view.getByRole("textbox", { name: "First" }).fill("approved");
+  await view.getByRole("button", { name: "Save" }).first().click();
+  await expect(view.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { unmountView(): void }).unmountView());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
+test("React suppresses an error after a visible ancestor container is removed", async ({ page }) => {
+  await page.goto("/tests/collections.html?react&lateReject&nested");
   await page.getByRole("textbox", { name: "First" }).fill("approved");
   await page.getByRole("button", { name: "Save" }).first().click();
   await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
   await page.evaluate(() => {
-    const fixture = window as unknown as { rejectSave(error: Error): void; addStateField(): void };
-    fixture.rejectSave(new Error("revision failure"));
-    fixture.addStateField();
+    const fixture = window as unknown as { rejectSave(error: Error): void; removeViewContainer(): void };
+    fixture.removeViewContainer();
+    fixture.rejectSave(new Error("removed ancestor failure"));
   });
+  await page.waitForTimeout(50);
+  await expect(page.getByRole("alert")).toBeEmpty();
+});
+
+test("React cancels a pending save when a portal is unmounted", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portal");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { unmountView(): void }).unmountView());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
+test("React suppresses an error after a portal is unmounted", async ({ page }) => {
+  await page.goto("/tests/collections.html?react&lateReject&portal");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => {
+    const fixture = window as unknown as { unmountView(): void; rejectSave(error: Error): void };
+    fixture.unmountView();
+    fixture.rejectSave(new Error("removed portal failure"));
+  });
+  await page.waitForTimeout(50);
+  await expect(page.getByRole("alert")).toBeEmpty();
+});
+
+test("React keeps a deferred row error across a state-schema revision", async ({ page }) => {
+  await page.goto("/tests/collections.html?react&lateReject");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  const status = page.getByRole("status", { name: "Save status" }).first();
+  await expect(status).toHaveText("pending");
+  await page.evaluate(() => {
+    const fixture = window as unknown as { holdErrorTimers(): void; rejectSave(error: Error): void };
+    fixture.holdErrorTimers();
+    fixture.rejectSave(new Error("revision failure"));
+  });
+  await expect(page.getByRole("alert")).toBeEmpty();
+  await page.evaluate(() => (window as unknown as { addStateField(): void }).addStateField());
+  // The revision must actually replace the row state schema while keeping the row mounted.
+  await expect(page.getByRole("heading", { name: "Filter" })).toHaveCount(3);
+  await expect(page.locator("button", { hasText: "Save" })).toHaveCount(2);
+  await expect(page.getByRole("alert")).toBeEmpty();
+  await page.evaluate(() => (window as unknown as { releaseErrorTimers?: () => void }).releaseErrorTimers?.());
   await expect(page.getByRole("alert")).toContainText("revision failure");
-  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("error");
+  await expect(status).toHaveText("error");
 });
