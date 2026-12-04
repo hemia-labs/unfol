@@ -504,3 +504,15 @@ it("generates UUIDv4 keys without randomUUID and reuses the key after a lost res
     expect(getRandomValues).toHaveBeenCalledTimes(2);
   } finally { vi.unstubAllGlobals(); }
 });
+
+it("bounds receipts displaced by replaced editors", async () => {
+  const tracker = new ActionTracker();
+  for (let index = 0; index < 200; index++) {
+    await tracker.run("saving", "save", { index }, vi.fn(), vi.fn(), `event-${index}`);
+    const revision = tracker.prepareRevision({ saving: "success" },
+      () => new Map([[`event-${index + 1}`, "saving"]]));
+    revision.commit(revision.state);
+  }
+  const displaced = (tracker as unknown as { displaced: Map<string, unknown> }).displaced;
+  expect(displaced.size).toBeLessThanOrEqual(64);
+});

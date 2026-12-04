@@ -715,7 +715,20 @@ function applyStateWrite(runtime: MountRuntime, source: BindingPath, value: unkn
     }
   }
   for (const update of affected) runtime.pendingUpdates.add(update);
-  if (!runtime.mountingPlan) refresh(runtime);
+  if (!runtime.mountingPlan) {
+    try {
+      refresh(runtime);
+    } catch (error) {
+      // A failed paint must not leave the unpublished edit in state. The
+      // component that rejected the value keeps the last accepted value, so
+      // retry the affected renders with it instead of exposing the write.
+      target.owner[target.key] = oldValue;
+      runtime.sharedState = undefined;
+      for (const update of affected) runtime.pendingUpdates.add(update);
+      try { refresh(runtime); } catch { /* Keep the retry pending. */ }
+      throw error;
+    }
+  }
 }
 
 function writeActionStatus(runtime: MountRuntime, status: string, slot: string): void {

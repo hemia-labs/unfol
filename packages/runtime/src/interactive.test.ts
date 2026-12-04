@@ -1336,6 +1336,16 @@ it("removes a field when every route to the shared draft omits it", () => {
   expect(current.billing.method).toBe("express");
 });
 
+it("resets a record draft when a revision changes the record ID", () => {
+  const previous = { order: { id: "A", draft: "" } };
+  const current = { order: { id: "A", draft: "draft for A" } };
+  const next = { order: { id: "B", draft: "" } };
+  const result = revisionState(next, current, previous);
+  expect(result.order).toEqual({ id: "B", draft: "" });
+  expect(result.order).not.toBe(current.order);
+  expect(current.order.draft).toBe("draft for A");
+});
+
 it.each(["removal", "type change"])("accepts a field %s when the retained collection agrees", change => {
   const original = { id: "A", method: "standard" };
   const edited = { ...original, method: "express" };
@@ -1695,7 +1705,7 @@ it.each([false, true])("keeps a new order reference when two initially aliased s
   expect((ambiguous.summary as { featured: unknown }).featured).not.toBe(ambiguous.featured);
 });
 
-it.each(["root", "row"])("restores the last successful paint and retries a pending draft in a %s after a failed revision", scope => {
+it.each(["root", "row"])("rolls back an edit that failed to paint and restores the last revision in a %s", scope => {
   const host = document.createElement("div");
   const save = vi.fn();
   let edit!: (note: string) => void;
@@ -1736,14 +1746,17 @@ it.each(["root", "row"])("restores the last successful paint and retries a pendi
   expect(() => edit("draft")).toThrow("Temporary preview failure");
   expect(output.textContent).toBe("original");
   expect(() => view.updateSpec(form(true))).toThrow("Revision failed");
-  expect(paints).toEqual(["original", "draft", "temporary", "original"]);
+  expect(paints).toEqual(["original", "draft", "original", "temporary", "original"]);
   expect(view.active).toBe(true);
   expect(host.querySelector("output")).toBe(output);
   const button = host.querySelector("button")!;
   button.click();
-  expect(save).not.toHaveBeenCalled();
+  expect(save).toHaveBeenCalledExactlyOnceWith({ note: "original" }, view);
+  save.mockClear();
   reject = false;
   view.updateData(scope === "root" ? {} : { rows: [{ id: "A" }] });
+  expect(output.textContent).toBe("original");
+  edit("draft");
   expect(output.textContent).toBe("draft");
   button.click();
   expect(save).toHaveBeenCalledExactlyOnceWith({ note: "draft" }, view);

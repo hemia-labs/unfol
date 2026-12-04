@@ -1,6 +1,6 @@
 "use client";
 
-import { Component, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Component, memo, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   ActionTracker, sharedStateKeys, replaceField, assertCatalogVersion, captureFocus, createSources, editableBinding, keyedRecords, nodeIdentity, parseViewSpec,
   planTree, readSource, resolveAction, resolveProps, revisionState, sameView, snapshotValues, trackedActionSlots, validateRecord, validateStateBindings,
@@ -88,6 +88,54 @@ function createState(initial: Values, lifetime: ActionLifetime = { tracker: new 
 
 const emptyData: Values = {};
 
+function sameRecord<T>(a: Readonly<Record<string, T>> | undefined, b: Readonly<Record<string, T>> | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every(key => Object.hasOwn(b, key) && a[key] === b[key]);
+}
+
+// Reuse an unchanged row subtree without mistaking a structurally equal but
+// distinct value for a change. Unsupported container types fall back to a
+// render, which keeps the optimization conservative.
+function sameData(a: unknown, b: unknown, seen = new Map<object, object>()): boolean {
+  if (Object.is(a, b)) return true;
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  const prior = seen.get(a);
+  if (prior) return prior === b;
+  seen.set(a, b);
+  if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
+  if (a instanceof Date) return b instanceof Date && Object.is(a.getTime(), b.getTime());
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let index = 0; index < a.length; index++) if (!sameData(a[index], b[index], seen)) return false;
+    return true;
+  }
+  if (ArrayBuffer.isView(a)) {
+    if (!ArrayBuffer.isView(b) || a.byteOffset !== b.byteOffset || a.byteLength !== b.byteLength) return false;
+    const left = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+    const right = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+    for (let index = 0; index < left.length; index++) if (left[index] !== right[index]) return false;
+    return true;
+  }
+  if (a instanceof ArrayBuffer) {
+    if (!(b instanceof ArrayBuffer) || a.byteLength !== b.byteLength) return false;
+    const left = new Uint8Array(a);
+    const right = new Uint8Array(b);
+    for (let index = 0; index < left.length; index++) if (left[index] !== right[index]) return false;
+    return true;
+  }
+  const prototype = Object.getPrototypeOf(a);
+  if (prototype !== null && prototype !== Object.prototype) return false;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  for (const key of keys) {
+    if (!Object.hasOwn(b, key) || !sameData((a as Values)[key], (b as Values)[key], seen)) return false;
+  }
+  return true;
+}
+
 type Store = ReturnType<typeof createState>;
 type PreparedScope = { store: Store; status: ReturnType<ActionTracker["prepareRevision"]> };
 type PreparedRow = { store: Store; data: Values; tree: PreparedNode };
@@ -116,9 +164,15 @@ function prepareNode(plan: Plan, data: Values, scopes: PreparedScope[], previous
   const repeat = plan.repeat;
   if (!repeat) return { plan, children };
   const prior = previous?.plan.repeat;
+  const reusable = previous?.plan === plan;
   const rows = new Map<string, PreparedRow>();
   for (const [id, item] of keyedRecords(readSource(repeat.source, { data, state: emptyData }).value, repeat.key, repeat.path)) {
     const old = prior?.identity === repeat.identity ? previous?.rows?.get(id) : undefined;
+    // A data-only update keeps the plan and the unchanged row's accepted subtree.
+    if (old && reusable && sameData(old.data, item)) {
+      rows.set(id, old);
+      continue;
+    }
     let store = old?.store;
     if (!store || !prior) store = createState(structuredClone(repeat.state));
     else if (prior.state !== repeat.state) store = reviseStore(store, prior.state, structuredClone(repeat.state));
@@ -134,6 +188,7 @@ type Frame = {
   tree: PreparedNode;
   data: Values;
   inputData: Values;
+  components: UnfolViewProps["components"];
   actions: UnfolViewProps["actions"];
   scopes: PreparedScope[];
 };
@@ -153,14 +208,17 @@ function prepareView(props: UnfolViewProps, previous?: Frame): Frame {
   const { data: inputData = emptyData, components, actions } = props;
   const data = previous?.inputData === inputData && previous.view.spec.schemaVersion === view.spec.schemaVersion
     ? previous.data : view.copyValues(inputData);
-  const plan = planTree(view.spec.root, { state: view.store.getState(), data }, { components, actions });
+  const validated = planTree(view.spec.root, { state: view.store.getState(), data }, { components, actions });
+  const reusable = !!previous && previous.view.input === props.spec
+    && sameRecord(previous.components, components) && sameRecord(previous.actions, actions);
+  const plan = reusable ? previous.tree.plan : validated;
   const priorTree = previous?.view.generation === view.generation &&
     nodeIdentity(previous.tree.plan.node, 0) === nodeIdentity(plan.node, 0) ? previous.tree : undefined;
   const scopes: PreparedScope[] = [];
   const store = prepareScope(view.store, plan, scopes);
   if (store !== view.store) view = { ...view, store };
   const tree = prepareNode(plan, data, scopes, priorTree);
-  return { view, tree, actions, inputData, data, scopes };
+  return { view, tree, actions, components, inputData, data, scopes };
 }
 
 type Rejection = { error: unknown };
@@ -291,11 +349,12 @@ export function UnfolCollection({ items, keyField, ...view }: UnfolCollectionPro
 type ScopeProps = Pick<Frame, "data" | "actions"> & { store: Store; tree: PreparedNode; copyValues(values: Values): Values };
 type Plan = NodePlan<ReactComponentDefinition>;
 
-function RenderScope(props: ScopeProps) {
+const RenderScope = memo(function RenderScope(props: ScopeProps) {
   const { store, tree } = props;
   const state = useSyncExternalStore(store.subscribe, store.getState, store.getInitialState);
   return <RenderNode key={nodeIdentity(tree.plan.node, 0)} {...props} state={state} scopePlan={tree.plan} />;
-}
+}, (previous, next) => previous.store === next.store && previous.tree === next.tree && previous.data === next.data &&
+  previous.copyValues === next.copyValues && sameRecord(previous.actions, next.actions));
 
 type RenderNodeProps = ScopeProps & { state: Values; scopePlan: Plan };
 

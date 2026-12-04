@@ -65,6 +65,9 @@ function isConflict(error: unknown): boolean {
   }
 }
 
+/** Removed editors can keep a receipt for a later retry, but only a bounded history. */
+const MAX_DISPLACED_RECEIPTS = 64;
+
 /** Each view or keyed record owns its invocation history. The host enforces the key at the write boundary. */
 export class ActionTracker {
   private attempts = new Map<string, Attempt>();
@@ -160,7 +163,15 @@ export class ActionTracker {
   }
 
   private displace(attempt: Attempt): void {
-    for (const event of attempt.receipt?.events ?? []) this.displaced.set(event, attempt);
+    for (const event of attempt.receipt?.events ?? []) {
+      this.displaced.delete(event);
+      this.displaced.set(event, attempt);
+    }
+    while (this.displaced.size > MAX_DISPLACED_RECEIPTS) {
+      const oldest = this.displaced.keys().next().value;
+      if (oldest === undefined) break;
+      this.displaced.delete(oldest);
+    }
   }
 
   private splitReceipt(attempt: Attempt, slot: string, movingEvent = attempt.event): void {

@@ -298,7 +298,7 @@ function reachesEditedRecord(value: unknown, editedFields: ReadonlyMap<object, u
 
 export function revisionState(defaults: Sources["state"], current: Sources["state"], previousDefaults = current) {
   type RecordState = Sources["state"];
-  type Edit = { target: RecordState; key: string; value?: unknown; retainedDefaults?: unknown[] };
+  type Edit = { target: RecordState; key: string; value?: unknown; retainedDefaults?: unknown[]; reset?: boolean };
   const edits: Edit[] = [];
   const visited = new WeakMap<RecordState, Map<RecordState, Set<RecordState>>>();
 
@@ -321,10 +321,13 @@ export function revisionState(defaults: Sources["state"], current: Sources["stat
       const declared = previous[key];
       const existing = live[key];
       if (keepsField(previous, key, value)) {
-        // A local selection can now contain a different record from the default.
-        if (isStateRecord(value) && isStateRecord(declared) && isStateRecord(existing) &&
-          matchesRecordId(declared, existing) && matchesRecordId(value, existing)) {
-          compare(value, existing, declared);
+        if (isStateRecord(value) && isStateRecord(declared) && isStateRecord(existing)) {
+          // A new default record starts a fresh draft. A live selection only
+          // survives while the default keeps the same record identity.
+          if (stableRecordId(value) !== stableRecordId(declared)) edits.push({ target: live, key, value, reset: true });
+          else if (matchesRecordId(declared, existing) && matchesRecordId(value, existing)) {
+            compare(value, existing, declared);
+          }
         }
       } else edits.push({ target: live, key, value });
     }
@@ -349,7 +352,7 @@ export function revisionState(defaults: Sources["state"], current: Sources["stat
       if (!fields) editedFields.set(target, fields = []);
       fields.push(edit);
     }
-    for (const [definition, previousRecords] of visited.get(target)!) {
+    if (!edit.reset) for (const [definition, previousRecords] of visited.get(target)!) {
       if (!Object.hasOwn(definition, key)) continue;
       if (removes) throw conflictingChange(key);
       const value = definition[key];
@@ -367,6 +370,7 @@ export function revisionState(defaults: Sources["state"], current: Sources["stat
       const fields = editedFields.get(live);
       if (!fields) return;
       for (const edit of fields) {
+        if (edit.reset) continue;
         const { key, value } = edit;
         if (!Object.hasOwn(proposed, key)) continue;
         const declared = proposed[key];
@@ -406,7 +410,7 @@ export function revisionState(defaults: Sources["state"], current: Sources["stat
   const changes = new Map<RecordState, Map<string, unknown>>();
   for (const edit of pending.edits) {
     let value = Object.hasOwn(edit, "value") ? graft(edit.value) : remove;
-    if (edit.retainedDefaults) {
+    if (edit.retainedDefaults && !edit.reset) {
       const live = edit.target[edit.key];
       if (!Object.is(live, value) && edit.retainedDefaults.some(retained => !Object.is(graft(retained), value))) {
         throw conflictingChange(edit.key);
