@@ -167,6 +167,15 @@ export class ActionTracker {
       this.displaced.delete(event);
       this.displaced.set(event, attempt);
     }
+    // A receipt for an event still present in the plan can still retry the
+    // write. Release retired events first, oldest first, and keep the live
+    // retry contract intact even when the history is full.
+    while (this.displaced.size > MAX_DISPLACED_RECEIPTS) {
+      const retired = Array.from(this.displaced.keys())
+        .find(event => this.assignedSlots?.get(event) === undefined);
+      if (retired === undefined) break;
+      this.displaced.delete(retired);
+    }
     while (this.displaced.size > MAX_DISPLACED_RECEIPTS) {
       const oldest = this.displaced.keys().next().value;
       if (oldest === undefined) break;
