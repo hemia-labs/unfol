@@ -1069,3 +1069,31 @@ it("merges a split association when a non-retryable replacement settles", async 
   expect(withA[0]!.submission).toBe(withB[0]!.submission);
   expect(withA[0]!.submission.outcome).toBe("confirmed");
 });
+
+it("does not transfer an association that was already separated before a replacement", async () => {
+  const tracker = new ActionTracker();
+  const publish = vi.fn();
+  const initial = tracker.prepareRevision({ saving: "idle" },
+    () => new Map([["A", "saving"], ["B", "saving"]]));
+  initial.commit(initial.state);
+
+  const submit = vi.fn<(context: ActionContext) => Promise<void>>()
+    .mockRejectedValueOnce(new Error("Lost A"))
+    .mockRejectedValueOnce(new Error("Lost B"))
+    .mockResolvedValue(undefined);
+  const send = (slot: string, event: string) =>
+    tracker.run(slot, "save", { id: 1 }, submit, publish, event, { retryable: false });
+
+  await expect(send("saving", "A")).rejects.toThrow("Lost A");
+  await expect(send("saving", "B")).rejects.toThrow("Lost B");
+  const separated = tracker.prepareRevision({ saving: "error", alternate: "idle" },
+    () => new Map([["B", "saving"], ["A", "alternate"]]));
+  separated.commit(separated.state);
+
+  await send("saving", "B");
+  expect(submit).toHaveBeenCalledTimes(3);
+  await send("alternate", "A");
+  expect(submit).toHaveBeenCalledTimes(4);
+  const keys = submit.mock.calls.map(([context]) => context.idempotencyKey);
+  expect(new Set(keys).size).toBe(4);
+});

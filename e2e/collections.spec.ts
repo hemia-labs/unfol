@@ -1040,7 +1040,7 @@ test("React cancels a pending save when a hidden Activity view is unmounted", as
   });
   await page.goto("/tests/collections.html?react&network&suspense&activity");
   await page.getByRole("textbox", { name: "First" }).fill("approved");
-  const save = page.getByRole("button", { name: "Save" }).first();
+  const save = page.locator("button", { hasText: "Save" }).first();
   await save.click();
   await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
   await page.evaluate(() => (window as unknown as { suspense: { hide(): void } }).suspense.hide());
@@ -1142,7 +1142,7 @@ test("React keeps a pending save when its container is moved without unmounting"
 test("React reports an Activity error while the view is hidden", async ({ page }) => {
   await page.goto("/tests/collections.html?react&suspense&activity&lateReject");
   await page.getByRole("textbox", { name: "First" }).fill("approved");
-  const save = page.getByRole("button", { name: "Save" }).first();
+  const save = page.locator("button", { hasText: "Save" }).first();
   const status = page.getByRole("status", { name: "Save status" }).first();
   await save.click();
   await expect(status).toHaveText("pending");
@@ -1154,4 +1154,103 @@ test("React reports an Activity error while the view is hidden", async ({ page }
   await page.evaluate(() => (window as unknown as { suspense: { show(): void } }).suspense.show());
   await expect(save).toBeVisible();
   await expect(status).toHaveText("error");
+});
+
+for (const renderer of ["native", "react"]) {
+  test(`${renderer} does not confirm an already separated field from another replacement`, async ({ page }) => {
+    const keys: string[] = [];
+    await page.route("**/fixture/change", async route => {
+      keys.push(route.request().headers()["idempotency-key"]!);
+      if (keys.length <= 2) await route.abort("failed");
+      else await route.fulfill({ status: 200, body: "{}" });
+    });
+    await page.goto(`/tests/collections.html?${renderer}&network&sharedStatus=retry&nonRetryable`);
+    await page.getByRole("textbox", { name: "First" }).fill("approved");
+    const status = page.getByRole("status", { name: "Save status" }).first();
+    const save = page.getByRole("button", { name: "Save" }).first();
+    const retry = page.getByRole("button", { name: "Retry" }).first();
+    const alternate = page.locator('[data-slot="alternateStatus"]').first();
+
+    await retry.click();
+    await expect(status).toHaveText("error");
+    await expect.poll(() => keys.length).toBe(1);
+    await save.click();
+    await expect(status).toHaveText("error");
+    await expect.poll(() => keys.length).toBe(2);
+
+    await page.locator("input").first().press("Control+F5");
+    await expect(alternate).toHaveText("idle");
+    await save.click();
+    await expect(status).toHaveText("success");
+    await expect.poll(() => keys.length).toBe(3);
+
+    await retry.click();
+    await expect(alternate).toHaveText("success");
+    await expect.poll(() => keys.length).toBe(4);
+  });
+}
+
+test("React keeps a pending save when a hidden Activity container is moved", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&activity");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  const save = page.locator("button", { hasText: "Save" }).first();
+  const status = page.getByRole("status", { name: "Save status" }).first();
+  await save.click();
+  await expect(status).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { suspense: { hide(): void } }).suspense.hide());
+  await expect(save).toBeAttached();
+  await expect(save).toBeHidden();
+  await page.evaluate(() => (window as unknown as { moveHost(connected: boolean): void }).moveHost(false));
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+  await page.evaluate(() => (window as unknown as { moveHost(connected: boolean): void }).moveHost(true));
+  await page.evaluate(() => (window as unknown as { suspense: { show(): void } }).suspense.show());
+  await expect(save).toBeVisible();
+  release();
+  await expect(status).toHaveText("success");
+});
+
+test("React installs cancellation before the first action and unmounts in the same task", async ({ page }) => {
+  await page.goto("/tests/collections.html?react&suspense&lateReject");
+  await expect(page.locator("template")).toBeAttached();
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.evaluate(() => {
+    const button = Array.from(document.querySelectorAll("button")).find(candidate => candidate.textContent === "Save")!;
+    button.click();
+    (window as unknown as { unmountView(): void }).unmountView();
+  });
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+});
+
+test("React suppresses an error from a row removed before the deferred callback", async ({ page }) => {
+  await page.goto("/tests/collections.html?react&lateReject");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => {
+    const fixture = window as unknown as { rejectSave(error: Error): void; removeFirstRow(): void };
+    fixture.rejectSave(new Error("removed row failure"));
+    fixture.removeFirstRow();
+  });
+  await page.waitForTimeout(50);
+  await expect(page.getByRole("alert")).toBeEmpty();
+});
+
+test("React catches an exception thrown by the host onError callback", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", error => pageErrors.push(error.message));
+  await page.goto("/tests/collections.html?react&lateReject&throwingError");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { rejectSave(error: Error): void }).rejectSave(new Error("host failure")));
+  await page.waitForTimeout(50);
+  expect(pageErrors).toEqual([]);
 });

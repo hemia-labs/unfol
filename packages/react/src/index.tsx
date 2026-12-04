@@ -54,7 +54,13 @@ type ActionLifetime = {
   current: ActiveActions | null;
   arm?: () => void;
   watch?: () => void;
+  idle?: () => void;
 };
+
+function hasCancellableAction(actions: UnfolViewProps["actions"]): boolean {
+  return !!actions && Object.values(actions).some(action =>
+    typeof action === "object" && action !== null && action.cancellable === true);
+}
 
 function createState(initial: Values, lifetime: ActionLifetime = { tracker: new ActionTracker(), current: null }) {
   let state = initial;
@@ -336,7 +342,9 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       store.lifetime.current = null;
       if (!nextTrackers.has(store.lifetime.tracker)) {
         // Disposed views and removed keyed rows cancel host work they declared cancellable.
+        store.lifetime.arm = undefined;
         store.lifetime.watch = undefined;
+        store.lifetime.idle = undefined;
         store.lifetime.tracker.abort();
       }
     }
@@ -357,14 +365,21 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       // Activity content remains active, so its failures still reach the host.
       const onError = report ? (error: unknown, context: { action: string }) => {
         setTimeout(() => {
-          if (!this.active || (this.hidden && !this.marker?.isConnected)) return;
-          this.props.onError?.(error, context);
+          const removed = this.hidden && (!this.marker || (!this.marker.isConnected && this.marker.parentNode === null));
+          if (!this.active?.stores.includes(store) || removed) return;
+          try {
+            this.props.onError?.(error, context);
+          } catch (hostError) {
+            console.error("Unfol: onError handler threw.", hostError);
+          }
         }, 0);
       } : undefined;
       store.lifetime.current = { onError, writeStatus };
       store.lifetime.arm = () => this.ensureMarker();
       store.lifetime.watch = () => this.ensureWatched();
+      store.lifetime.idle = () => this.idle();
     }
+    if (frame) this.idle();
   }
   shouldComponentUpdate(next: BoundaryProps, state: BoundaryState) {
     return next.frame !== this.props.frame || next.onError !== this.props.onError ||
@@ -373,6 +388,8 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   componentDidMount() {
     this.hidden = false;
     this.confirmFrame();
+    // Install the marker before the first interaction when this view can cancel work.
+    if (hasCancellableAction(this.props.frame.actions)) this.ensureMarker();
     if (this.wantMarker) this.ensureMarker();
     if (this.wantWatch) this.ensureWatched();
   }
@@ -402,9 +419,9 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
         return;
       }
       // A hidden tree is removed from React without another lifecycle call. A
-      // visible container can be moved without unmounting, so only hidden trees
-      // treat disconnection as disposal.
-      if (this.hidden && !marker.isConnected) this.activate(undefined);
+      // visible or hidden container can be moved without unmounting, so only a
+      // hidden marker removed from its parent counts as disposal.
+      if (this.hidden && !marker.isConnected && marker.parentNode === null) this.activate(undefined);
     });
     this.watched = observer;
     const parent = marker.parentNode;
@@ -412,10 +429,18 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     const root = marker.getRootNode();
     if (root instanceof Node) observer.observe(root, { childList: true, subtree: true });
   }
+  private idle() {
+    if (!this.active) return;
+    if (this.active.stores.some(store => store.lifetime.tracker.hasPendingCancellable())) return;
+    this.watched?.disconnect();
+    this.watched = undefined;
+    this.wantWatch = false;
+  }
   getSnapshotBeforeUpdate(previous: BoundaryProps) {
     return previous.frame.view.input !== this.props.frame.view.input ? captureFocus(document) : null;
   }
   componentDidUpdate(previous: BoundaryProps, _state: BoundaryState, restore: (() => void) | null) {
+    if (hasCancellableAction(this.props.frame.actions)) this.ensureMarker();
     if (!this.state.failure && previous.frame !== this.props.frame) this.confirmFrame();
     else if (previous.onError !== this.props.onError) this.activate(this.active);
     restore?.();
@@ -497,12 +522,18 @@ function RenderNode({ tree, state, scopePlan, store, data, actions, copyValues }
         const definition = typeof action === "function"
           ? { run: action, policy: { cancellable: false, retryable: true } }
           : { run: action.run.bind(action), policy: { cancellable: action.cancellable === true, retryable: action.retryable !== false } };
-        if (definition.policy.cancellable) store.lifetime.watch?.();
+        const cancellable = slot !== undefined && definition.policy.cancellable;
+        if (cancellable) store.lifetime.watch?.();
         else store.lifetime.arm?.();
         const result = slot ? store.lifetime.tracker.run(slot, name, args, context => definition.run(args, context),
           (status, slot) => store.lifetime.current?.writeStatus(slot, status), invocation.identity, definition.policy) : definition.run(args);
-        if (result) void Promise.resolve(result).catch(error => reportError(store, error, name));
+        if (result) {
+          const settled = Promise.resolve(result).catch(error => reportError(store, error, name));
+          if (cancellable) void settled.finally(() => store.lifetime.idle?.());
+          else void settled;
+        }
       } catch (error) {
+        store.lifetime.idle?.();
         reportError(store, error, name);
       }
     },

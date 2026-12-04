@@ -201,7 +201,7 @@ function SuspenseHost({ spec, data, unmount }: { spec: UISpec; data: Record<stri
     show: () => { suspension.current!.resolve(); setSuspended(false); },
     unmount,
   };
-  const view = <UnfolView catalog={catalog} onError={invalid} onInvalidSpec={invalid} spec={spec} components={components} actions={{ commit: reactCommitAction }} data={data} />;
+  const view = <UnfolView catalog={catalog} onError={reactOnError} onInvalidSpec={invalid} spec={spec} components={components} actions={{ commit: reactCommitAction }} data={data} />;
   if (mode.has("activity")) return <Activity mode={suspended ? "hidden" : "visible"}>{view}</Activity>;
   return <Suspense fallback={<p role="status">Loading view…</p>}>
     {suspended && <Suspender promise={suspension.current.promise} />}
@@ -277,6 +277,10 @@ host.append(notice);
 const invalid = (error: unknown) => {
   notice.textContent = error instanceof Error && "path" in error ? `${error.path}: ${error.message}` : String(error);
 };
+const reactOnError = (error: unknown) => {
+  if (mode.has("throwingError")) throw new Error("Host onError failed");
+  invalid(error);
+};
 document.addEventListener("keydown", event => {
   const next = structuredClone(spec);
   const blocks = next.root.children!;
@@ -348,11 +352,15 @@ if (mode.has("native")) {
   let current = spec;
   const render = (data: Record<string, unknown> = { queue: { records } }) => root.render(mode.has("suspense")
     ? <SuspenseHost spec={current} data={data} unmount={() => root.unmount()} />
-    : <UnfolView catalog={catalog} onError={invalid} onInvalidSpec={invalid} spec={current} components={components} actions={{ commit: reactCommitAction }} data={data} />);
+    : <UnfolView catalog={catalog} onError={reactOnError} onInvalidSpec={invalid} spec={current} components={components} actions={{ commit: reactCommitAction }} data={data} />);
   revise = (next, data) => { current = next; render(data); };
   reverse.onclick = () => { records = [...records].reverse(); render(); };
   render();
   (window as unknown as { unmountView: () => void }).unmountView = () => root.unmount();
+  (window as unknown as { removeFirstRow: () => void }).removeFirstRow = () => {
+    records = records.slice(1);
+    render();
+  };
   if (mode.has("suspense")) {
     (window as unknown as { suspense: SuspenseControl }).suspense = {
       hide: () => suspenseControl!.hide(),

@@ -178,6 +178,13 @@ export class ActionTracker {
     }
   }
 
+  hasPendingCancellable(): boolean {
+    for (const attempt of new Set([...this.attempts.values(), ...this.displaced.values()])) {
+      if (attempt.status === "pending" && attempt.cancellable) return true;
+    }
+    return false;
+  }
+
   private recordRetirements(previous: ReadonlyMap<string, string> | undefined, next: ReadonlyMap<string, string>): void {
     const events = new Set<string>(this.retirements.keys());
     for (const event of previous?.keys() ?? []) events.add(event);
@@ -464,8 +471,9 @@ export class ActionTracker {
       return;
     }
     // A host that forbids retries accepts a new write after an uncertain one,
-    // but every event that produced the same signature keeps the new receipt.
+    // but only associations already in this field at the start follow it.
     const matching = retryable ? signatureMatch : undefined;
+    const inherited = !retryable && signatureMatch ? new Set(signatureMatch.events) : undefined;
     const submission: Submission = matching?.submission ?? {
       signature, context: { idempotencyKey: idempotencyKey() }, order: this.version, outcome: "uncertain",
     };
@@ -500,15 +508,18 @@ export class ActionTracker {
         const retained = new Set<string>();
         if (signatureMatch && !matching) {
           // A revision can split the previous uncertain receipt while this
-          // replacement waits. Claim every remaining association with that
-          // signature for the confirmed replacement, but never an event that
-          // trimming already removed from the budget.
+          // replacement waits. Claim its associations only when they were part
+          // of this field when the replacement started; never steal a field
+          // that was already separated, and never restore a trimmed event.
           for (const candidate of new Set([...this.attempts.values(), ...this.displaced.values()])) {
             const receipt = candidate.receipt;
             if (!receipt || receipt.submission !== signatureMatch.submission) continue;
-            for (const event of receipt.events) retained.add(event);
-            receipt.events.clear();
-            if (candidate !== attempt && candidate.status !== "pending") this.forget(candidate);
+            for (const event of receipt.events) {
+              if (!inherited?.has(event)) continue;
+              retained.add(event);
+              receipt.events.delete(event);
+            }
+            if (!receipt.events.size && candidate !== attempt && candidate.status !== "pending") this.forget(candidate);
           }
         } else if (signatureMatch) {
           for (const event of attempt.receipt?.events ?? []) retained.add(event);
