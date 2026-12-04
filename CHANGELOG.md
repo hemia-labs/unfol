@@ -25,7 +25,7 @@ This file records user-facing changes to Unfol. The project is in development an
 
 - Kept cancellable work alive while React Suspense or Activity hides a view, and canceled it only after the tree is detached, including when a hidden view is unmounted.
 - Observed removal inside documents and Shadow DOM only for views with cancellable work, while ignoring temporary container moves.
-- Added the React removal marker lazily after hydration, so table rows keep the catalog DOM and read-only views add no marker.
+- Added the React removal marker after hydration; read-only views add no marker and views with actions install it before the first dispatch.
 - Reported host errors while Activity hides a view and suppressed only callbacks from removed views.
 - Preserved the action registration object as the receiver of its `run` method.
 - Kept confirmed event associations when a non-retryable action starts a fresh submission, so moving a button to another status field cannot repeat the write.
@@ -33,7 +33,6 @@ This file records user-facing changes to Unfol. The project is in development an
 - Merged associations split by a revision while a non-retryable replacement was pending, without taking over fields already separated before it began.
 - Kept a pending save alive when a hidden Activity container is moved without unmounting React, including ShadowRoot hosts, and ignored internal mutations while the host was detached.
 - Detected real React unmounts through the component lifecycle and the host boundary, so parent containers, portals, hidden portals and ShadowRoot roots cancel pending signals. Deferred errors from non-cancellable actions are suppressed after the view is removed.
-- Installed the removal marker before the first dispatch for views with actions, so an immediate unmount cannot deliver a late error.
 - Observed only each view's host boundary while cancellable work is pending, avoiding callbacks for unrelated document mutations.
 - Installed React cancellation before the first action so an immediate unmount aborts its signal.
 - Scoped deferred host errors to active row lifetimes, preserving them across state-schema revisions and dropped rows.
