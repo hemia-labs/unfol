@@ -187,7 +187,8 @@ as its initial state.
   and owns recovery across reloads. Receipts for events still present in the
   plan and pending submissions are always retained. The tracker keeps at most
   the 64 most recently retired event identities across the scope, so replacing
-  editors cannot grow the history without bound.
+  editors cannot grow the history without bound. A receipt that loses every
+  event association is discarded, so a new button cannot reuse it.
 - **Catalog upgrades.** Give the Generator catalog a `version`. Generated
   1.2 specs record it as `catalogVersion`. Supply the runtime registry or
   React view with `catalog: { version: "forms/2", compatibleVersions: ["forms/1"] }`

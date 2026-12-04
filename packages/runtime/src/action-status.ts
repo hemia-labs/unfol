@@ -73,6 +73,8 @@ export class ActionTracker {
   private attempts = new Map<string, Attempt>();
   private displaced = new Map<string, Attempt>();
   private assignedSlots?: ReadonlyMap<string, string>;
+  private retirements = new Map<string, number>();
+  private retirementVersion = 0;
   private version = 0;
 
   prepareRevision(state: Record<string, unknown>, slotsForRevision: () => ReadonlyMap<string, string>) {
@@ -131,7 +133,9 @@ export class ActionTracker {
       updates,
       isCurrent: () => this.version === version,
       commit: (state: Record<string, unknown>) => {
+        const previousSlots = this.assignedSlots;
         this.assignedSlots = slots;
+        if (slots) this.recordRetirements(previousSlots, slots);
         if (moves.size || restored.length) this.version++;
         for (const attempt of this.attempts.values()) this.splitReceipt(attempt, moves.get(attempt) ?? attempt.slot);
         for (const attempt of moves.keys()) this.attempts.delete(attempt.slot);
@@ -158,6 +162,21 @@ export class ActionTracker {
     this.trimRetired();
   }
 
+  private recordRetirements(previous: ReadonlyMap<string, string> | undefined, next: ReadonlyMap<string, string>): void {
+    const events = new Set<string>(this.retirements.keys());
+    for (const event of previous?.keys() ?? []) events.add(event);
+    for (const event of next.keys()) events.add(event);
+    for (const attempt of [...this.attempts.values(), ...this.displaced.values()]) {
+      for (const event of attempt.receipt?.events ?? []) events.add(event);
+    }
+    for (const event of events) {
+      if (next.get(event) !== undefined) this.retirements.delete(event);
+      else if (previous?.get(event) !== undefined || !this.retirements.has(event)) {
+        this.retirements.set(event, ++this.retirementVersion);
+      }
+    }
+  }
+
   private isLive(attempt: Attempt): boolean {
     if (!this.assignedSlots) return true;
     if (attempt.event !== undefined && this.assignedSlots.get(attempt.event) !== undefined) return true;
@@ -176,18 +195,20 @@ export class ActionTracker {
     const slots = this.assignedSlots;
     if (!slots) return;
     const attempts = [...new Set([...this.attempts.values(), ...this.displaced.values()])];
-    const entries: { attempt: Attempt; event: string; live: boolean; order: number; index: number }[] = [];
+    const entries: { event: string; live: boolean; retiredAt: number }[] = [];
     for (const attempt of attempts) {
       const receipt = attempt.receipt;
       if (!receipt) continue;
-      let index = 0;
       for (const event of receipt.events) {
-        entries.push({ attempt, event, live: slots.get(event) !== undefined, order: receipt.submission.order, index: index++ });
+        const live = slots.get(event) !== undefined;
+        if (!live && !this.retirements.has(event)) {
+          this.retirements.set(event, ++this.retirementVersion);
+        }
+        entries.push({ event, live, retiredAt: this.retirements.get(event) ?? 0 });
       }
     }
-    if (!entries.length) return;
     const retired = entries.filter(entry => !entry.live)
-      .sort((a, b) => a.order - b.order || a.index - b.index);
+      .sort((a, b) => a.retiredAt - b.retiredAt);
     const protectedEvents = new Set<string>();
     for (const attempt of attempts) {
       if (attempt.status === "pending" && attempt.event !== undefined) protectedEvents.add(attempt.event);
@@ -201,7 +222,7 @@ export class ActionTracker {
       keep.add(entry.event);
       retiredKept++;
     }
-    // Keep the newest retired associations up to the scope-wide budget.
+    // Keep the most recently retired associations up to the scope-wide budget.
     for (let index = retired.length - 1; index >= 0 && retiredKept < MAX_RETIRED_RECEIPTS; index--) {
       const entry = retired[index]!;
       if (keep.has(entry.event)) continue;
@@ -217,6 +238,13 @@ export class ActionTracker {
         receipt.events.clear();
         for (const event of next) receipt.events.add(event);
       }
+      if (!receipt.events.size) {
+        // A receipt without any event association cannot prove the next
+        // invocation is the same write. Drop it so a new button saves again.
+        attempt.receipt = undefined;
+        if (attempt.status !== "pending") attempt.event = undefined;
+        continue;
+      }
       if (attempt.status === "pending") continue;
       if (attempt.event === undefined || !receipt.events.has(attempt.event)) {
         let replacement: string | undefined;
@@ -225,6 +253,13 @@ export class ActionTracker {
         }
         attempt.event = replacement ?? receipt.events.values().next().value;
       }
+    }
+    const retained = new Set<string>(slots.keys());
+    for (const attempt of attempts) {
+      for (const event of attempt.receipt?.events ?? []) retained.add(event);
+    }
+    for (const event of this.retirements.keys()) {
+      if (!retained.has(event)) this.retirements.delete(event);
     }
   }
 

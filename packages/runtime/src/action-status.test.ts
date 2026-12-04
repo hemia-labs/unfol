@@ -679,3 +679,67 @@ it("bounds retired event identities across the whole scope", async () => {
   expect(events.has("main-1")).toBe(true);
   expect(events.has("main-2")).toBe(true);
 });
+
+it("keeps the most recently retired event instead of the oldest submission", async () => {
+  const tracker = new ActionTracker();
+  const publish = vi.fn();
+  const submit = vi.fn();
+  let revision = tracker.prepareRevision({ saving: "success" }, () => new Map([["main", "saving"]]));
+  revision.commit(revision.state);
+  await tracker.run("saving", "save", { id: 1 }, submit, publish, "main");
+
+  const alternates = Array.from({ length: 64 }, (_, index) => `alternate-${index}`);
+  revision = tracker.prepareRevision({ saving: "success" },
+    () => new Map([["main", "saving"], ["old", "saving"], ...alternates.map(event => [event, "saving"] as const)]));
+  revision.commit(revision.state);
+  for (const event of ["old", ...alternates]) await tracker.run("saving", "save", { id: 1 }, submit, publish, event);
+
+  revision = tracker.prepareRevision({ saving: "success" },
+    () => new Map([["main", "saving"], ["old", "saving"]]));
+  revision.commit(revision.state);
+  revision = tracker.prepareRevision({ saving: "success" }, () => new Map([["main", "saving"]]));
+  revision.commit(revision.state);
+
+  const internals = tracker as unknown as {
+    attempts: Map<string, { receipt?: { events: Set<string> } }>;
+    displaced: Map<string, { receipt?: { events: Set<string> } }>;
+  };
+  const attempt = [...internals.attempts.values(), ...internals.displaced.values()]
+    .find(candidate => candidate.receipt?.events.has("main"));
+  expect(attempt?.receipt?.events.has("old")).toBe(true);
+});
+
+it("drops a receipt that lost every event association", async () => {
+  const tracker = new ActionTracker();
+  const publish = vi.fn();
+  const submit = vi.fn();
+  const aAlternates = Array.from({ length: 65 }, (_, index) => `a-alternate-${index}`);
+  const bAlternates = Array.from({ length: 64 }, (_, index) => `b-alternate-${index}`);
+  const aEvents = ["main-a", ...aAlternates], bEvents = ["main-b", ...bAlternates];
+  let revision = tracker.prepareRevision({ savingA: "success" },
+    () => new Map(aEvents.map(event => [event, "savingA"] as const)));
+  revision.commit(revision.state);
+  await tracker.run("savingA", "save", { id: 1 }, submit, publish, "main-a");
+  for (const event of aAlternates) await tracker.run("savingA", "save", { id: 1 }, submit, publish, event);
+
+  revision = tracker.prepareRevision({ savingA: "success", savingB: "success" },
+    () => new Map([...aEvents.map(event => [event, "savingA"] as const), ...bEvents.map(event => [event, "savingB"] as const)]));
+  revision.commit(revision.state);
+  await tracker.run("savingB", "save", { id: 2 }, submit, publish, "main-b");
+  for (const event of bAlternates) await tracker.run("savingB", "save", { id: 2 }, submit, publish, event);
+
+  revision = tracker.prepareRevision({ savingB: "success" },
+    () => new Map(bEvents.map(event => [event, "savingB"] as const)));
+  revision.commit(revision.state);
+  revision = tracker.prepareRevision({}, () => new Map());
+  revision.commit(revision.state);
+
+  const internals = tracker as unknown as {
+    attempts: Map<string, { receipt?: { events: Set<string> } }>;
+  };
+  const attemptA = [...internals.attempts.values()].find(attempt => attempt.receipt === undefined || attempt.receipt.events.size === 0);
+  expect(attemptA).toBeDefined();
+
+  await tracker.run("savingA", "save", { id: 1 }, submit, publish, "main-a");
+  expect(submit).toHaveBeenCalledTimes(3);
+});
