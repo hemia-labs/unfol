@@ -66,7 +66,7 @@ function isConflict(error: unknown): boolean {
 }
 
 /** Removed editors can keep a receipt for a later retry, but only a bounded history. */
-const MAX_DISPLACED_RECEIPTS = 64;
+const MAX_RETIRED_RECEIPTS = 64;
 
 /** Each view or keyed record owns its invocation history. The host enforces the key at the write boundary. */
 export class ActionTracker {
@@ -168,18 +168,13 @@ export class ActionTracker {
       this.displaced.set(event, attempt);
     }
     // A receipt for an event still present in the plan can still retry the
-    // write. Release retired events first, oldest first, and keep the live
-    // retry contract intact even when the history is full.
-    while (this.displaced.size > MAX_DISPLACED_RECEIPTS) {
+    // write. Release only retired events, oldest first, so the idempotency
+    // contract of live editors survives an arbitrary number of replacements.
+    while (this.displaced.size > MAX_RETIRED_RECEIPTS) {
       const retired = Array.from(this.displaced.keys())
         .find(event => this.assignedSlots?.get(event) === undefined);
       if (retired === undefined) break;
       this.displaced.delete(retired);
-    }
-    while (this.displaced.size > MAX_DISPLACED_RECEIPTS) {
-      const oldest = this.displaced.keys().next().value;
-      if (oldest === undefined) break;
-      this.displaced.delete(oldest);
     }
   }
 
