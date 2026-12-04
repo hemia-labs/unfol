@@ -117,7 +117,11 @@ function sameData(
   if (a instanceof Date) return b instanceof Date && Object.is(a.getTime(), b.getTime());
   if (Array.isArray(a)) {
     if (!Array.isArray(b) || a.length !== b.length) return false;
-    for (let index = 0; index < a.length; index++) if (!sameData(a[index], b[index], forward, backward)) return false;
+    const keys = Object.keys(a);
+    if (keys.length !== Object.keys(b).length) return false;
+    for (const key of keys) {
+      if (!Object.hasOwn(b, key) || !sameData((a as unknown as Values)[key], (b as unknown as Values)[key], forward, backward)) return false;
+    }
     return true;
   }
   // Reusing a row keeps the accepted buffer identity. A view can expose the

@@ -580,3 +580,34 @@ it("bounds retired receipts after pending actions settle", async () => {
   const retained = new Set([...internals.attempts.values(), ...internals.displaced.values()]);
   expect(retained.size).toBeLessThanOrEqual(64);
 });
+
+it("bounds retired event identities inside a live receipt", async () => {
+  const tracker = new ActionTracker();
+  const submit = vi.fn();
+  const publish = vi.fn();
+  let revision = tracker.prepareRevision({ saving: "idle" },
+    () => new Map([["main", "saving"]]));
+  revision.commit(revision.state);
+  await tracker.run("saving", "save", { value: 1 }, submit, publish, "main");
+
+  for (let index = 0; index < 200; index++) {
+    const alternate = `alternate-${index}`;
+    revision = tracker.prepareRevision({ saving: "success" },
+      () => new Map([["main", "saving"], [alternate, "saving"]]));
+    revision.commit(revision.state);
+    await tracker.run("saving", "save", { value: 1 }, submit, publish, alternate);
+    revision = tracker.prepareRevision({ saving: "success" }, () => new Map([["main", "saving"]]));
+    revision.commit(revision.state);
+  }
+
+  expect(submit).toHaveBeenCalledTimes(1);
+  const internals = tracker as unknown as {
+    attempts: Map<string, { receipt?: { events: Set<string> } }>;
+    displaced: Map<string, { receipt?: { events: Set<string> } }>;
+  };
+  const attempt = [...internals.attempts.values(), ...internals.displaced.values()]
+    .find(candidate => candidate.receipt && candidate.receipt.events.has("main"));
+  expect(attempt).toBeDefined();
+  expect(attempt!.receipt!.events.size).toBeLessThanOrEqual(64);
+  expect(attempt!.receipt!.events.has("main")).toBe(true);
+});

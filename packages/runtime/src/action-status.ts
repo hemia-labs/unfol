@@ -172,8 +172,30 @@ export class ActionTracker {
     for (const [event, value] of this.displaced) if (value === attempt) this.displaced.delete(event);
   }
 
+  private trimEventHistory(): void {
+    const slots = this.assignedSlots;
+    if (!slots) return;
+    for (const attempt of new Set([...this.attempts.values(), ...this.displaced.values()])) {
+      const receipt = attempt.receipt;
+      if (!receipt) continue;
+      const live: string[] = [];
+      const retired: string[] = [];
+      for (const event of receipt.events) (slots.get(event) !== undefined ? live : retired).push(event);
+      const kept = [...live];
+      const room = Math.max(0, MAX_RETIRED_RECEIPTS - live.length);
+      if (room) kept.push(...retired.slice(-room));
+      if (kept.length === receipt.events.size) continue;
+      receipt.events.clear();
+      for (const event of kept) receipt.events.add(event);
+      if (attempt.event === undefined || !receipt.events.has(attempt.event)) {
+        attempt.event = live[0] ?? receipt.events.values().next().value;
+      }
+    }
+  }
+
   private trimRetired(): void {
     if (!this.assignedSlots) return;
+    this.trimEventHistory();
     const retired = new Set<Attempt>();
     for (const attempt of this.attempts.values()) if (!this.isLive(attempt)) retired.add(attempt);
     for (const attempt of this.displaced.values()) if (!this.isLive(attempt)) retired.add(attempt);
