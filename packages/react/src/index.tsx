@@ -57,14 +57,37 @@ type ActionLifetime = {
   finish?: () => void;
 };
 
-function hasActions(actions: UnfolViewProps["actions"]): boolean {
-  return !!actions && Object.keys(actions).length > 0;
+function hasPlanActions(plan: Plan): boolean {
+  if (plan.node.on && Object.keys(plan.node.on).length > 0) return true;
+  if (plan.children.some(hasPlanActions)) return true;
+  return !!plan.repeat && hasPlanActions(plan.repeat.template);
 }
 
-// React does not expose the host boundary publicly. The root container covers
-// normal roots, including ShadowRoot containers; portals fall back to the
-// parent of the highest React host node. Both identify the element the host
-// owns, so removals inside it can be told apart from moving that element.
+type Fiber = {
+  tag?: number;
+  return?: Fiber | null;
+  stateNode?: { containerInfo?: unknown } | null;
+};
+
+function fiberFor(node: Node): Fiber | undefined {
+  for (const key of Object.keys(node)) {
+    if (key.startsWith("__reactFiber$")) return (node as unknown as Record<string, Fiber>)[key];
+  }
+}
+
+// The logical boundary is the nearest portal destination or root container in
+// the fiber tree. A physical DOM root above a portal must not own the view.
+function fiberBoundary(node: Node): { boundary: Node; portal: boolean } | undefined {
+  for (let fiber = fiberFor(node); fiber; fiber = fiber.return ?? undefined) {
+    if (fiber.tag !== 3 && fiber.tag !== 4) continue;
+    const container = fiber.stateNode?.containerInfo;
+    if (container && typeof (container as Node).nodeType === "number") {
+      return { boundary: container as Node, portal: fiber.tag === 4 };
+    }
+  }
+}
+
+// Fallback for node shapes where React has not exposed a fiber yet.
 function reactRootFor(node: Node): Node | undefined {
   for (let cursor: Node | null = node; cursor; cursor = cursor.parentNode) {
     if (Object.keys(cursor).some(key => key.startsWith("__reactContainer$"))) return cursor;
@@ -81,6 +104,12 @@ function reactHostBoundary(node: Node): Node | undefined {
 
 function observationBoundary(node: Node): Node | undefined {
   return reactRootFor(node) ?? reactHostBoundary(node);
+}
+
+function childWithin(node: Node, boundary: Node): Node | undefined {
+  let current = node;
+  while (current.parentNode && current.parentNode !== boundary) current = current.parentNode;
+  return current.parentNode === boundary ? current : undefined;
 }
 
 function createState(initial: Values, lifetime: ActionLifetime = { tracker: new ActionTracker(), current: null }) {
@@ -328,7 +357,10 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   private active?: Frame;
   private marker?: HTMLTemplateElement;
   private boundary?: Node;
+  private portalTop?: Node;
   private watched?: MutationObserver;
+  private hiddenWatch?: MutationObserver;
+  private hidden = false;
   private wantMarker = false;
   private wantWatch = false;
   private pendingCancellable = new Map<ActionLifetime, number>();
@@ -379,6 +411,8 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     if (!frame) {
       this.watched?.disconnect();
       this.watched = undefined;
+      this.hiddenWatch?.disconnect();
+      this.hiddenWatch = undefined;
       this.wantMarker = false;
       this.wantWatch = false;
       this.pendingCancellable.clear();
@@ -419,10 +453,13 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       state.failure !== this.state.failure || state.markerReady !== this.state.markerReady;
   }
   componentDidMount() {
+    this.hidden = false;
+    this.hiddenWatch?.disconnect();
+    this.hiddenWatch = undefined;
     this.confirmFrame();
-    // Install the marker before the first interaction so an immediate unmount
-    // after the first tracked action can still be detected.
-    if (hasActions(this.props.frame.actions)) this.ensureMarker();
+    // Install the marker before the first interaction only when this spec
+    // actually dispatches actions, so read-only views keep their DOM structure.
+    if (hasPlanActions(this.props.frame.tree.plan)) this.ensureMarker();
     if (this.wantMarker) this.ensureMarker();
     if (this.wantWatch) this.ensureWatched();
   }
@@ -431,6 +468,8 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     // keep the host nodes mounted; a disconnection in the same commit is a real
     // unmount. A boundary that is itself detached and still contains the marker
     // is a temporary host move.
+    this.hidden = true;
+    if (this.wantWatch) this.ensureHiddenWatch();
     const marker = this.marker;
     queueMicrotask(() => {
       if (!this.active || !marker || marker.isConnected) return;
@@ -442,9 +481,21 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     this.marker = element;
     // Remember the host boundary while the marker is still inside it. Deferred
     // errors can arrive after an ancestor removal has broken that path.
-    this.boundary ??= observationBoundary(element);
+    this.resolveBoundary(element);
     if (this.wantWatch) this.ensureWatched();
   };
+  private resolveBoundary(node: Node) {
+    if (this.boundary) return;
+    const logical = fiberBoundary(node);
+    if (!logical) {
+      this.boundary = observationBoundary(node);
+      return;
+    }
+    this.boundary = logical.boundary;
+    // A portal is observed at its own top host node, not at a broad destination
+    // such as document.body that receives unrelated host mutations.
+    if (logical.portal) this.portalTop = childWithin(node, logical.boundary);
+  }
   private ensureMarker() {
     this.wantMarker = true;
     if (!this.marker && !this.state.markerReady) this.setState({ markerReady: true });
@@ -455,7 +506,8 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     // A marker keeps its DOM parent inside a removed subtree. A connected
     // boundary means an ancestor inside it was removed; a detached boundary
     // that no longer contains the marker means the view itself was unmounted.
-    const boundary = this.boundary ?? observationBoundary(marker);
+    if (!this.boundary) this.resolveBoundary(marker);
+    const boundary = this.boundary;
     return !!boundary && (boundary.isConnected || !boundary.contains(marker));
   }
   private ensureWatched() {
@@ -463,20 +515,38 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     this.ensureMarker();
     const marker = this.marker;
     if (!marker) return;
-    if (this.watched) return;
-    this.boundary ??= observationBoundary(marker);
+    if (this.watched) {
+      if (this.hidden) this.ensureHiddenWatch();
+      return;
+    }
+    this.resolveBoundary(marker);
     const observer = new MutationObserver(() => {
       if (!this.active) {
         observer.disconnect();
         return;
       }
-      // Removing a parent inside the boundary disconnects the marker while the
-      // boundary stays connected. Mutations inside a moved boundary leave it
-      // detached and must not cancel work.
+      // Removing a parent inside the observed host subtree disconnects the
+      // marker while the boundary stays connected. Mutations inside a moved
+      // boundary leave it detached and must not cancel work.
       if (this.removedFromMountedParent()) this.activate(undefined);
     });
     this.watched = observer;
-    observer.observe(this.boundary ?? marker.getRootNode(), { childList: true, subtree: true });
+    observer.observe(this.portalTop ?? this.boundary ?? marker.getRootNode(), { childList: true, subtree: true });
+    if (this.hidden) this.ensureHiddenWatch();
+  }
+  private ensureHiddenWatch() {
+    if (!this.hidden || !this.portalTop || !this.boundary || this.hiddenWatch) return;
+    const observer = new MutationObserver(() => {
+      if (!this.active) {
+        observer.disconnect();
+        return;
+      }
+      // A hidden portal skips the unmount lifecycle. Watch its destination so
+      // React removing the portal's top node still closes pending work.
+      if (this.removedFromMountedParent()) this.activate(undefined);
+    });
+    this.hiddenWatch = observer;
+    observer.observe(this.boundary, { childList: true });
   }
   private startCancellable(lifetime: ActionLifetime) {
     this.ensureWatched();
@@ -494,13 +564,15 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   private stopWatching() {
     this.watched?.disconnect();
     this.watched = undefined;
+    this.hiddenWatch?.disconnect();
+    this.hiddenWatch = undefined;
     this.wantWatch = false;
   }
   getSnapshotBeforeUpdate(previous: BoundaryProps) {
     return previous.frame.view.input !== this.props.frame.view.input ? captureFocus(document) : null;
   }
   componentDidUpdate(previous: BoundaryProps, _state: BoundaryState, restore: (() => void) | null) {
-    if (hasActions(this.props.frame.actions)) this.ensureMarker();
+    if (hasPlanActions(this.props.frame.tree.plan)) this.ensureMarker();
     if (!this.state.failure && previous.frame !== this.props.frame) this.confirmFrame();
     else if (previous.onError !== this.props.onError) this.activate(this.active);
     restore?.();

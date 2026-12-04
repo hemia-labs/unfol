@@ -1468,13 +1468,105 @@ test("React does not observe unrelated document mutations while a save is pendin
   release();
 });
 
+test("React keeps read-only views free of the action marker", async ({ page }) => {
+  await page.goto("/tests/collections.html?react&readonly");
+  await expect(page.locator("li")).toHaveCount(1);
+  await expect(page.locator("li:last-child")).toHaveCount(1);
+  await expect(page.locator("template")).toHaveCount(0);
+});
+
+test("React keeps a pending save when a portal destination is moved", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalInRoot");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  const status = page.getByRole("status", { name: "Save status" }).first();
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(status).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { movePortalTarget(where: string): void }).movePortalTarget("detached"));
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+  await page.evaluate(() => (window as unknown as { movePortalTarget(where: string): void }).movePortalTarget("body"));
+  release();
+  await expect(status).toHaveText("success");
+});
+
+test("React cancels a pending save when a moved hidden portal is unmounted", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalInRoot&activity");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  const save = page.locator("button", { hasText: "Save" }).first();
+  await save.click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { movePortalTarget(where: string): void }).movePortalTarget("aside"));
+  await page.evaluate(() => (window as unknown as { suspense: { hide(): void } }).suspense.hide());
+  await expect(save).toBeAttached();
+  await expect(save).toBeHidden();
+  await page.evaluate(() => (window as unknown as { unmountView(): void }).unmountView());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
+test("React does not observe unrelated body mutations from a portal while a save is pending", async ({ page }) => {
+  await page.addInitScript(() => {
+    const Native = window.MutationObserver;
+    (window as unknown as { mutationCallbacks?: number }).mutationCallbacks = 0;
+    window.MutationObserver = class extends Native {
+      constructor(callback: MutationCallback) {
+        super((records, observer) => {
+          const fixture = window as unknown as { mutationCallbacks?: number };
+          fixture.mutationCallbacks = (fixture.mutationCallbacks ?? 0) + 1;
+          callback(records, observer);
+        });
+      }
+    } as unknown as typeof MutationObserver;
+  });
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalBody");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  const before = await page.evaluate(() => (window as unknown as { mutationCallbacks?: number }).mutationCallbacks ?? 0);
+  await page.evaluate(() => document.body.append(document.createElement("aside")));
+  await page.waitForTimeout(50);
+  const after = await page.evaluate(() => (window as unknown as { mutationCallbacks?: number }).mutationCallbacks ?? 0);
+  expect(after).toBe(before);
+  release();
+});
+
 test("React saves with a named host element in the document", async ({ page }) => {
+  await page.addInitScript(() => {
+    const proto = MutationObserver.prototype as unknown as { observe: (...args: unknown[]) => void };
+    const observe = proto.observe;
+    (window as unknown as { observeCalls?: number }).observeCalls = 0;
+    proto.observe = function (this: MutationObserver, ...args: unknown[]) {
+      const fixture = window as unknown as { observeCalls?: number };
+      fixture.observeCalls = (fixture.observeCalls ?? 0) + 1;
+      return observe.apply(this, args);
+    };
+  });
   await page.route("**/fixture/change", route => route.fulfill({ status: 200, body: "{}" }));
-  await page.goto("/tests/collections.html?react&network&namedHost");
+  await page.goto("/tests/collections.html?react&network&namedHost&suspense");
   expect(await page.evaluate(() => !!(document as unknown as { host?: unknown }).host)).toBe(true);
   await page.getByRole("textbox", { name: "First" }).fill("approved");
   await page.getByRole("button", { name: "Save" }).first().click();
   await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("success");
+  expect(await page.evaluate(() => (window as unknown as { observeCalls?: number }).observeCalls ?? 0)).toBeGreaterThan(0);
 });
 
 test("React cancels a pending save when a hidden portal is unmounted", async ({ page }) => {
