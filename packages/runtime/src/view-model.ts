@@ -8,7 +8,7 @@ import {
   type BindingPath, type CatalogVersion, type Condition, type Diagnostic, type UINode, type UISpec,
 } from "@unfol/core";
 
-export { ActionTracker, type ActionContext, type ActionStatus } from "./action-status";
+export { ActionTracker, type ActionContext, type ActionPolicy, type ActionStatus } from "./action-status";
 
 export { replaceField, type CatalogVersion } from "@unfol/core";
 

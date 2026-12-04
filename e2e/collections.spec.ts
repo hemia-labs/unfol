@@ -804,3 +804,96 @@ test("an iframe conflict publishes conflict and a new submission receives a fres
   expect(sent).toHaveLength(2);
   expect(sent[1]).not.toBe(sent[0]);
 });
+
+for (const renderer of ["native", "react"]) {
+  test(`${renderer} confirms one write when Save is double-clicked`, async ({ page }) => {
+    const keys: string[] = [];
+    await page.route("**/fixture/change", async route => {
+      keys.push(route.request().headers()["idempotency-key"]!);
+      await route.fulfill({ status: 200, body: "{}" });
+    });
+    await page.goto(`/tests/collections.html?${renderer}&network`);
+    await page.getByRole("textbox", { name: "First" }).fill("approved");
+    const status = page.getByRole("status", { name: "Save status" }).first();
+    await page.getByRole("button", { name: "Save" }).first().dblclick();
+    await expect(status).toHaveText("success");
+    expect(keys).toHaveLength(1);
+    await expect(page.locator("output")).toHaveText(JSON.stringify({ id: 1, text: "approved" }));
+  });
+
+  test(`${renderer} keeps out-of-order saves scoped and writes once per row`, async ({ page }) => {
+    const requests: { key: string; body: unknown }[] = [];
+    const releases: (() => void)[] = [];
+    await page.route("**/fixture/change", async route => {
+      requests.push({ key: route.request().headers()["idempotency-key"]!, body: route.request().postDataJSON() });
+      await new Promise<void>(resolve => releases.push(resolve));
+      await route.fulfill({ status: 200, body: "{}" });
+    });
+    await page.goto(`/tests/collections.html?${renderer}&network`);
+    await page.getByRole("textbox", { name: "First" }).fill("first write");
+    await page.getByRole("textbox", { name: "Second" }).fill("second write");
+    const saves = page.getByRole("button", { name: "Save" });
+    await saves.first().click();
+    await saves.last().click();
+    await expect.poll(() => requests.length).toBe(2);
+    const statuses = page.getByRole("status", { name: "Save status" });
+    await expect(statuses.first()).toHaveText("pending");
+    await expect(statuses.last()).toHaveText("pending");
+    releases[1]!();
+    await expect(statuses.last()).toHaveText("success");
+    await expect(statuses.first()).toHaveText("pending");
+    releases[0]!();
+    await expect(statuses.first()).toHaveText("success");
+    expect(requests).toHaveLength(2);
+    expect(new Set(requests.map(request => request.key)).size).toBe(2);
+    expect(requests.map(request => request.body)).toEqual([
+      { id: 1, text: "first write" }, { id: 2, text: "second write" },
+    ]);
+  });
+
+  test(`${renderer} confirms one write after a lost response and a retry`, async ({ page }) => {
+    const keys: string[] = [];
+    const writes = new Map<string, unknown>();
+    await page.route("**/fixture/change", async route => {
+      const key = route.request().headers()["idempotency-key"]!;
+      keys.push(key);
+      if (!writes.has(key)) writes.set(key, route.request().postDataJSON());
+      if (keys.length === 1) await route.abort("failed");
+      else await route.fulfill({ status: 200, body: "{}" });
+    });
+    await page.goto(`/tests/collections.html?${renderer}&network`);
+    await page.getByRole("textbox", { name: "First" }).fill("approved");
+    const save = page.getByRole("button", { name: "Save" }).first();
+    const status = page.getByRole("status", { name: "Save status" }).first();
+    await save.click();
+    await expect(status).toHaveText("error");
+    await save.click();
+    await expect(status).toHaveText("success");
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+    expect(writes.size).toBe(1);
+  });
+
+  test(`${renderer} uses a fresh key after a lost response when the host disables retries`, async ({ page }) => {
+    const keys: string[] = [];
+    const writes = new Set<string>();
+    await page.route("**/fixture/change", async route => {
+      const key = route.request().headers()["idempotency-key"]!;
+      keys.push(key);
+      writes.add(key);
+      if (keys.length === 1) await route.abort("failed");
+      else await route.fulfill({ status: 200, body: "{}" });
+    });
+    await page.goto(`/tests/collections.html?${renderer}&network&nonRetryable`);
+    await page.getByRole("textbox", { name: "First" }).fill("approved");
+    const save = page.getByRole("button", { name: "Save" }).first();
+    const status = page.getByRole("status", { name: "Save status" }).first();
+    await save.click();
+    await expect(status).toHaveText("error");
+    await save.click();
+    await expect(status).toHaveText("success");
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).not.toBe(keys[1]);
+    expect(writes.size).toBe(2);
+  });
+}

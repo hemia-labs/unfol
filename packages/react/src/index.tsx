@@ -4,7 +4,7 @@ import { Component, memo, useLayoutEffect, useRef, useState, useSyncExternalStor
 import {
   ActionTracker, sharedStateKeys, replaceField, assertCatalogVersion, captureFocus, createSources, editableBinding, keyedRecords, nodeIdentity, parseViewSpec,
   planTree, readSource, resolveAction, resolveProps, revisionState, sameView, snapshotValues, trackedActionSlots, validateRecord, validateStateBindings,
-  type ActionContext, type Binding, type CatalogVersion, type ComponentContract, type NodePlan,
+  type ActionContext, type ActionPolicy, type Binding, type CatalogVersion, type ComponentContract, type NodePlan,
 } from "@unfol/runtime/view-model";
 
 type Values = Record<string, unknown>;
@@ -22,11 +22,15 @@ export type ReactComponentDefinition = ComponentContract & {
 
 export type ReactActionHandler = (args: Values, context?: ActionContext) => void | Promise<void>;
 
+/** Host policy for a registered React action. Plain function registrations are not cancellable and stay retryable. */
+export type ReactActionDefinition = ActionPolicy & { run: ReactActionHandler };
+export type ReactActionRegistration = ReactActionHandler | ReactActionDefinition;
+
 export type UnfolViewProps = {
   catalog?: CatalogVersion;
   spec: unknown;
   components: Readonly<Record<string, ReactComponentDefinition>>;
-  actions?: Readonly<Record<string, ReactActionHandler>>;
+  actions?: Readonly<Record<string, ReactActionRegistration>>;
   initialState?: Values;
   onInvalidSpec?(error: unknown): void;
   data?: Values;
@@ -317,7 +321,12 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     });
   }
   private activate(frame?: Frame) {
-    for (const store of this.active?.stores ?? []) store.lifetime.current = null;
+    const nextTrackers = new Set((frame?.stores ?? []).map(store => store.lifetime.tracker));
+    for (const store of this.active?.stores ?? []) {
+      store.lifetime.current = null;
+      // Disposed views and removed keyed rows cancel host work they declared cancellable.
+      if (!nextTrackers.has(store.lifetime.tracker)) store.lifetime.tracker.abort();
+    }
     this.active = frame;
     for (const store of frame?.stores ?? []) {
       function writeStatus(slot: string, value: string) {
@@ -411,8 +420,11 @@ function RenderNode({ tree, state, scopePlan, store, data, actions, copyValues }
       try {
         const args = current.copyValues(invocation.args);
         const slot = invocation.status;
-        const result = slot ? store.lifetime.tracker.run(slot, name, args, context => action(args, context),
-          (status, slot) => store.lifetime.current?.writeStatus(slot, status), invocation.identity) : action(args);
+        const definition = typeof action === "function"
+          ? { run: action, policy: { cancellable: false, retryable: true } }
+          : { run: action.run, policy: { cancellable: action.cancellable === true, retryable: action.retryable !== false } };
+        const result = slot ? store.lifetime.tracker.run(slot, name, args, context => definition.run(args, context),
+          (status, slot) => store.lifetime.current?.writeStatus(slot, status), invocation.identity, definition.policy) : definition.run(args);
         if (result) void Promise.resolve(result).catch(error => reportError(store, error, name));
       } catch (error) {
         reportError(store, error, name);

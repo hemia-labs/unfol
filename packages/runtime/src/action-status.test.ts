@@ -865,3 +865,110 @@ it("keeps the 64 most recently retired keys while retrying a lost response", asy
   expect(submitA).toHaveBeenCalledTimes(3);
   expect(submitA.mock.calls[2]).not.toEqual(submitA.mock.calls[0]);
 });
+
+it("confirms one backend write when a tracked button is clicked twice", async () => {
+  const tracker = new ActionTracker();
+  const writes = new Map<string, unknown>();
+  let finish!: () => void;
+  const submit = vi.fn(async ({ idempotencyKey }: ActionContext) => {
+    if (!writes.has(idempotencyKey)) writes.set(idempotencyKey, { id: 1, quantity: 2 });
+    await new Promise<void>(resolve => { finish = resolve; });
+  });
+  const publish = vi.fn();
+  const first = tracker.run("saving", "orders.update", { id: 1, quantity: 2 }, submit, publish, undefined, { retryable: true });
+  await tracker.run("saving", "orders.update", { id: 1, quantity: 2 }, submit, publish, undefined, { retryable: true });
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(writes.size).toBe(1);
+  finish();
+  await first;
+  expect(writes.size).toBe(1);
+  expect(publish).toHaveBeenLastCalledWith("success", "saving");
+});
+
+it("applies out-of-order responses to their own slots and confirms one write per action", async () => {
+  const tracker = new ActionTracker();
+  const writes = new Map<string, string>();
+  const publish = vi.fn();
+  let finishA!: () => void;
+  let finishB!: () => void;
+  const send = (slot: string, value: string, finish: (resolve: () => void) => void) =>
+    tracker.run(slot, "save", { value }, async ({ idempotencyKey }) => {
+      writes.set(idempotencyKey, value);
+      await new Promise<void>(resolve => finish(resolve));
+    }, publish, undefined, { retryable: true });
+  const a = send("saving-a", "A", resolve => { finishA = resolve; });
+  const b = send("saving-b", "B", resolve => { finishB = resolve; });
+
+  finishB();
+  await b;
+  expect(publish).toHaveBeenLastCalledWith("success", "saving-b");
+  expect(publish.mock.calls.filter(([status]) => status === "success")).toHaveLength(1);
+  finishA();
+  await a;
+  expect(publish).toHaveBeenLastCalledWith("success", "saving-a");
+  expect(writes.size).toBe(2);
+  expect(new Set(writes.values())).toEqual(new Set(["A", "B"]));
+});
+
+it("retries a lost response with the same key and confirms one backend write", async () => {
+  const tracker = new ActionTracker();
+  const writes = new Map<string, unknown>();
+  const keys: string[] = [];
+  const submit = vi.fn(async ({ idempotencyKey }: ActionContext) => {
+    keys.push(idempotencyKey);
+    if (!writes.has(idempotencyKey)) writes.set(idempotencyKey, { id: 1, revision: 3 });
+    if (keys.length === 1) throw new Error("Lost response");
+  });
+  const send = () => tracker.run("saving", "orders.update", { id: 1 }, submit, vi.fn(), undefined, { retryable: true });
+
+  await expect(send()).rejects.toThrow("Lost response");
+  await send();
+  expect(keys).toEqual([keys[0], keys[0]]);
+  expect(writes.size).toBe(1);
+  expect([...writes.values()]).toEqual([{ id: 1, revision: 3 }]);
+});
+
+it("uses a fresh key after an uncertain failure when the host disables retries", async () => {
+  const tracker = new ActionTracker();
+  const keys: string[] = [];
+  const submit = vi.fn(({ idempotencyKey }: ActionContext) => {
+    keys.push(idempotencyKey);
+    throw new Error("Uncertain write");
+  });
+  const send = () => tracker.run("saving", "save", { id: 1 }, submit, vi.fn(), undefined, { retryable: false });
+
+  await expect(send()).rejects.toThrow("Uncertain write");
+  await expect(send()).rejects.toThrow("Uncertain write");
+  expect(keys).toHaveLength(2);
+  expect(keys[0]).not.toBe(keys[1]);
+});
+
+it("aborts only cancellable pending actions when its view is disposed", async () => {
+  const tracker = new ActionTracker();
+  let cancellableSignal!: AbortSignal;
+  let ordinaryContext!: ActionContext;
+  let finishCancellable!: () => void;
+  let finishOrdinary!: () => void;
+  const cancellable = tracker.run("cancellable", "save", {},
+    context => { cancellableSignal = context.signal!; return new Promise<void>(resolve => { finishCancellable = resolve; }); },
+    vi.fn(), undefined, { cancellable: true });
+  const ordinary = tracker.run("ordinary", "save", {},
+    context => { ordinaryContext = context; return new Promise<void>(resolve => { finishOrdinary = resolve; }); },
+    vi.fn());
+
+  tracker.abort();
+  expect(cancellableSignal.aborted).toBe(true);
+  expect(ordinaryContext.signal).toBeUndefined();
+  finishCancellable();
+  finishOrdinary();
+  await Promise.all([cancellable, ordinary]);
+});
+
+it("does not resubmit a confirmed write when the host disables retries", async () => {
+  const tracker = new ActionTracker();
+  const submit = vi.fn();
+  const send = () => tracker.run("saving", "save", { id: 1 }, submit, vi.fn(), undefined, { retryable: false });
+  await send();
+  await send();
+  expect(submit).toHaveBeenCalledTimes(1);
+});

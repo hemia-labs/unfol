@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
-import { UnfolView, defineReactComponent, type ReactComponentContext } from "@unfol/react";
-import { createUnfol, defineComponent, type ActionContext, type UISpec } from "@unfol/runtime";
+import { UnfolView, defineReactComponent, type ReactActionHandler, type ReactComponentContext } from "@unfol/react";
+import { createUnfol, defineComponent, type ActionContext, type ActionHandler, type UISpec } from "@unfol/runtime";
 
 // Browser conformance fixture. Both renderers receive this exact serialized spec.
 const spec: UISpec = JSON.parse(JSON.stringify({
@@ -66,6 +66,11 @@ function statusText(props: Record<string, unknown>) {
   return String(props.text);
 }
 const catalog = { version: "forms/2", compatibleVersions: ["forms/1"] };
+// The host can declare that an uncertain write must not reuse its key.
+const commitHandler: ActionHandler = (args, _view, context) => commit(args, context);
+const reactCommitHandler: ReactActionHandler = (args, context) => commit(args, context);
+const commitAction = mode.has("nonRetryable") ? { run: commitHandler, retryable: false } : commitHandler;
+const reactCommitAction = mode.has("nonRetryable") ? { run: reactCommitHandler, retryable: false } : reactCommitHandler;
 const dom = createUnfol({ catalog, components: {
   ObjectField: defineComponent({ props: formProps, mount({ props, writeBinding }) {
     const element = document.createElement("label");
@@ -129,7 +134,7 @@ const dom = createUnfol({ catalog, components: {
     update(props);
     return { element, update };
   } }),
-}, actions: { commit: (args, _view, context) => commit(args, context) } }, { onError: error => invalid(error) });
+}, actions: { commit: commitAction } }, { onError: error => invalid(error) });
 
 function BrokenPreview(): never { throw new Error("Preview render failed"); }
 
@@ -275,7 +280,7 @@ if (mode.has("native")) {
 } else {
   const root = createRoot(target);
   let current = spec;
-  const render = (data: Record<string, unknown> = { queue: { records } }) => root.render(<UnfolView catalog={catalog} onError={invalid} onInvalidSpec={invalid} spec={current} components={components} actions={{ commit }} data={data} />);
+  const render = (data: Record<string, unknown> = { queue: { records } }) => root.render(<UnfolView catalog={catalog} onError={invalid} onInvalidSpec={invalid} spec={current} components={components} actions={{ commit: reactCommitAction }} data={data} />);
   revise = (next, data) => { current = next; render(data); };
   reverse.onclick = () => { records = [...records].reverse(); render(); };
   render();
