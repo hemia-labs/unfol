@@ -245,6 +245,11 @@ if (mode.has("shadow")) {
   document.body.replaceChildren(shadowHost);
   shadowHost.attachShadow({ mode: "open" }).append(host);
 } else document.body.replaceChildren(host);
+if (mode.has("namedHost")) {
+  const named = document.createElement("iframe");
+  named.name = "host";
+  document.body.append(named);
+}
 (window as unknown as { moveHost: (connected: boolean) => void }).moveHost = connected => {
   if (connected) document.body.append(host);
   else host.remove();
@@ -373,7 +378,9 @@ if (mode.has("native")) {
 } else {
   const frame = mode.has("iframe") ? document.body.appendChild(document.createElement("iframe")) : undefined;
   if (frame) Object.assign(frame.style, { width: "480px", height: "320px" });
-  const rootTarget = frame?.contentDocument?.body ?? target;
+  const shadowRoot = mode.has("shadowRoot")
+    ? target.appendChild(document.createElement("div")).attachShadow({ mode: "open" }) : undefined;
+  const rootTarget = frame?.contentDocument?.body ?? shadowRoot ?? target;
   const root = createRoot(rootTarget);
   const portalTarget = mode.has("portal") ? document.body.appendChild(document.createElement("aside")) : undefined;
   let current = spec;

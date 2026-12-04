@@ -1358,9 +1358,12 @@ test("React cancels a pending save when a hidden ancestor container is removed",
 test("React suppresses an error after a hidden Activity view is unmounted", async ({ page }) => {
   await page.goto("/tests/collections.html?react&suspense&activity&lateReject&uncancellable");
   await page.getByRole("textbox", { name: "First" }).fill("approved");
-  await page.getByRole("button", { name: "Save" }).first().click();
+  const save = page.locator("button", { hasText: "Save" }).first();
+  await save.click();
   await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
   await page.evaluate(() => (window as unknown as { suspense: { hide(): void } }).suspense.hide());
+  await expect(save).toBeAttached();
+  await expect(save).toBeHidden();
   await page.evaluate(() => {
     const fixture = window as unknown as { unmountView(): void; rejectSave(error: Error): void };
     fixture.unmountView();
@@ -1428,6 +1431,145 @@ test("React suppresses an error after a portal is unmounted", async ({ page }) =
     const fixture = window as unknown as { unmountView(): void; rejectSave(error: Error): void };
     fixture.unmountView();
     fixture.rejectSave(new Error("removed portal failure"));
+  });
+  await page.waitForTimeout(50);
+  await expect(page.getByRole("alert")).toBeEmpty();
+});
+
+test("React does not observe unrelated document mutations while a save is pending", async ({ page }) => {
+  await page.addInitScript(() => {
+    const Native = window.MutationObserver;
+    (window as unknown as { mutationCallbacks?: number }).mutationCallbacks = 0;
+    window.MutationObserver = class extends Native {
+      constructor(callback: MutationCallback) {
+        super((records, observer) => {
+          const fixture = window as unknown as { mutationCallbacks?: number };
+          fixture.mutationCallbacks = (fixture.mutationCallbacks ?? 0) + 1;
+          callback(records, observer);
+        });
+      }
+    } as unknown as typeof MutationObserver;
+  });
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  const before = await page.evaluate(() => (window as unknown as { mutationCallbacks?: number }).mutationCallbacks ?? 0);
+  await page.evaluate(() => document.body.append(document.createElement("aside")));
+  await page.waitForTimeout(50);
+  const after = await page.evaluate(() => (window as unknown as { mutationCallbacks?: number }).mutationCallbacks ?? 0);
+  expect(after).toBe(before);
+  release();
+});
+
+test("React saves with a named host element in the document", async ({ page }) => {
+  await page.route("**/fixture/change", route => route.fulfill({ status: 200, body: "{}" }));
+  await page.goto("/tests/collections.html?react&network&namedHost");
+  expect(await page.evaluate(() => !!(document as unknown as { host?: unknown }).host)).toBe(true);
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("success");
+});
+
+test("React cancels a pending save when a hidden portal is unmounted", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portal&activity");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  const save = page.locator("button", { hasText: "Save" }).first();
+  await save.click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { suspense: { hide(): void } }).suspense.hide());
+  await expect(save).toBeAttached();
+  await expect(save).toBeHidden();
+  await page.evaluate(() => (window as unknown as { unmountView(): void }).unmountView());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
+test("React suppresses an error after a hidden portal is unmounted", async ({ page }) => {
+  await page.goto("/tests/collections.html?react&suspense&activity&lateReject&portal&uncancellable");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  const save = page.locator("button", { hasText: "Save" }).first();
+  await save.click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { suspense: { hide(): void } }).suspense.hide());
+  await expect(save).toBeAttached();
+  await expect(save).toBeHidden();
+  await page.evaluate(() => {
+    const fixture = window as unknown as { unmountView(): void; rejectSave(error: Error): void };
+    fixture.unmountView();
+    fixture.rejectSave(new Error("hidden portal failure"));
+  });
+  await page.waitForTimeout(50);
+  await expect(page.getByRole("alert")).toBeEmpty();
+});
+
+test("React cancels a pending save when a hidden ShadowRoot is unmounted", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&shadowRoot&activity");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  const save = page.locator("button", { hasText: "Save" }).first();
+  await save.click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { suspense: { hide(): void } }).suspense.hide());
+  await expect(save).toBeAttached();
+  await expect(save).toBeHidden();
+  await page.evaluate(() => (window as unknown as { unmountView(): void }).unmountView());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
+test("React keeps a pending save when a hidden ShadowRoot host is moved", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&shadowRoot&activity");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  const save = page.locator("button", { hasText: "Save" }).first();
+  const status = page.getByRole("status", { name: "Save status" }).first();
+  await save.click();
+  await expect(status).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { moveHost(connected: boolean): void }).moveHost(false));
+  await page.evaluate(() => (window as unknown as { suspense: { hide(): void } }).suspense.hide());
+  await expect(save).toBeHidden();
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+  await page.evaluate(() => (window as unknown as { moveHost(connected: boolean): void }).moveHost(true));
+  await page.evaluate(() => (window as unknown as { suspense: { show(): void } }).suspense.show());
+  await expect(save).toBeVisible();
+  release();
+  await expect(status).toHaveText("success");
+});
+
+test("React suppresses the first non-cancellable action after an immediate unmount", async ({ page }) => {
+  await page.goto("/tests/collections.html?react&lateReject");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.evaluate(() => {
+    const fixture = window as unknown as { unmountView(): void; rejectSave(error: Error): void };
+    const button = Array.from(document.querySelectorAll("button")).find(candidate => candidate.textContent === "Save")!;
+    button.click();
+    fixture.unmountView();
+    fixture.rejectSave(new Error("visible late failure"));
   });
   await page.waitForTimeout(50);
   await expect(page.getByRole("alert")).toBeEmpty();

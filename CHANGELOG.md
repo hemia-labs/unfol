@@ -31,8 +31,10 @@ This file records user-facing changes to Unfol. The project is in development an
 - Kept confirmed event associations when a non-retryable action starts a fresh submission, so moving a button to another status field cannot repeat the write.
 - Avoided restoring an event association retired from the budget while a non-retryable replacement was in flight.
 - Merged associations split by a revision while a non-retryable replacement was pending, without taking over fields already separated before it began.
-- Kept a pending save alive when a hidden Activity container is moved without unmounting React, and ignored internal mutations while the host was detached.
-- Detected real React unmounts through the component lifecycle so parent containers, portals and roots owned by another document cancel pending signals. Deferred errors from non-cancellable actions are suppressed after the view is removed.
+- Kept a pending save alive when a hidden Activity container is moved without unmounting React, including ShadowRoot hosts, and ignored internal mutations while the host was detached.
+- Detected real React unmounts through the component lifecycle and the host boundary, so parent containers, portals, hidden portals and ShadowRoot roots cancel pending signals. Deferred errors from non-cancellable actions are suppressed after the view is removed.
+- Installed the removal marker before the first dispatch for views with actions, so an immediate unmount cannot deliver a late error.
+- Observed only each view's host boundary while cancellable work is pending, avoiding callbacks for unrelated document mutations.
 - Installed React cancellation before the first action so an immediate unmount aborts its signal.
 - Scoped deferred host errors to active row lifetimes, preserving them across state-schema revisions and dropped rows.
 - Caught exceptions thrown by the host onError callback.

@@ -57,36 +57,30 @@ type ActionLifetime = {
   finish?: () => void;
 };
 
-function hasCancellableAction(actions: UnfolViewProps["actions"]): boolean {
-  return !!actions && Object.values(actions).some(action =>
-    typeof action === "object" && action !== null && action.cancellable === true);
+function hasActions(actions: UnfolViewProps["actions"]): boolean {
+  return !!actions && Object.keys(actions).length > 0;
 }
 
-function shadowHost(node: Node): Node | undefined {
-  const host = (node as Partial<ShadowRoot>).host;
-  return host ?? undefined;
-}
-
-// React does not expose the root container publicly. The marker only needs it
-// to tell an ancestor removed inside a mounted root from the root itself being
-// moved; actual unmounts are detected through the component lifecycle.
-function reactRootFor(node: Node): Element | undefined {
+// React does not expose the host boundary publicly. The root container covers
+// normal roots, including ShadowRoot containers; portals fall back to the
+// parent of the highest React host node. Both identify the element the host
+// owns, so removals inside it can be told apart from moving that element.
+function reactRootFor(node: Node): Node | undefined {
   for (let cursor: Node | null = node; cursor; cursor = cursor.parentNode) {
-    if (cursor.nodeType === 1 && Object.keys(cursor).some(key => key.startsWith("__reactContainer$"))) {
-      return cursor as Element;
-    }
+    if (Object.keys(cursor).some(key => key.startsWith("__reactContainer$"))) return cursor;
   }
 }
 
-function observableRoots(node: Node): Node[] {
-  const roots = new Set<Node>();
-  if (node.ownerDocument) roots.add(node.ownerDocument);
-  for (let current: Node | undefined = node; current;) {
-    const root = current.getRootNode();
-    roots.add(root);
-    current = shadowHost(root);
+function reactHostBoundary(node: Node): Node | undefined {
+  let highest: Node | undefined;
+  for (let cursor: Node | null = node; cursor; cursor = cursor.parentNode) {
+    if (Object.keys(cursor).some(key => key.startsWith("__reactFiber$"))) highest = cursor;
   }
-  return [...roots];
+  return highest?.parentNode ?? undefined;
+}
+
+function observationBoundary(node: Node): Node | undefined {
+  return reactRootFor(node) ?? reactHostBoundary(node);
 }
 
 function createState(initial: Values, lifetime: ActionLifetime = { tracker: new ActionTracker(), current: null }) {
@@ -333,7 +327,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   state: BoundaryState = { failure: null, accepted: null, markerReady: false };
   private active?: Frame;
   private marker?: HTMLTemplateElement;
-  private rootContainer?: Element;
+  private boundary?: Node;
   private watched?: MutationObserver;
   private wantMarker = false;
   private wantWatch = false;
@@ -426,31 +420,29 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   }
   componentDidMount() {
     this.confirmFrame();
-    // Install the marker before the first interaction when this view can cancel work.
-    if (hasCancellableAction(this.props.frame.actions)) this.ensureMarker();
+    // Install the marker before the first interaction so an immediate unmount
+    // after the first tracked action can still be detected.
+    if (hasActions(this.props.frame.actions)) this.ensureMarker();
     if (this.wantMarker) this.ensureMarker();
     if (this.wantWatch) this.ensureWatched();
   }
   componentWillUnmount() {
     // React calls this hook when Suspense or Activity hides a tree too. Those
     // keep the host nodes mounted; a disconnection in the same commit is a real
-    // unmount. A root that is itself detached is a temporary host move, while
-    // portals have no root container and rely on the marker alone.
+    // unmount. A boundary that is itself detached and still contains the marker
+    // is a temporary host move.
     const marker = this.marker;
     queueMicrotask(() => {
       if (!this.active || !marker || marker.isConnected) return;
-      const root = this.rootContainer;
-      // A root that is detached still contains the marker during a host move;
-      // losing that ancestry in the same commit means React removed the view.
-      if (!root || root.isConnected || !root.contains(marker)) this.activate(undefined);
+      if (this.removedFromMountedParent()) this.activate(undefined);
     });
   }
   private attachMarker = (element: HTMLTemplateElement | null) => {
     if (!element) return;
     this.marker = element;
-    // Remember the mounted root while the marker is still inside it. Deferred
+    // Remember the host boundary while the marker is still inside it. Deferred
     // errors can arrive after an ancestor removal has broken that path.
-    this.rootContainer ??= reactRootFor(element);
+    this.boundary ??= observationBoundary(element);
     if (this.wantWatch) this.ensureWatched();
   };
   private ensureMarker() {
@@ -460,11 +452,11 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   private removedFromMountedParent() {
     const marker = this.marker;
     if (!marker || marker.isConnected) return false;
-    // A marker keeps its DOM parent inside a removed subtree. A connected root
-    // means an ancestor inside it was removed; a detached root that no longer
-    // contains the marker means the view itself was unmounted during the move.
-    const root = this.rootContainer ?? reactRootFor(marker);
-    return !!root && (root.isConnected || !root.contains(marker));
+    // A marker keeps its DOM parent inside a removed subtree. A connected
+    // boundary means an ancestor inside it was removed; a detached boundary
+    // that no longer contains the marker means the view itself was unmounted.
+    const boundary = this.boundary ?? observationBoundary(marker);
+    return !!boundary && (boundary.isConnected || !boundary.contains(marker));
   }
   private ensureWatched() {
     this.wantWatch = true;
@@ -472,19 +464,19 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     const marker = this.marker;
     if (!marker) return;
     if (this.watched) return;
-    this.rootContainer ??= reactRootFor(marker);
+    this.boundary ??= observationBoundary(marker);
     const observer = new MutationObserver(() => {
       if (!this.active) {
         observer.disconnect();
         return;
       }
-      // Removing a parent inside the React subtree disconnects the marker while
-      // the root stays connected. Mutations inside a moved host leave the root
+      // Removing a parent inside the boundary disconnects the marker while the
+      // boundary stays connected. Mutations inside a moved boundary leave it
       // detached and must not cancel work.
       if (this.removedFromMountedParent()) this.activate(undefined);
     });
     this.watched = observer;
-    for (const root of observableRoots(marker)) observer.observe(root, { childList: true, subtree: true });
+    observer.observe(this.boundary ?? marker.getRootNode(), { childList: true, subtree: true });
   }
   private startCancellable(lifetime: ActionLifetime) {
     this.ensureWatched();
@@ -508,7 +500,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     return previous.frame.view.input !== this.props.frame.view.input ? captureFocus(document) : null;
   }
   componentDidUpdate(previous: BoundaryProps, _state: BoundaryState, restore: (() => void) | null) {
-    if (hasCancellableAction(this.props.frame.actions)) this.ensureMarker();
+    if (hasActions(this.props.frame.actions)) this.ensureMarker();
     if (!this.state.failure && previous.frame !== this.props.frame) this.confirmFrame();
     else if (previous.onError !== this.props.onError) this.activate(this.active);
     restore?.();
