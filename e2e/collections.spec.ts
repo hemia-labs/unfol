@@ -1218,6 +1218,24 @@ test("React keeps a pending save when a hidden Activity container is moved", asy
   await expect(status).toHaveText("success");
 });
 
+test("React cancels a pending save when a moved view is unmounted", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { moveHost(connected: boolean): void }).moveHost(false));
+  await page.evaluate(() => (window as unknown as { unmountView(): void }).unmountView());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
 test("React installs cancellation before the first action and unmounts in the same task", async ({ page }) => {
   await page.goto("/tests/collections.html?react&suspense&lateReject");
   await expect(page.locator("template")).toBeAttached();

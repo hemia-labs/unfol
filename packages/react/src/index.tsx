@@ -439,7 +439,10 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     const marker = this.marker;
     queueMicrotask(() => {
       if (!this.active || !marker || marker.isConnected) return;
-      if (!this.rootContainer || this.rootContainer.isConnected) this.activate(undefined);
+      const root = this.rootContainer;
+      // A root that is detached still contains the marker during a host move;
+      // losing that ancestry in the same commit means React removed the view.
+      if (!root || root.isConnected || !root.contains(marker)) this.activate(undefined);
     });
   }
   private attachMarker = (element: HTMLTemplateElement | null) => {
@@ -457,11 +460,11 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   private removedFromMountedParent() {
     const marker = this.marker;
     if (!marker || marker.isConnected) return false;
-    // A marker keeps its DOM parent inside a removed subtree. If the React root
-    // is still connected, an ancestor inside it was removed; otherwise the host
-    // detached the root temporarily and the view remains mounted.
+    // A marker keeps its DOM parent inside a removed subtree. A connected root
+    // means an ancestor inside it was removed; a detached root that no longer
+    // contains the marker means the view itself was unmounted during the move.
     const root = this.rootContainer ?? reactRootFor(marker);
-    return !!root?.isConnected;
+    return !!root && (root.isConnected || !root.contains(marker));
   }
   private ensureWatched() {
     this.wantWatch = true;
