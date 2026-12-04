@@ -1346,6 +1346,14 @@ it("resets a record draft when a revision changes the record ID", () => {
   expect(current.order.draft).toBe("draft for A");
 });
 
+it("keeps a local selection when the revision retains the default record ID", () => {
+  const previous = { order: { id: "A", draft: "" } };
+  const current = { order: { id: "B", draft: "draft for B" } };
+  const result = revisionState({ order: { id: "A", draft: "" } }, current, previous);
+  expect(result.order).toBe(current.order);
+  expect(result.order).toEqual({ id: "B", draft: "draft for B" });
+});
+
 it.each(["removal", "type change"])("accepts a field %s when the retained collection agrees", change => {
   const original = { id: "A", method: "standard" };
   const edited = { ...original, method: "express" };
