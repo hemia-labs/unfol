@@ -112,32 +112,33 @@ function childWithin(node: Node, boundary: Node): Node | undefined {
   return current.parentNode === boundary ? current : undefined;
 }
 
-// Hidden portals skip the unmount lifecycle, so their destination children are
-// observed until the view is shown again. Share one observer per destination
-// and only inspect watches after an actual removal.
-type HiddenWatch = { marker: Node; check(): void };
-const hiddenWatches = new WeakMap<Node, { observer: MutationObserver; watches: Set<HiddenWatch> }>();
+// A portal destination can lose its top node without a React lifecycle call.
+// Share one destination observer per node and only inspect watches after an
+// actual removal. Body portals subscribe while hidden; other destinations also
+// subscribe while visible.
+type PortalWatch = { top: Node; check(): void };
+const portalWatches = new WeakMap<Node, { observer: MutationObserver; watches: Set<PortalWatch> }>();
 
-function watchHiddenBoundary(boundary: Node, watch: HiddenWatch): () => void {
-  let entry = hiddenWatches.get(boundary);
+function watchPortalDestination(boundary: Node, watch: PortalWatch): () => void {
+  let entry = portalWatches.get(boundary);
   if (!entry) {
-    const watches = new Set<HiddenWatch>();
+    const watches = new Set<PortalWatch>();
     const observer = new MutationObserver(records => {
       if (!records.some(record => record.removedNodes.length)) return;
       for (const item of [...watches]) {
-        if (!item.marker.isConnected) item.check();
+        if (!item.top.isConnected) item.check();
       }
     });
     observer.observe(boundary, { childList: true });
     entry = { observer, watches };
-    hiddenWatches.set(boundary, entry);
+    portalWatches.set(boundary, entry);
   }
   entry.watches.add(watch);
   return () => {
     entry!.watches.delete(watch);
     if (!entry!.watches.size) {
       entry!.observer.disconnect();
-      hiddenWatches.delete(boundary);
+      portalWatches.delete(boundary);
     }
   };
 }
@@ -389,7 +390,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   private boundary?: Node;
   private portalTop?: Node;
   private watched?: MutationObserver;
-  private hiddenUnsubscribe?: () => void;
+  private destinationUnsubscribe?: () => void;
   private hidden = false;
   private wantMarker = false;
   private wantWatch = false;
@@ -441,7 +442,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     if (!frame) {
       this.watched?.disconnect();
       this.watched = undefined;
-      this.stopHiddenWatch();
+      this.stopDestinationWatch();
       this.marker = undefined;
       this.wantMarker = false;
       this.wantWatch = false;
@@ -484,7 +485,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   }
   componentDidMount() {
     this.hidden = false;
-    this.stopHiddenWatch();
+    if (!this.needsDestinationWatch()) this.stopDestinationWatch();
     this.confirmFrame();
     // Install the marker before the first interaction only when this spec
     // actually dispatches actions, so read-only views keep their DOM structure.
@@ -498,7 +499,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     // unmount. A boundary that is itself detached and still contains the marker
     // is a temporary host move.
     this.hidden = true;
-    if (this.wantWatch) this.ensureHiddenWatch();
+    if (this.wantWatch) this.ensureDestinationWatch();
     const marker = this.marker;
     queueMicrotask(() => {
       if (!this.active || !marker || marker.isConnected) return;
@@ -553,7 +554,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     const marker = this.marker;
     if (!marker) return;
     if (this.watched) {
-      if (this.hidden) this.ensureHiddenWatch();
+      if (this.needsDestinationWatch()) this.ensureDestinationWatch();
       return;
     }
     this.resolveBoundary(marker);
@@ -569,24 +570,28 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     });
     this.watched = observer;
     observer.observe(this.portalTop ?? this.boundary ?? marker.getRootNode(), { childList: true, subtree: true });
-    if (this.hidden) this.ensureHiddenWatch();
+    if (this.needsDestinationWatch()) this.ensureDestinationWatch();
   }
-  private ensureHiddenWatch() {
-    if (!this.hidden || !this.portalTop || !this.boundary || this.hiddenUnsubscribe) return;
-    const marker = this.marker;
-    if (!marker) return;
-    this.hiddenUnsubscribe = watchHiddenBoundary(this.boundary, {
-      marker,
+  private needsDestinationWatch() {
+    if (!this.portalTop || !this.boundary) return false;
+    const document = this.boundary.ownerDocument;
+    const broad = this.boundary === document?.body || this.boundary === document?.documentElement;
+    return !broad || this.hidden;
+  }
+  private ensureDestinationWatch() {
+    if (!this.portalTop || !this.boundary || this.destinationUnsubscribe || !this.needsDestinationWatch()) return;
+    this.destinationUnsubscribe = watchPortalDestination(this.boundary, {
+      top: this.portalTop,
       check: () => {
-        // A hidden portal skips the unmount lifecycle. The shared destination
-        // observer only checks this view after an actual removal.
+        // A portal destination can remove the top node without invoking the
+        // unmount lifecycle. The shared observer only checks after a removal.
         if (this.active && this.removedFromMountedParent()) this.activate(undefined);
       },
     });
   }
-  private stopHiddenWatch() {
-    this.hiddenUnsubscribe?.();
-    this.hiddenUnsubscribe = undefined;
+  private stopDestinationWatch() {
+    this.destinationUnsubscribe?.();
+    this.destinationUnsubscribe = undefined;
   }
   private startCancellable(lifetime: ActionLifetime) {
     this.ensureWatched();
@@ -609,7 +614,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   private stopWatching() {
     this.watched?.disconnect();
     this.watched = undefined;
-    this.stopHiddenWatch();
+    this.stopDestinationWatch();
     this.wantWatch = false;
   }
   getSnapshotBeforeUpdate(previous: BoundaryProps) {

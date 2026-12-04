@@ -438,6 +438,9 @@ if (mode.has("native")) {
       aside.append(portalTarget);
     }
   };
+  (window as unknown as { removePortalTop: () => void }).removePortalTop = () => {
+    if (portalTarget) portalTarget.firstElementChild?.remove();
+  };
   (window as unknown as { removeViewContainer: () => void }).removeViewContainer = () => {
     // Remove the nearest container React rendered, without unmounting the root.
     (portalTarget ?? target).firstElementChild?.remove();
