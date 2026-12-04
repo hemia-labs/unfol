@@ -675,7 +675,7 @@ function visitStateChange(runtime: MountRuntime, source: BindingPath, visit: (ke
   } else visit(source.key, source.fields);
 }
 
-function applyStateWrite(runtime: MountRuntime, source: BindingPath, value: unknown, replay = false): void {
+function applyStateWrite(runtime: MountRuntime, source: BindingPath, value: unknown, replay = false, rollbackOnFailure = true): void {
   const { key, fields } = source;
   const stage = runtime.revisionMount;
   // All initializers in a revision write to one private candidate graph.
@@ -719,12 +719,18 @@ function applyStateWrite(runtime: MountRuntime, source: BindingPath, value: unkn
     try {
       refresh(runtime);
     } catch (error) {
+      for (const update of affected) runtime.pendingUpdates.add(update);
+      if (!rollbackOnFailure) {
+        // An action status is authoritative even when its first paint fails.
+        // Retry the status so a later data refresh can surface the result.
+        try { refresh(runtime); } catch { throw error; }
+        return;
+      }
       // A failed paint must not leave the unpublished edit in state. The
       // component that rejected the value keeps the last accepted value, so
       // retry the affected renders with it instead of exposing the write.
       target.owner[target.key] = oldValue;
       runtime.sharedState = undefined;
-      for (const update of affected) runtime.pendingUpdates.add(update);
       try { refresh(runtime); } catch { /* Keep the retry pending. */ }
       throw error;
     }
@@ -733,7 +739,7 @@ function applyStateWrite(runtime: MountRuntime, source: BindingPath, value: unkn
 
 function writeActionStatus(runtime: MountRuntime, status: string, slot: string): void {
   if (runtime.active && Object.hasOwn(runtime.state, slot) && typeof runtime.state[slot] === "string") {
-    applyStateWrite(runtime, { kind: "state", key: slot, fields: [] }, status);
+    applyStateWrite(runtime, { kind: "state", key: slot, fields: [] }, status, false, false);
   }
 }
 

@@ -99,17 +99,25 @@ function sameRecord<T>(a: Readonly<Record<string, T>> | undefined, b: Readonly<R
 // Reuse an unchanged row subtree without mistaking a structurally equal but
 // distinct value for a change. Unsupported container types fall back to a
 // render, which keeps the optimization conservative.
-function sameData(a: unknown, b: unknown, seen = new Map<object, object>()): boolean {
+function sameData(
+  a: unknown, b: unknown,
+  forward = new Map<object, object>(), backward = new Map<object, object>(),
+): boolean {
   if (Object.is(a, b)) return true;
   if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
-  const prior = seen.get(a);
+  const prior = forward.get(a);
   if (prior) return prior === b;
-  seen.set(a, b);
+  // A shared reference in one graph cannot match two separate objects in the
+  // other. Preserve the alias structure so arguments keep their identity.
+  const reverse = backward.get(b);
+  if (reverse) return reverse === a;
+  forward.set(a, b);
+  backward.set(b, a);
   if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
   if (a instanceof Date) return b instanceof Date && Object.is(a.getTime(), b.getTime());
   if (Array.isArray(a)) {
     if (!Array.isArray(b) || a.length !== b.length) return false;
-    for (let index = 0; index < a.length; index++) if (!sameData(a[index], b[index], seen)) return false;
+    for (let index = 0; index < a.length; index++) if (!sameData(a[index], b[index], forward, backward)) return false;
     return true;
   }
   if (ArrayBuffer.isView(a)) {
@@ -131,7 +139,7 @@ function sameData(a: unknown, b: unknown, seen = new Map<object, object>()): boo
   const keys = Object.keys(a);
   if (keys.length !== Object.keys(b).length) return false;
   for (const key of keys) {
-    if (!Object.hasOwn(b, key) || !sameData((a as Values)[key], (b as Values)[key], seen)) return false;
+    if (!Object.hasOwn(b, key) || !sameData((a as Values)[key], (b as Values)[key], forward, backward)) return false;
   }
   return true;
 }
@@ -155,11 +163,11 @@ function prepareScope(store: Store, plan: Plan, scopes: PreparedScope[]) {
 }
 
 // Row state belongs to the logical view tree, including when a host replaces its React subtree.
-function prepareNode(plan: Plan, data: Values, scopes: PreparedScope[], previous?: PreparedNode): PreparedNode {
+function prepareNode(plan: Plan, data: Values, scopes: PreparedScope[], stores: Store[], previous?: PreparedNode): PreparedNode {
   const children = new Map<string, PreparedNode>();
   for (const [index, child] of plan.children.entries()) {
     const key = nodeIdentity(child.node, index);
-    children.set(key, prepareNode(child, data, scopes, previous?.children.get(key)));
+    children.set(key, prepareNode(child, data, scopes, stores, previous?.children.get(key)));
   }
   const repeat = plan.repeat;
   if (!repeat) return { plan, children };
@@ -171,6 +179,7 @@ function prepareNode(plan: Plan, data: Values, scopes: PreparedScope[], previous
     // A data-only update keeps the plan and the unchanged row's accepted subtree.
     if (old && reusable && sameData(old.data, item)) {
       rows.set(id, old);
+      stores.push(old.store);
       continue;
     }
     let store = old?.store;
@@ -178,7 +187,8 @@ function prepareNode(plan: Plan, data: Values, scopes: PreparedScope[], previous
     else if (prior.state !== repeat.state) store = reviseStore(store, prior.state, structuredClone(repeat.state));
     if (old) validateRecord(repeat.template, "state", { state: store.getState(), data: item }, `${repeat.path}[${id}]`);
     store = prepareScope(store, repeat.template, scopes);
-    rows.set(id, { store, data: item, tree: prepareNode(repeat.template, item, scopes, old?.tree) });
+    stores.push(store);
+    rows.set(id, { store, data: item, tree: prepareNode(repeat.template, item, scopes, stores, old?.tree) });
   }
   return { plan, children, rows };
 }
@@ -191,6 +201,7 @@ type Frame = {
   components: UnfolViewProps["components"];
   actions: UnfolViewProps["actions"];
   scopes: PreparedScope[];
+  stores: Store[];
 };
 
 function prepareView(props: UnfolViewProps, previous?: Frame): Frame {
@@ -215,10 +226,12 @@ function prepareView(props: UnfolViewProps, previous?: Frame): Frame {
   const priorTree = previous?.view.generation === view.generation &&
     nodeIdentity(previous.tree.plan.node, 0) === nodeIdentity(plan.node, 0) ? previous.tree : undefined;
   const scopes: PreparedScope[] = [];
+  const stores: Store[] = [];
   const store = prepareScope(view.store, plan, scopes);
   if (store !== view.store) view = { ...view, store };
-  const tree = prepareNode(plan, data, scopes, priorTree);
-  return { view, tree, actions, components, inputData, data, scopes };
+  stores.push(store);
+  const tree = prepareNode(plan, data, scopes, stores, priorTree);
+  return { view, tree, actions, components, inputData, data, scopes, stores };
 }
 
 type Rejection = { error: unknown };
@@ -300,9 +313,9 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     });
   }
   private activate(frame?: Frame) {
-    for (const { store } of this.active?.scopes ?? []) store.lifetime.current = null;
+    for (const store of this.active?.stores ?? []) store.lifetime.current = null;
     this.active = frame;
-    for (const { store } of frame?.scopes ?? []) {
+    for (const store of frame?.stores ?? []) {
       function writeStatus(slot: string, value: string) {
         const state = store.getState();
         if (Object.hasOwn(state, slot) && typeof state[slot] === "string") store.writeStatus(slot, value);

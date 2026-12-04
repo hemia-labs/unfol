@@ -155,6 +155,32 @@ export class ActionTracker {
         attempt.statusRemoved = true;
       } else this.attempts.delete(slot);
     }
+    this.trimRetired();
+  }
+
+  private isLive(attempt: Attempt): boolean {
+    return attempt.event !== undefined && this.assignedSlots?.get(attempt.event) !== undefined;
+  }
+
+  private forget(attempt: Attempt): void {
+    if (this.attempts.get(attempt.slot) === attempt) this.attempts.delete(attempt.slot);
+    for (const [event, value] of this.displaced) if (value === attempt) this.displaced.delete(event);
+  }
+
+  private trimRetired(): void {
+    if (!this.assignedSlots) return;
+    const retired = new Set<Attempt>();
+    for (const attempt of this.attempts.values()) if (!this.isLive(attempt)) retired.add(attempt);
+    for (const attempt of this.displaced.values()) if (!this.isLive(attempt)) retired.add(attempt);
+    if (retired.size <= MAX_RETIRED_RECEIPTS) return;
+    const removable = [...retired]
+      .filter(attempt => attempt.status !== "pending")
+      .sort((a, b) => (a.receipt?.submission.order ?? 0) - (b.receipt?.submission.order ?? 0));
+    for (const attempt of removable) {
+      if (retired.size <= MAX_RETIRED_RECEIPTS) break;
+      this.forget(attempt);
+      retired.delete(attempt);
+    }
   }
 
   private lostSlot(attempt: Attempt): boolean {

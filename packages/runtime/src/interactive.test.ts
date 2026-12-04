@@ -1124,6 +1124,37 @@ it("keeps a mount-only host and its Save action in sync across a failed data pat
   expect(save).toHaveBeenLastCalledWith({ order: "C", draft: "keep draft" }, view);
 });
 
+it("retries a confirmed action status after its render fails", async () => {
+  let fail = true;
+  let rejected = 0;
+  const Status = defineComponent({ props: { text: { type: "string" } }, mount({ props }) {
+    const element = document.createElement("output");
+    const update = (next: Record<string, unknown>) => {
+      if (fail && next.text === "success") {
+        rejected++;
+        throw new Error("Success render failed");
+      }
+      element.textContent = String(next.text);
+    };
+    update(props);
+    return { element, update };
+  } });
+  const save = vi.fn(async () => {});
+  const host = document.body.appendChild(document.createElement("div"));
+  const view = createUnfol({ components: { Stack, Button, Status }, actions: { save } }).mount(host, {
+    schemaVersion: "1.2", state: { saving: "idle" }, root: { type: "Stack", children: [
+      { id: "status", type: "Status", bind: { text: "state.saving" } },
+      { id: "save", type: "Button", props: { text: "Save" }, on: { press: { action: "save", status: "saving" } } },
+    ] },
+  });
+  host.querySelector("button")!.click();
+  await vi.waitFor(() => expect(rejected).toBe(2));
+  expect(host.querySelector("output")!.textContent).toBe("pending");
+  fail = false;
+  view.updateData({});
+  expect(host.querySelector("output")!.textContent).toBe("success");
+});
+
 it("preserves the caret while typing into a mount-only input", () => {
   const Field = defineComponent({ props: { value: { type: "string", editable: true } }, mount({ props, writeBinding }) {
     const element = document.createElement("input");

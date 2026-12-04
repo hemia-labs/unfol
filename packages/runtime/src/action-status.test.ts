@@ -516,3 +516,20 @@ it("bounds receipts displaced by replaced editors", async () => {
   const displaced = (tracker as unknown as { displaced: Map<string, unknown> }).displaced;
   expect(displaced.size).toBeLessThanOrEqual(64);
 });
+
+it("bounds receipts when both the event and the status field are replaced", async () => {
+  const tracker = new ActionTracker();
+  for (let index = 0; index < 200; index++) {
+    const slot = `saving-${index}`;
+    await tracker.run(slot, "save", { index }, vi.fn(), vi.fn(), `event-${index}`);
+    const next = `saving-${index + 1}`;
+    const revision = tracker.prepareRevision({ [next]: "idle" }, () => new Map([[`event-${index + 1}`, next]]));
+    revision.commit(revision.state);
+  }
+  const internals = tracker as unknown as {
+    attempts: Map<string, unknown>;
+    displaced: Map<string, unknown>;
+  };
+  const retained = new Set([...internals.attempts.values(), ...internals.displaced.values()]);
+  expect(retained.size).toBeLessThanOrEqual(65);
+});
