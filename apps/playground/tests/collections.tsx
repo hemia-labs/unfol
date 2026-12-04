@@ -1,4 +1,4 @@
-import { Suspense, useLayoutEffect, useRef, useState } from "react";
+import { Activity, Suspense, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { UnfolView, defineReactComponent, type ReactActionHandler, type ReactComponentContext } from "@unfol/react";
 import { createUnfol, defineComponent, type ActionContext, type ActionHandler, type UISpec } from "@unfol/runtime";
@@ -201,9 +201,11 @@ function SuspenseHost({ spec, data, unmount }: { spec: UISpec; data: Record<stri
     show: () => { suspension.current!.resolve(); setSuspended(false); },
     unmount,
   };
+  const view = <UnfolView catalog={catalog} onError={invalid} onInvalidSpec={invalid} spec={spec} components={components} actions={{ commit: reactCommitAction }} data={data} />;
+  if (mode.has("activity")) return <Activity mode={suspended ? "hidden" : "visible"}>{view}</Activity>;
   return <Suspense fallback={<p role="status">Loading view…</p>}>
     {suspended && <Suspender promise={suspension.current.promise} />}
-    <UnfolView catalog={catalog} onError={invalid} onInvalidSpec={invalid} spec={spec} components={components} actions={{ commit: reactCommitAction }} data={data} />
+    {view}
   </Suspense>;
 }
 
@@ -243,6 +245,11 @@ async function commit(args: Record<string, unknown>, context?: ActionContext) {
       (window as unknown as { suspenseAborted?: boolean }).suspenseAborted = true;
     });
   }
+  if (mode.has("lateReject")) {
+    return new Promise<void>((_, reject) => {
+      (window as unknown as { rejectSave?: (error: Error) => void }).rejectSave = error => reject(error);
+    });
+  }
   const body = JSON.stringify(args, (_key, value) => value instanceof Map ? Object.fromEntries(value) : value);
   if (mode.has("network")) {
     const response = await fetch("/fixture/change", {
@@ -252,6 +259,7 @@ async function commit(args: Record<string, unknown>, context?: ActionContext) {
     if (!response.ok) throw new Error("Save failed.");
   }
   receipt.textContent = body;
+  if (mode.has("suspense")) (window as unknown as { suspenseSaved?: boolean }).suspenseSaved = true;
 }
 let records = [{ code: 1, customer: { name: "First" } }, { code: 2, customer: { name: "Second" } }];
 let revise: (next: UISpec, data: Record<string, unknown>) => void;
@@ -336,6 +344,7 @@ if (mode.has("native")) {
   revise = (next, data) => { current = next; render(data); };
   reverse.onclick = () => { records = [...records].reverse(); render(); };
   render();
+  (window as unknown as { unmountView: () => void }).unmountView = () => root.unmount();
   if (mode.has("suspense")) {
     (window as unknown as { suspense: SuspenseControl }).suspense = {
       hide: () => suspenseControl!.hide(),

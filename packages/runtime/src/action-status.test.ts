@@ -994,3 +994,43 @@ it("keeps event associations when a non-retryable replacement reuses the signatu
   expect(keys).toHaveLength(2);
   expect(publish).toHaveBeenLastCalledWith("success", "alternate");
 });
+
+it("does not resurrect an event association retired during a non-retryable submission", async () => {
+  const tracker = new ActionTracker();
+  const publish = vi.fn();
+  const recent = Array.from({ length: 64 }, (_, index) => `recent-${index}`);
+  const recentSlots = new Map(recent.map((event, index) => [event, `saving-${index}`] as const));
+  const state = { savingA: "idle", ...Object.fromEntries(recent.map((_, index) => [`saving-${index}`, "idle"])) };
+  const revise = (nextState: Record<string, unknown>, nextSlots: ReadonlyMap<string, string>) => {
+    const revision = tracker.prepareRevision(nextState, () => nextSlots);
+    revision.commit(revision.state);
+  };
+  revise(state, new Map([["A", "savingA"], ["B", "savingA"], ...recentSlots]));
+
+  let finish!: () => void;
+  const submit = vi.fn<(context: ActionContext) => Promise<void>>()
+    .mockRejectedValueOnce(new Error("Lost response"))
+    .mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+  const send = (event: string) => tracker.run("savingA", "save", { id: 1 }, submit, publish, event, { retryable: false });
+
+  await expect(send("A")).rejects.toThrow("Lost response");
+  const pending = send("B");
+  revise(state, new Map([["B", "savingA"], ...recentSlots]));
+  for (const [index, event] of recent.entries()) {
+    await tracker.run(`saving-${index}`, "save", { id: event }, vi.fn(), publish, event);
+  }
+  revise({ savingA: "idle" }, new Map([["B", "savingA"]]));
+  finish();
+  await pending;
+
+  const internals = tracker as unknown as {
+    attempts: Map<string, { receipt?: { events: Set<string> } }>;
+    displaced: Map<string, { receipt?: { events: Set<string> } }>;
+  };
+  const events = new Set<string>();
+  for (const attempt of [...internals.attempts.values(), ...internals.displaced.values()]) {
+    for (const event of attempt.receipt?.events ?? []) events.add(event);
+  }
+  expect(events.has("B")).toBe(true);
+  expect(events.has("A")).toBe(false);
+});

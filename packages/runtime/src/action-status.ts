@@ -494,8 +494,12 @@ export class ActionTracker {
     } finally {
       attempt.controller = undefined;
       // Only the latest write that may have committed can reuse its receipt.
+      // Re-read the retained associations now: trimming during the await must
+      // not resurrect an event that already left the retirement budget.
       if (invoked && attempt.status !== "conflict" && attempt.receipt?.submission !== submission) {
-        attempt.receipt = { submission, events: new Set(events) };
+        const retained = new Set(signatureMatch ? attempt.receipt?.events : undefined);
+        if (event !== undefined) retained.add(event);
+        attempt.receipt = { submission, events: retained };
       }
       if (attempt.receipt) attempt.event = attempt.receipt.events.values().next().value;
       this.version++;

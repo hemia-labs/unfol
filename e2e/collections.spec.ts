@@ -940,8 +940,10 @@ for (const renderer of ["native", "react"]) {
     expect(keys).toHaveLength(2);
 
     await field.press("Control+F5");
+    const alternate = page.locator('[data-slot="alternateStatus"]').first();
+    await expect(alternate).toHaveText("idle");
     await retry.click();
-    await page.waitForTimeout(150);
+    await expect(alternate).toHaveText("success");
     expect(keys).toHaveLength(2);
     expect(writes.size).toBe(2);
     await expect(page.locator("output")).toHaveText(JSON.stringify({ id: 1, text: "approved" }));
@@ -966,12 +968,13 @@ test("React does not cancel a save when Suspense hides the view", async ({ page 
 
   await page.evaluate(() => (window as unknown as { suspense: { hide(): void } }).suspense.hide());
   await expect(page.getByText("Loading view…")).toBeVisible();
-  await page.waitForTimeout(100);
   expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
 
   // The write finishes while the view is hidden and must appear when it returns.
   release();
-  await page.waitForTimeout(100);
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseSaved?: boolean }).suspenseSaved ?? false)).toBe(true);
+  await expect(page.getByText("Loading view…")).toBeVisible();
   await page.evaluate(() => (window as unknown as { suspense: { show(): void } }).suspense.show());
   await expect(page.getByText("Loading view…")).toBeHidden();
   await expect(status).toHaveText("success");
@@ -989,6 +992,59 @@ test("React cancels a pending save when the view is actually unmounted", async (
   await page.getByRole("textbox", { name: "First" }).fill("approved");
   await page.getByRole("button", { name: "Save" }).first().click();
   await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { suspense: { unmount(): void } }).suspense.unmount());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
+test("React cancels a pending save when a hidden view is unmounted", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { suspense: { hide(): void } }).suspense.hide());
+  await expect(page.getByText("Loading view…")).toBeVisible();
+  await page.evaluate(() => (window as unknown as { suspense: { unmount(): void } }).suspense.unmount());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
+test("React does not report action errors after unmounting the view", async ({ page }) => {
+  await page.goto("/tests/collections.html?react&lateReject");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => {
+    const fixture = window as unknown as { unmountView(): void; rejectSave(error: Error): void };
+    fixture.unmountView();
+    fixture.rejectSave(new Error("late rejection"));
+  });
+  await page.waitForTimeout(50);
+  await expect(page.getByRole("alert")).toBeEmpty();
+});
+
+test("React cancels a pending save when a hidden Activity view is unmounted", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&activity");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { suspense: { hide(): void } }).suspense.hide());
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
   await page.evaluate(() => (window as unknown as { suspense: { unmount(): void } }).suspense.unmount());
   await expect.poll(() => page.evaluate(() =>
     (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);

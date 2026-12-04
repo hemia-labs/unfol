@@ -289,12 +289,38 @@ type BoundaryProps = Pick<UnfolViewProps, "onError"> & {
   onRetry(accepted: Frame): void;
 };
 
-type BoundaryState = { failure: Rejection | null; accepted: Frame | null };
+type BoundaryState = { failure: Rejection | null; accepted: Frame | null; markerReady: boolean };
+
+type MarkerWatch = { onRemove(): void };
+const markerWatches = new WeakMap<Document, { observer: MutationObserver; markers: Map<Element, MarkerWatch> }>();
+
+function watchMarkerRemoval(element: Element, onRemove: () => void): void {
+  const owner = element.ownerDocument;
+  let state = markerWatches.get(owner);
+  if (!state) {
+    const markers = new Map<Element, MarkerWatch>();
+    const observer = new MutationObserver(() => {
+      for (const [marker, entry] of markers) {
+        if (marker.isConnected) continue;
+        markers.delete(marker);
+        entry.onRemove();
+      }
+      if (!markers.size) {
+        observer.disconnect();
+        markerWatches.delete(owner);
+      }
+    });
+    observer.observe(owner, { childList: true, subtree: true });
+    state = { observer, markers };
+    markerWatches.set(owner, state);
+  }
+  state.markers.set(element, { onRemove });
+}
 
 class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
-  state: BoundaryState = { failure: null, accepted: null };
+  state: BoundaryState = { failure: null, accepted: null, markerReady: false };
   private active?: Frame;
-  private marker?: HTMLSpanElement;
+  private marker?: HTMLTemplateElement;
 
   static getDerivedStateFromError(error: unknown) { return { failure: { error } }; }
   componentDidCatch(error: unknown) {
@@ -338,20 +364,31 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     }
   }
   shouldComponentUpdate(next: BoundaryProps, state: BoundaryState) {
-    return next.frame !== this.props.frame || next.onError !== this.props.onError || state.failure !== this.state.failure;
+    return next.frame !== this.props.frame || next.onError !== this.props.onError ||
+      state.failure !== this.state.failure || state.markerReady !== this.state.markerReady;
   }
-  componentDidMount() { this.confirmFrame(); }
+  componentDidMount() {
+    this.confirmFrame();
+    // Add the removal marker after hydration, when the catalog's DOM is settled.
+    if (!this.state.markerReady) this.setState({ markerReady: true });
+  }
   componentWillUnmount() {
-    const frame = this.active;
-    const marker = this.marker;
-    if (!frame) return;
     // React hides Suspense and Activity content by unmounting its effects while
-    // keeping its DOM and state. Cancel only after the tree is actually detached.
-    setTimeout(() => {
-      if (this.active !== frame || marker?.isConnected) return;
-      this.activate(undefined);
-    }, 0);
+    // keeping its DOM and state. Keep status writes for a temporary hide, but stop
+    // reporting host errors immediately in case this is a real removal.
+    for (const store of this.active?.stores ?? []) {
+      const current = store.lifetime.current;
+      if (current) store.lifetime.current = { writeStatus: current.writeStatus, onError: () => {} };
+    }
   }
+  private attachMarker = (element: HTMLTemplateElement | null) => {
+    if (!element) return;
+    this.marker = element;
+    watchMarkerRemoval(element, () => {
+      if (this.marker !== element || element.isConnected) return;
+      this.activate(undefined);
+    });
+  };
   getSnapshotBeforeUpdate(previous: BoundaryProps) {
     return previous.frame.view.input !== this.props.frame.view.input ? captureFocus(document) : null;
   }
@@ -368,9 +405,9 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       frame = accepted;
     }
     return <>
-      <span ref={element => { if (element) this.marker = element; }} hidden />
       <RenderScope key={frame.view.generation} store={frame.view.store} tree={frame.tree}
         data={frame.data} actions={frame.actions} copyValues={frame.view.copyValues} />
+      {this.state.markerReady && <template ref={this.attachMarker} />}
     </>;
   }
 }
