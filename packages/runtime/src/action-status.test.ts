@@ -827,3 +827,41 @@ it("preserves a pending event retirement date until it settles", async () => {
   await tracker.run("saving-0", "save", { id: 0 }, submits, publish, others[0]!);
   expect(submits).toHaveBeenCalledTimes(64);
 });
+
+it("keeps the 64 most recently retired keys while retrying a lost response", async () => {
+  const tracker = new ActionTracker();
+  const publish = vi.fn();
+  const recentSlots = new Map(Array.from({ length: 64 }, (_, index) => [`recent-${index}`, `saving-${index}`] as const));
+  const allSlots = new Map([["A", "savingA"], ...recentSlots]);
+  const recentState = Object.fromEntries(Array.from(recentSlots.values(), slot => [slot, "idle"]));
+  const allState = { ...recentState, savingA: "idle" };
+  const revise = (state: Record<string, unknown>, slots: ReadonlyMap<string, string>) => {
+    const revision = tracker.prepareRevision(state, () => slots);
+    revision.commit(revision.state);
+  };
+
+  let finishRetry!: () => void;
+  const submitA = vi.fn<(context: ActionContext) => Promise<void>>()
+    .mockRejectedValueOnce(new Error("Lost response"))
+    .mockImplementationOnce(() => new Promise<void>(resolve => { finishRetry = resolve; }))
+    .mockResolvedValue(undefined);
+  const sendA = () => tracker.run("savingA", "save", { id: "A" }, submitA, publish, "A");
+  revise(allState, allSlots);
+  await expect(sendA()).rejects.toThrow("Lost response");
+  const retry = sendA();
+  expect(submitA.mock.calls[1]).toEqual(submitA.mock.calls[0]);
+
+  const submitRecent = vi.fn<(context: ActionContext) => void>();
+  for (const [event, slot] of recentSlots) await tracker.run(slot, "save", { id: event }, submitRecent, publish, event);
+  revise(recentState, recentSlots);
+  revise({}, new Map());
+  finishRetry();
+  await retry;
+
+  revise(allState, allSlots);
+  for (const [event, slot] of recentSlots) await tracker.run(slot, "save", { id: event }, submitRecent, publish, event);
+  expect(submitRecent).toHaveBeenCalledTimes(64);
+  await sendA();
+  expect(submitA).toHaveBeenCalledTimes(3);
+  expect(submitA.mock.calls[2]).not.toEqual(submitA.mock.calls[0]);
+});

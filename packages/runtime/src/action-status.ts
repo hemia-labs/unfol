@@ -210,25 +210,18 @@ export class ActionTracker {
     }
     const retired = entries.filter(entry => !entry.live)
       .sort((a, b) => a.retiredAt - b.retiredAt);
-    const protectedEvents = new Set<string>();
-    for (const attempt of attempts) {
-      if (attempt.status === "pending" && attempt.event !== undefined) protectedEvents.add(attempt.event);
-    }
     const keep = new Set(entries.filter(entry => entry.live).map(entry => entry.event));
     let retiredKept = 0;
-    // Pending submissions keep their identity even when their receipt only
-    // contains older events.
-    for (const entry of retired) {
-      if (!protectedEvents.has(entry.event) || keep.has(entry.event)) continue;
-      keep.add(entry.event);
-      retiredKept++;
-    }
     // Keep the most recently retired associations up to the scope-wide budget.
     for (let index = retired.length - 1; index >= 0 && retiredKept < MAX_RETIRED_RECEIPTS; index--) {
       const entry = retired[index]!;
       if (keep.has(entry.event)) continue;
       keep.add(entry.event);
       retiredKept++;
+    }
+    // Pending retries can keep older receipts until they settle.
+    for (const attempt of attempts) {
+      if (attempt.status === "pending" && attempt.event !== undefined) keep.add(attempt.event);
     }
     for (const attempt of attempts) {
       const receipt = attempt.receipt;
