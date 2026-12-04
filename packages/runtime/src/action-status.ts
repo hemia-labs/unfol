@@ -178,13 +178,6 @@ export class ActionTracker {
     }
   }
 
-  hasPendingCancellable(): boolean {
-    for (const attempt of new Set([...this.attempts.values(), ...this.displaced.values()])) {
-      if (attempt.status === "pending" && attempt.cancellable) return true;
-    }
-    return false;
-  }
-
   private recordRetirements(previous: ReadonlyMap<string, string> | undefined, next: ReadonlyMap<string, string>): void {
     const events = new Set<string>(this.retirements.keys());
     for (const event of previous?.keys() ?? []) events.add(event);

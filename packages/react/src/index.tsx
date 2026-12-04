@@ -53,13 +53,19 @@ type ActionLifetime = {
   tracker: ActionTracker;
   current: ActiveActions | null;
   arm?: () => void;
-  watch?: () => void;
-  idle?: () => void;
+  start?: () => void;
+  finish?: () => void;
 };
 
 function hasCancellableAction(actions: UnfolViewProps["actions"]): boolean {
   return !!actions && Object.values(actions).some(action =>
     typeof action === "object" && action !== null && action.cancellable === true);
+}
+
+function reactRootFor(node: Node): Node | undefined {
+  for (let cursor: Node | null = node; cursor; cursor = cursor.parentNode) {
+    if (Object.keys(cursor).some(key => key.startsWith("__reactContainer$"))) return cursor;
+  }
 }
 
 function createState(initial: Values, lifetime: ActionLifetime = { tracker: new ActionTracker(), current: null }) {
@@ -310,6 +316,8 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   private hidden = false;
   private wantMarker = false;
   private wantWatch = false;
+  private pendingCancellable = new Map<ActionLifetime, number>();
+  private pendingTotal = 0;
 
   static getDerivedStateFromError(error: unknown) { return { failure: { error } }; }
   componentDidCatch(error: unknown) {
@@ -337,15 +345,19 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     });
   }
   private activate(frame?: Frame) {
-    const nextTrackers = new Set((frame?.stores ?? []).map(store => store.lifetime.tracker));
+    const nextLifetimes = new Set((frame?.stores ?? []).map(store => store.lifetime));
     for (const store of this.active?.stores ?? []) {
       store.lifetime.current = null;
-      if (!nextTrackers.has(store.lifetime.tracker)) {
+      if (!nextLifetimes.has(store.lifetime)) {
         // Disposed views and removed keyed rows cancel host work they declared cancellable.
-        store.lifetime.arm = undefined;
-        store.lifetime.watch = undefined;
-        store.lifetime.idle = undefined;
-        store.lifetime.tracker.abort();
+        const lifetime = store.lifetime;
+        const pending = this.pendingCancellable.get(lifetime) ?? 0;
+        this.pendingTotal -= pending;
+        this.pendingCancellable.delete(lifetime);
+        lifetime.arm = undefined;
+        lifetime.start = undefined;
+        lifetime.finish = undefined;
+        lifetime.tracker.abort();
       }
     }
     this.active = frame;
@@ -354,9 +366,12 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       this.watched = undefined;
       this.wantMarker = false;
       this.wantWatch = false;
+      this.pendingCancellable.clear();
+      this.pendingTotal = 0;
     }
     const report = this.props.onError;
     for (const store of frame?.stores ?? []) {
+      const lifetime = store.lifetime;
       function writeStatus(slot: string, value: string) {
         const state = store.getState();
         if (Object.hasOwn(state, slot) && typeof state[slot] === "string") store.writeStatus(slot, value);
@@ -366,7 +381,8 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       const onError = report ? (error: unknown, context: { action: string }) => {
         setTimeout(() => {
           const removed = this.hidden && (!this.marker || (!this.marker.isConnected && this.marker.parentNode === null));
-          if (!this.active?.stores.includes(store) || removed) return;
+          const active = this.active?.stores.some(candidate => candidate.lifetime === lifetime);
+          if (!active || removed) return;
           try {
             this.props.onError?.(error, context);
           } catch (hostError) {
@@ -375,11 +391,11 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
         }, 0);
       } : undefined;
       store.lifetime.current = { onError, writeStatus };
-      store.lifetime.arm = () => this.ensureMarker();
-      store.lifetime.watch = () => this.ensureWatched();
-      store.lifetime.idle = () => this.idle();
+      lifetime.arm = () => this.ensureMarker();
+      lifetime.start = () => this.startCancellable(lifetime);
+      lifetime.finish = () => this.finishCancellable(lifetime);
     }
-    if (frame) this.idle();
+    if (frame && !this.pendingTotal) this.stopWatching();
   }
   shouldComponentUpdate(next: BoundaryProps, state: BoundaryState) {
     return next.frame !== this.props.frame || next.onError !== this.props.onError ||
@@ -418,20 +434,29 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
         observer.disconnect();
         return;
       }
-      // A hidden tree is removed from React without another lifecycle call. A
-      // visible or hidden container can be moved without unmounting, so only a
-      // hidden marker removed from its parent counts as disposal.
-      if (this.hidden && !marker.isConnected && marker.parentNode === null) this.activate(undefined);
+      // React removes hidden trees without another lifecycle call. Observe the
+      // React root so a detached host container is not mistaken for removal.
+      if (this.hidden && !marker.isConnected) this.activate(undefined);
     });
     this.watched = observer;
-    const parent = marker.parentNode;
-    if (parent) observer.observe(parent, { childList: true });
-    const root = marker.getRootNode();
-    if (root instanceof Node) observer.observe(root, { childList: true, subtree: true });
+    const container = reactRootFor(marker);
+    const target = container ?? marker.parentNode ?? marker.getRootNode();
+    if (target instanceof Node) observer.observe(target, { childList: true, subtree: true });
   }
-  private idle() {
-    if (!this.active) return;
-    if (this.active.stores.some(store => store.lifetime.tracker.hasPendingCancellable())) return;
+  private startCancellable(lifetime: ActionLifetime) {
+    this.ensureWatched();
+    this.pendingCancellable.set(lifetime, (this.pendingCancellable.get(lifetime) ?? 0) + 1);
+    this.pendingTotal++;
+  }
+  private finishCancellable(lifetime: ActionLifetime) {
+    const pending = this.pendingCancellable.get(lifetime);
+    if (pending === undefined) return;
+    if (pending <= 1) this.pendingCancellable.delete(lifetime);
+    else this.pendingCancellable.set(lifetime, pending - 1);
+    this.pendingTotal--;
+    if (!this.pendingTotal) this.stopWatching();
+  }
+  private stopWatching() {
     this.watched?.disconnect();
     this.watched = undefined;
     this.wantWatch = false;
@@ -516,24 +541,25 @@ function RenderNode({ tree, state, scopePlan, store, data, actions, copyValues }
       const invocation = resolveAction(current.plan, event, { state: store.getState(), data: current.data }, current.actions);
       if (!invocation) return;
       const { name, action } = invocation;
+      let cancellable = false;
       try {
         const args = current.copyValues(invocation.args);
         const slot = invocation.status;
         const definition = typeof action === "function"
           ? { run: action, policy: { cancellable: false, retryable: true } }
           : { run: action.run.bind(action), policy: { cancellable: action.cancellable === true, retryable: action.retryable !== false } };
-        const cancellable = slot !== undefined && definition.policy.cancellable;
-        if (cancellable) store.lifetime.watch?.();
+        cancellable = slot !== undefined && definition.policy.cancellable;
+        if (cancellable) store.lifetime.start?.();
         else store.lifetime.arm?.();
         const result = slot ? store.lifetime.tracker.run(slot, name, args, context => definition.run(args, context),
           (status, slot) => store.lifetime.current?.writeStatus(slot, status), invocation.identity, definition.policy) : definition.run(args);
         if (result) {
           const settled = Promise.resolve(result).catch(error => reportError(store, error, name));
-          if (cancellable) void settled.finally(() => store.lifetime.idle?.());
+          if (cancellable) void settled.finally(() => store.lifetime.finish?.());
           else void settled;
-        }
+        } else if (cancellable) store.lifetime.finish?.();
       } catch (error) {
-        store.lifetime.idle?.();
+        if (cancellable) store.lifetime.finish?.();
         reportError(store, error, name);
       }
     },

@@ -1249,8 +1249,62 @@ test("React catches an exception thrown by the host onError callback", async ({ 
   await page.goto("/tests/collections.html?react&lateReject&throwingError");
   await page.getByRole("textbox", { name: "First" }).fill("approved");
   await page.getByRole("button", { name: "Save" }).first().click();
-  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  const status = page.getByRole("status", { name: "Save status" }).first();
+  await expect(status).toHaveText("pending");
   await page.evaluate(() => (window as unknown as { rejectSave(error: Error): void }).rejectSave(new Error("host failure")));
-  await page.waitForTimeout(50);
+  await expect(status).toHaveText("error");
+  await expect.poll(() => page.evaluate(() => (window as unknown as { onErrorCalls?: number }).onErrorCalls ?? 0)).toBe(1);
   expect(pageErrors).toEqual([]);
+});
+
+test("React cancels a pending save when an ancestor container is unmounted", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&nested");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { unmountView(): void }).unmountView());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
+test("React cancels a pending save when a hidden ancestor container is unmounted", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&nested&activity");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  const save = page.locator("button", { hasText: "Save" }).first();
+  await save.click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { suspense: { hide(): void } }).suspense.hide());
+  await expect(save).toBeAttached();
+  await expect(save).toBeHidden();
+  await page.evaluate(() => (window as unknown as { unmountView(): void }).unmountView());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
+test("React keeps a deferred row error across a state-schema revision", async ({ page }) => {
+  await page.goto("/tests/collections.html?react&lateReject");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => {
+    const fixture = window as unknown as { rejectSave(error: Error): void; addStateField(): void };
+    fixture.rejectSave(new Error("revision failure"));
+    fixture.addStateField();
+  });
+  await expect(page.getByRole("alert")).toContainText("revision failure");
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("error");
 });

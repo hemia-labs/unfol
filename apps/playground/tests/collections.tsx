@@ -202,10 +202,11 @@ function SuspenseHost({ spec, data, unmount }: { spec: UISpec; data: Record<stri
     unmount,
   };
   const view = <UnfolView catalog={catalog} onError={reactOnError} onInvalidSpec={invalid} spec={spec} components={components} actions={{ commit: reactCommitAction }} data={data} />;
-  if (mode.has("activity")) return <Activity mode={suspended ? "hidden" : "visible"}>{view}</Activity>;
+  const framed = mode.has("nested") ? <section>{view}</section> : view;
+  if (mode.has("activity")) return <Activity mode={suspended ? "hidden" : "visible"}>{framed}</Activity>;
   return <Suspense fallback={<p role="status">Loading view…</p>}>
     {suspended && <Suspender promise={suspension.current.promise} />}
-    {view}
+    {framed}
   </Suspense>;
 }
 
@@ -278,6 +279,8 @@ const invalid = (error: unknown) => {
   notice.textContent = error instanceof Error && "path" in error ? `${error.path}: ${error.message}` : String(error);
 };
 const reactOnError = (error: unknown) => {
+  const fixture = window as unknown as { onErrorCalls?: number };
+  fixture.onErrorCalls = (fixture.onErrorCalls ?? 0) + 1;
   if (mode.has("throwingError")) throw new Error("Host onError failed");
   invalid(error);
 };
@@ -350,15 +353,25 @@ if (mode.has("native")) {
 } else {
   const root = createRoot(target);
   let current = spec;
-  const render = (data: Record<string, unknown> = { queue: { records } }) => root.render(mode.has("suspense")
-    ? <SuspenseHost spec={current} data={data} unmount={() => root.unmount()} />
-    : <UnfolView catalog={catalog} onError={reactOnError} onInvalidSpec={invalid} spec={current} components={components} actions={{ commit: reactCommitAction }} data={data} />);
+  const render = (data: Record<string, unknown> = { queue: { records } }) => {
+    const view = <UnfolView catalog={catalog} onError={reactOnError} onInvalidSpec={invalid} spec={current} components={components} actions={{ commit: reactCommitAction }} data={data} />;
+    root.render(mode.has("suspense")
+      ? <SuspenseHost spec={current} data={data} unmount={() => root.unmount()} />
+      : mode.has("nested") ? <section>{view}</section> : view);
+  };
   revise = (next, data) => { current = next; render(data); };
   reverse.onclick = () => { records = [...records].reverse(); render(); };
   render();
   (window as unknown as { unmountView: () => void }).unmountView = () => root.unmount();
   (window as unknown as { removeFirstRow: () => void }).removeFirstRow = () => {
     records = records.slice(1);
+    render();
+  };
+  (window as unknown as { addStateField: () => void }).addStateField = () => {
+    const next = structuredClone(current);
+    const repeat = next.root.children?.[1]?.repeat;
+    if (repeat) repeat.state = { ...(repeat.state ?? {}), added: "new" };
+    current = next;
     render();
   };
   if (mode.has("suspense")) {
