@@ -397,8 +397,9 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   private portalTop?: Node;
   private watched?: MutationObserver;
   private destinationUnsubscribe?: () => void;
-  private contentUnsubscribe?: () => void;
+  private contentUnsubscribes: Array<() => void> = [];
   private wantMarker = false;
+  private markerWanted = false;
   private wantWatch = false;
   private pendingCancellable = new Map<ActionLifetime, number>();
   private pendingTotal = 0;
@@ -406,7 +407,8 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   private pendingActionTotal = 0;
   private pendingErrors = 0;
   private retainedActions = 0;
-  private contentAnchor?: Node;
+  private rootNodes: Node[] = [];
+  private hadRoots = false;
 
   static getDerivedStateFromError(error: unknown) { return { failure: { error } }; }
   componentDidCatch(error: unknown) {
@@ -460,6 +462,9 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       this.watched = undefined;
       this.stopDestinationWatch();
       this.marker = undefined;
+      this.markerWanted = false;
+      this.rootNodes = [];
+      this.hadRoots = false;
       this.wantMarker = false;
       this.wantWatch = false;
       this.pendingCancellable.clear();
@@ -514,7 +519,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   }
   componentDidMount() {
     this.confirmFrame();
-    this.refreshContentAnchor();
+    this.refreshRoots();
     if (this.wantMarker) this.ensureMarker();
     if (this.wantWatch) this.ensureWatched();
   }
@@ -537,7 +542,9 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       // static drops the marker and its watchers immediately.
       if (this.retainedActions > 0 || this.pendingActionTotal > 0 || this.pendingErrors > 0) return;
       this.marker = undefined;
-      this.contentAnchor = undefined;
+      this.markerWanted = false;
+      this.rootNodes = [];
+      this.hadRoots = false;
       this.stopWatching();
       return;
     }
@@ -547,7 +554,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     this.boundary = undefined;
     this.portalTop = undefined;
     this.resolveBoundary(element);
-    this.refreshContentAnchor();
+    this.refreshRoots();
     if (this.wantWatch) {
       this.watched?.disconnect();
       this.watched = undefined;
@@ -555,10 +562,27 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       this.ensureWatched();
     }
   };
-  private refreshContentAnchor() {
-    let node = this.marker?.previousElementSibling ?? null;
-    while (node && node.hasAttribute("data-unfol-marker")) node = node.previousElementSibling;
-    this.contentAnchor = node ?? undefined;
+  private belongsToBoundary(node: Node): boolean {
+    for (let fiber = fiberFor(node); fiber; fiber = fiber.return ?? undefined) {
+      if (fiber.stateNode === this) return true;
+    }
+    return false;
+  }
+  private viewRoots(): Node[] {
+    const marker = this.marker;
+    const parent = marker?.parentNode;
+    if (!marker || !parent) return [];
+    return [...parent.children].filter(element =>
+      element.tagName !== "TEMPLATE" &&
+      !element.hasAttribute("data-unfol-marker") &&
+      this.belongsToBoundary(element));
+  }
+  private refreshRoots(): boolean {
+    const previous = this.rootNodes;
+    const next = this.marker?.isConnected ? this.viewRoots() : previous;
+    this.rootNodes = next;
+    if (this.marker?.isConnected) this.hadRoots = next.length > 0;
+    return previous.length !== next.length || previous.some((node, index) => node !== next[index]);
   }
   private resolveBoundary(node: Node) {
     if (this.boundary) return;
@@ -587,18 +611,21 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   };
   private ensureMarker() {
     this.wantMarker = true;
-    if (this.marker) return;
+    if (this.marker || this.markerWanted) return;
+    this.markerWanted = true;
     if (!this.state.markerReady) this.setState({ markerReady: true });
     else this.forceUpdate();
   }
   private removedFromMountedParent() {
     const marker = this.marker;
-    const contentRemoved = !!this.contentAnchor && !this.contentAnchor.isConnected;
-    if (!marker || marker.isConnected) {
-      if (!contentRemoved) return false;
-      if (!this.boundary && marker) this.resolveBoundary(marker);
-      // The visible root is gone while the host boundary remains in place.
-      return !!this.boundary?.isConnected;
+    if (!marker) return false;
+    if (marker.isConnected) {
+      // React may replace the visible root in a legitimate render. Judge the
+      // current DOM: removal is only a loss of every previously present root
+      // that belongs to this view while the boundary itself stays in place.
+      if (this.hadRoots && (this.retainedActions > 0 || this.pendingActionTotal > 0) &&
+        this.viewRoots().length === 0) return true;
+      return false;
     }
     // A marker keeps its DOM parent inside a removed subtree. A connected
     // boundary means an ancestor inside it was removed; a detached boundary
@@ -638,21 +665,23 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       // unmount lifecycle. The shared observer only checks after a removal.
       if (this.active && this.removedFromMountedParent()) this.activate(undefined);
     };
+    this.refreshRoots();
     if (!this.destinationUnsubscribe) {
       this.destinationUnsubscribe = watchPortalDestination(this.boundary, { top: this.portalTop, check });
     }
-    const content = this.contentAnchor;
-    if (!this.contentUnsubscribe && content && content !== this.portalTop && content.parentNode === this.boundary) {
-      // A direct portal has no wrapper around the view, so its visible root is
-      // a sibling of the observed marker and needs its own destination watch.
-      this.contentUnsubscribe = watchPortalDestination(this.boundary, { top: content, check });
+    for (const root of this.viewRoots()) {
+      if (root !== this.portalTop && root.parentNode === this.boundary) {
+        // A direct portal has no wrapper around the view, so its visible root is
+        // a sibling of the observed marker and needs its own destination watch.
+        this.contentUnsubscribes.push(watchPortalDestination(this.boundary, { top: root, check }));
+      }
     }
   }
   private stopDestinationWatch() {
     this.destinationUnsubscribe?.();
     this.destinationUnsubscribe = undefined;
-    this.contentUnsubscribe?.();
-    this.contentUnsubscribe = undefined;
+    for (const unsubscribe of this.contentUnsubscribes) unsubscribe();
+    this.contentUnsubscribes = [];
   }
   private startCancellable(lifetime: ActionLifetime) {
     this.ensureWatched();
@@ -690,9 +719,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     return previous.frame.view.input !== this.props.frame.view.input ? captureFocus(document) : null;
   }
   componentDidUpdate(previous: BoundaryProps, _state: BoundaryState, restore: (() => void) | null) {
-    const previousAnchor = this.contentAnchor;
-    this.refreshContentAnchor();
-    if (this.watched && previousAnchor !== this.contentAnchor) {
+    if (this.refreshRoots() && this.watched) {
       this.stopDestinationWatch();
       this.ensureDestinationWatch();
     }

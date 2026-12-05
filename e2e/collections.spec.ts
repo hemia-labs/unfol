@@ -1725,6 +1725,65 @@ test("React suppresses a queued error after a static revision and unmount", asyn
   await expect(page.getByRole("alert")).toBeEmpty();
 });
 
+test("React keeps a save alive when a valid render swaps the root tag", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalDirect&tagSwap");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.locator("article")).toBeAttached();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+  release();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("success");
+});
+
+test("React reports a non-cancellable error after a valid root tag swap", async ({ page }) => {
+  await page.goto("/tests/collections.html?react&lateReject&tagSwap");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.locator("article")).toBeAttached();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { rejectSave(error: Error): void }).rejectSave(new Error("swap failure")));
+  await expect(page.getByRole("alert")).toContainText("swap failure");
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("error");
+});
+
+test("React ignores removal of a foreign sibling and of one view footer", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&footer");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { insertSiblingAside(): void }).insertSiblingAside());
+  await page.getByRole("textbox", { name: "First" }).fill("approved again");
+  await page.evaluate(() => (window as unknown as { removeForeignAside(): void }).removeForeignAside());
+  await page.evaluate(() => (window as unknown as { removeFooter(): void }).removeFooter());
+  await page.waitForTimeout(50);
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  release();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("success");
+});
+
+test("React requests the removal marker once for many action rows", async ({ page }) => {
+  await page.goto("/tests/collections.html?react&manyRows");
+  await expect(page.locator("template[data-unfol-marker]")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Save" })).toHaveCount(500);
+  const calls = await page.evaluate(() =>
+    (window as unknown as { markerSetStateCalls?: number }).markerSetStateCalls ?? 0);
+  expect(calls).toBeLessThanOrEqual(2);
+});
+
 test("React keeps a pending save when a portal destination is moved", async ({ page }) => {
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });

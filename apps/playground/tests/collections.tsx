@@ -1,4 +1,4 @@
-import { Activity, Suspense, useLayoutEffect, useRef, useState } from "react";
+import { Activity, Component, Suspense, useLayoutEffect, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { UnfolView, defineReactComponent, type ReactActionHandler, type ReactComponentContext } from "@unfol/react";
@@ -51,6 +51,34 @@ const collapsedSpec: UISpec = {
   root: {
     type: "Collapsible", props: { open: false },
     children: [{ type: "Commit", on: { press: { action: "commit", status: "saving" } } }],
+  },
+};
+const tagSwapSpec: UISpec = {
+  schemaVersion: "1.2",
+  id: "tag-swap",
+  catalogVersion: "forms/1",
+  state: { saving: "idle", draft: "" },
+  root: {
+    type: "TagSwap", bind: { state: "state.saving" },
+    children: [
+      { type: "Field", props: { label: "First" }, bind: { value: "state.draft" } },
+      { type: "Commit", on: { press: { action: "commit", status: "saving", args: { text: { from: "state.draft" } } } } },
+      { type: "Status", bind: { text: "state.saving" } },
+    ],
+  },
+};
+const footerSpec: UISpec = {
+  schemaVersion: "1.2",
+  id: "footer",
+  catalogVersion: "forms/1",
+  state: { saving: "idle", draft: "" },
+  root: {
+    type: "SplitView",
+    children: [
+      { type: "Field", props: { label: "First" }, bind: { value: "state.draft" } },
+      { type: "Commit", on: { press: { action: "commit", status: "saving", args: { text: { from: "state.draft" } } } } },
+      { type: "Status", bind: { text: "state.saving" } },
+    ],
   },
 };
 const props = { label: { type: "string" }, value: { type: "string", editable: true }, kind: { type: "string" } } as const;
@@ -244,6 +272,10 @@ const components = {
   Row: defineReactComponent({ events: ["press"], render: () => <li>Read only</li> }),
   Collapsible: defineReactComponent({ acceptsChildren: true, props: { open: { type: "boolean" } },
     render: ({ children, props }) => props.open === true ? <li>{children}</li> : <li>Summary</li> }),
+  TagSwap: defineReactComponent({ acceptsChildren: true, props: { state: { type: "string" } },
+    render: ({ children, props }) => props.state === "pending" ? <article>{children}</article> : <section>{children}</section> }),
+  SplitView: defineReactComponent({ acceptsChildren: true,
+    render: ({ children }) => <><section>{children}</section><aside data-testid="view-footer">Footer</aside></> }),
   Group: defineReactComponent({ acceptsChildren: true, props: { wrapper: { type: "string" } }, render: ({ children, props }) => {
     if (props.wrapper === "collapsed") return <article aria-label="Collapsed form" />;
     return props.wrapper === "article" ? <article>{children}</article> : <div>{children}</div>;
@@ -304,7 +336,9 @@ async function commit(args: Record<string, unknown>, context?: ActionContext) {
   receipt.textContent = body;
   if (mode.has("suspense")) (window as unknown as { suspenseSaved?: boolean }).suspenseSaved = true;
 }
-let records = [{ code: 1, customer: { name: "First" } }, { code: 2, customer: { name: "Second" } }];
+let records = mode.has("manyRows")
+  ? Array.from({ length: 500 }, (_, index) => ({ code: index + 1, customer: { name: `Row ${index + 1}` } }))
+  : [{ code: 1, customer: { name: "First" } }, { code: 2, customer: { name: "Second" } }];
 let revise: (next: UISpec, data: Record<string, unknown>) => void;
 const notice = document.createElement("span");
 notice.setAttribute("role", "alert");
@@ -412,6 +446,18 @@ if (mode.has("native")) {
     ? target.appendChild(document.createElement("ul")) : undefined;
   const rootTarget = frame?.contentDocument?.body ?? shadowRoot ?? readOnlyList ?? target;
   const root = createRoot(rootTarget);
+  if (mode.has("manyRows")) {
+    const fixture = window as unknown as { markerSetStateCalls?: number };
+    fixture.markerSetStateCalls = 0;
+    const original = Component.prototype.setState;
+    Component.prototype.setState = function (this: Component<unknown, { markerReady?: boolean }>, partial: unknown, callback?: () => void) {
+      const value = typeof partial === "function"
+        ? (partial as (state: { markerReady?: boolean }) => { markerReady?: boolean } | null)({ markerReady: false })
+        : partial as { markerReady?: boolean } | null;
+      if (value?.markerReady === true) fixture.markerSetStateCalls = (fixture.markerSetStateCalls ?? 0) + 1;
+      return original.call(this, partial as never, callback);
+    } as typeof Component.prototype.setState;
+  }
   let portalTarget: HTMLElement | undefined = mode.has("portal")
     ? document.body.appendChild(document.createElement("aside"))
     : mode.has("portalBody") || mode.has("portalPair") || mode.has("portalDirect") ? document.body : undefined;
@@ -424,7 +470,9 @@ if (mode.has("native")) {
   }
   let current = mode.has("readonly") ? readOnlySpec
     : mode.has("switchStatic") ? switchingSpec
-    : mode.has("collapsed") ? collapsedSpec : spec;
+    : mode.has("collapsed") ? collapsedSpec
+    : mode.has("tagSwap") ? tagSwapSpec
+    : mode.has("footer") ? footerSpec : spec;
   let portalSection: HTMLElement | undefined;
   const render = (data: Record<string, unknown> = { queue: { records } }) => {
     const view = <UnfolView catalog={catalog} onError={reactOnError} onInvalidSpec={invalid} spec={current} components={components} actions={{ commit: reactCommitAction }} data={data} />;
@@ -438,7 +486,7 @@ if (mode.has("native")) {
     root.render(portalTarget
       ? mode.has("portalDirect")
         ? createPortal(portalContent, portalTarget)
-        : createPortal(<section key={mode.has("portalBody") ? records.length : undefined}
+        : createPortal(<section
             ref={node => { if (node) portalSection = node; }}>{portalContent}</section>, portalTarget)
       : content);
   };
@@ -472,6 +520,18 @@ if (mode.has("native")) {
     let node = marker?.previousElementSibling ?? null;
     while (node && node.hasAttribute("data-unfol-marker")) node = node.previousElementSibling;
     node?.remove();
+  };
+  (window as unknown as { removeFooter: () => void }).removeFooter = () => {
+    document.querySelector("[data-testid=view-footer]")?.remove();
+  };
+  (window as unknown as { insertSiblingAside: () => void }).insertSiblingAside = () => {
+    const marker = document.querySelector("template[data-unfol-marker]")!;
+    const aside = document.createElement("aside");
+    aside.setAttribute("data-testid", "foreign-aside");
+    marker.parentNode!.insertBefore(aside, marker);
+  };
+  (window as unknown as { removeForeignAside: () => void }).removeForeignAside = () => {
+    document.querySelector("[data-testid=foreign-aside]")?.remove();
   };
   (window as unknown as { removeAllRows: () => void }).removeAllRows = () => {
     records = [];
