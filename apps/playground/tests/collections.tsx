@@ -43,6 +43,16 @@ const switchingSpec: UISpec = {
   state: { saving: "idle" },
   root: { type: "Row", on: { press: { action: "commit", status: "saving" } } },
 };
+const collapsedSpec: UISpec = {
+  schemaVersion: "1.2",
+  id: "collapsed",
+  catalogVersion: "forms/1",
+  state: { saving: "idle" },
+  root: {
+    type: "Collapsible", props: { open: false },
+    children: [{ type: "Commit", on: { press: { action: "commit", status: "saving" } } }],
+  },
+};
 const props = { label: { type: "string" }, value: { type: "string", editable: true }, kind: { type: "string" } } as const;
 const formProps = { label: { type: "string" }, form: { type: "object", editable: true } } as const;
 const mode = new URLSearchParams(location.search);
@@ -232,6 +242,8 @@ const components = {
   BrokenWidget: defineReactComponent({ render: () => <BrokenWidget /> }),
   Filter: defineReactComponent({ render: () => <h2>Filter</h2> }),
   Row: defineReactComponent({ events: ["press"], render: () => <li>Read only</li> }),
+  Collapsible: defineReactComponent({ acceptsChildren: true, props: { open: { type: "boolean" } },
+    render: ({ children, props }) => props.open === true ? <li>{children}</li> : <li>Summary</li> }),
   Group: defineReactComponent({ acceptsChildren: true, props: { wrapper: { type: "string" } }, render: ({ children, props }) => {
     if (props.wrapper === "collapsed") return <article aria-label="Collapsed form" />;
     return props.wrapper === "article" ? <article>{children}</article> : <div>{children}</div>;
@@ -396,13 +408,13 @@ if (mode.has("native")) {
   if (frame) Object.assign(frame.style, { width: "480px", height: "320px" });
   const shadowRoot = mode.has("shadowRoot")
     ? target.appendChild(document.createElement("div")).attachShadow({ mode: "open" }) : undefined;
-  const readOnlyList = mode.has("readonly") || mode.has("switchStatic")
+  const readOnlyList = mode.has("readonly") || mode.has("switchStatic") || mode.has("collapsed")
     ? target.appendChild(document.createElement("ul")) : undefined;
   const rootTarget = frame?.contentDocument?.body ?? shadowRoot ?? readOnlyList ?? target;
   const root = createRoot(rootTarget);
   let portalTarget: HTMLElement | undefined = mode.has("portal")
     ? document.body.appendChild(document.createElement("aside"))
-    : mode.has("portalBody") || mode.has("portalPair") ? document.body : undefined;
+    : mode.has("portalBody") || mode.has("portalPair") || mode.has("portalDirect") ? document.body : undefined;
   if (mode.has("portalInRoot")) {
     const secondHost = document.body.appendChild(document.createElement("div"));
     const secondRoot = createRoot(secondHost);
@@ -410,7 +422,9 @@ if (mode.has("native")) {
       secondRoot.render(<div ref={node => { if (node) portalTarget = node; }} />);
     });
   }
-  let current = mode.has("readonly") ? readOnlySpec : mode.has("switchStatic") ? switchingSpec : spec;
+  let current = mode.has("readonly") ? readOnlySpec
+    : mode.has("switchStatic") ? switchingSpec
+    : mode.has("collapsed") ? collapsedSpec : spec;
   let portalSection: HTMLElement | undefined;
   const render = (data: Record<string, unknown> = { queue: { records } }) => {
     const view = <UnfolView catalog={catalog} onError={reactOnError} onInvalidSpec={invalid} spec={current} components={components} actions={{ commit: reactCommitAction }} data={data} />;
@@ -422,8 +436,10 @@ if (mode.has("native")) {
       <UnfolView catalog={catalog} onError={reactOnError} onInvalidSpec={invalid} spec={current} components={components} actions={{ commit: reactCommitAction }} data={{ queue: { records: records.slice(1, 2) } }} />
     </> : content;
     root.render(portalTarget
-      ? createPortal(<section key={mode.has("portalBody") ? records.length : undefined}
-          ref={node => { if (node) portalSection = node; }}>{portalContent}</section>, portalTarget)
+      ? mode.has("portalDirect")
+        ? createPortal(portalContent, portalTarget)
+        : createPortal(<section key={mode.has("portalBody") ? records.length : undefined}
+            ref={node => { if (node) portalSection = node; }}>{portalContent}</section>, portalTarget)
       : content);
   };
   revise = (next, data) => { current = next; render(data); };
@@ -450,6 +466,12 @@ if (mode.has("native")) {
   };
   (window as unknown as { removePortalTop: () => void }).removePortalTop = () => {
     portalSection?.remove();
+  };
+  (window as unknown as { removeVisibleRoot: () => void }).removeVisibleRoot = () => {
+    const marker = document.querySelector("template[data-unfol-marker]");
+    let node = marker?.previousElementSibling ?? null;
+    while (node && node.hasAttribute("data-unfol-marker")) node = node.previousElementSibling;
+    node?.remove();
   };
   (window as unknown as { removeAllRows: () => void }).removeAllRows = () => {
     records = [];

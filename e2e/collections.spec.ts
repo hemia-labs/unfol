@@ -1613,21 +1613,30 @@ test("React cancels every pending save in a shared portal", async ({ page }) => 
   release();
 });
 
-test("React observes a replaced portal marker after rows are repopulated", async ({ page }) => {
+test("React observes a replaced portal marker and cancels when its visible root is removed", async ({ page }) => {
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
   await page.route("**/fixture/change", async route => {
     await held;
     await route.fulfill({ status: 200, body: "{}" });
   });
-  await page.goto("/tests/collections.html?react&network&suspense&portalBody&activity");
+  await page.goto("/tests/collections.html?react&network&suspense&portalDirect");
+  await page.evaluate(() => {
+    const marker = document.querySelector("template[data-unfol-marker]")!;
+    marker.setAttribute("data-old-marker", "");
+    marker.previousElementSibling?.setAttribute("data-view-root", "kept");
+  });
   await page.evaluate(() => (window as unknown as { removeAllRows(): void }).removeAllRows());
   await expect(page.locator("template")).toHaveCount(0);
+  await expect(page.locator("[data-view-root=kept]")).toHaveCount(1);
   await page.evaluate(() => (window as unknown as { restoreRows(): void }).restoreRows());
+  await expect(page.locator("template[data-unfol-marker]")).toHaveCount(1);
+  await expect(page.locator("template[data-old-marker]")).toHaveCount(0);
+  await expect(page.locator("[data-view-root=kept]")).toHaveCount(1);
   await page.getByRole("textbox", { name: "First" }).fill("approved");
   await page.getByRole("button", { name: "Save" }).first().click();
   await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
-  await page.evaluate(() => (window as unknown as { removePortalTop(): void }).removePortalTop());
+  await page.evaluate(() => (window as unknown as { removeVisibleRoot(): void }).removeVisibleRoot());
   await expect.poll(() => page.evaluate(() =>
     (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
   release();
@@ -1640,10 +1649,13 @@ test("React cancels a replaced hidden portal after rows are repopulated", async 
     await held;
     await route.fulfill({ status: 200, body: "{}" });
   });
-  await page.goto("/tests/collections.html?react&network&suspense&portalBody&activity");
+  await page.goto("/tests/collections.html?react&network&suspense&portalDirect&activity");
+  await page.evaluate(() => (document.querySelector("template[data-unfol-marker]") as HTMLTemplateElement).setAttribute("data-old-marker", ""));
   await page.evaluate(() => (window as unknown as { removeAllRows(): void }).removeAllRows());
   await expect(page.locator("template")).toHaveCount(0);
   await page.evaluate(() => (window as unknown as { restoreRows(): void }).restoreRows());
+  await expect(page.locator("template[data-unfol-marker]")).toHaveCount(1);
+  await expect(page.locator("template[data-old-marker]")).toHaveCount(0);
   await page.getByRole("textbox", { name: "First" }).fill("approved");
   const save = page.locator("button", { hasText: "Save" }).first();
   await save.click();
@@ -1654,6 +1666,41 @@ test("React cancels a replaced hidden portal after rows are repopulated", async 
   await expect.poll(() => page.evaluate(() =>
     (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
   release();
+});
+
+test("React cancels a pending save when the visible view root is removed", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { removeVisibleRoot(): void }).removeVisibleRoot());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
+test("React suppresses a non-cancellable error after the visible view root is removed", async ({ page }) => {
+  await page.goto("/tests/collections.html?react&lateReject");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { removeVisibleRoot(): void }).removeVisibleRoot());
+  await page.evaluate(() => (window as unknown as { rejectSave(error: Error): void }).rejectSave(new Error("removed root failure")));
+  await page.waitForTimeout(50);
+  await expect(page.getByRole("alert")).toBeEmpty();
+});
+
+test("React keeps a collapsed action out of read-only DOM", async ({ page }) => {
+  await page.goto("/tests/collections.html?react&collapsed");
+  await expect(page.locator("li")).toHaveCount(1);
+  await expect(page.locator("li:last-child")).toHaveCount(1);
+  await expect(page.locator("template")).toHaveCount(0);
 });
 
 test("React suppresses a queued error after a static revision and unmount", async ({ page }) => {
