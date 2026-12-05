@@ -1845,18 +1845,33 @@ for (const mode of ["textSwap", "nullSwap"] as const) {
   });
 }
 
-test("React checks a shared portal root once per view after independent saves", async ({ page }) => {
+test("React checks a fragment root once after repeated saves", async ({ page }) => {
   await page.addInitScript(() => {
-    const descriptor = Object.getOwnPropertyDescriptor(Node.prototype, "isConnected")!;
-    const fixture = window as unknown as { rootReads?: number; countedNode?: Node };
-    fixture.rootReads = 0;
+    const fixture = window as unknown as { sectionReads?: number; observerCount?: number; observeCount?: number };
+    fixture.sectionReads = 0;
+    fixture.observerCount = 0;
+    fixture.observeCount = 0;
+    const connected = Object.getOwnPropertyDescriptor(Node.prototype, "isConnected")!;
     Object.defineProperty(Node.prototype, "isConnected", {
       configurable: true,
       get() {
-        if (this === fixture.countedNode) fixture.rootReads = (fixture.rootReads ?? 0) + 1;
-        return descriptor.get!.call(this);
+        if (this instanceof Element && this.tagName === "SECTION" && this.hasAttribute("data-testid")) {
+          fixture.sectionReads = (fixture.sectionReads ?? 0) + 1;
+        }
+        return connected.get!.call(this);
       },
     });
+    const Native = window.MutationObserver;
+    window.MutationObserver = class extends Native {
+      constructor(callback: MutationCallback) {
+        super(callback);
+        fixture.observerCount = (fixture.observerCount ?? 0) + 1;
+      }
+      observe(target: Node, options?: MutationObserverInit) {
+        fixture.observeCount = (fixture.observeCount ?? 0) + 1;
+        return super.observe(target, options);
+      }
+    } as unknown as typeof MutationObserver;
   });
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
@@ -1864,30 +1879,80 @@ test("React checks a shared portal root once per view after independent saves", 
     await held;
     await route.fulfill({ status: 200, body: "{}" });
   });
-  await page.goto("/tests/collections.html?react&network&suspense&portalDirect&manyRows");
-  const saves = page.getByRole("button", { name: "Save" });
-  for (let index = 0; index < 10; index++) {
-    await page.getByRole("textbox", { name: `Row ${index + 1}`, exact: true }).fill("approved");
-    await saves.nth(index).click();
-  }
-  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
-  const reads = await page.evaluate(async () => {
-    const fixture = window as unknown as { rootReads?: number; countedNode?: Node };
-    const marker = document.querySelector("template[data-unfol-marker]")!;
-    let root = marker.previousElementSibling as Node | null;
-    while (root instanceof Element && root.hasAttribute("data-unfol-marker")) {
-      root = root.previousElementSibling;
-    }
-    fixture.countedNode = root ?? undefined;
-    const before = fixture.rootReads ?? 0;
-    root instanceof Element ? root.remove() : root?.parentNode?.removeChild(root);
-    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-    return (fixture.rootReads ?? 0) - before;
+  await page.goto("/tests/collections.html?react&network&suspense&portalDirect&footer");
+  await page.evaluate(() => {
+    const fixture = window as unknown as { sectionReads?: number; observerCount?: number; observeCount?: number };
+    fixture.sectionReads = 0;
+    fixture.observerCount = 0;
+    fixture.observeCount = 0;
   });
-  expect(reads).toBeLessThanOrEqual(2);
-  await expect.poll(() => page.evaluate(() =>
-    (window as unknown as { abortCount?: number }).abortCount ?? 0)).toBe(10);
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  const save = page.getByRole("button", { name: "Save" }).first();
+  for (let index = 0; index < 10; index++) await save.click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  const during = await page.evaluate(() =>
+    window as unknown as { observerCount?: number; observeCount?: number });
+  expect(during.observerCount ?? 0).toBeLessThanOrEqual(2);
+  expect(during.observeCount ?? 0).toBeLessThanOrEqual(4);
+  const reads = await page.evaluate(async () => {
+    const fixture = window as unknown as { sectionReads?: number };
+    fixture.sectionReads = 0;
+    document.querySelector("[data-testid=view-footer]")?.remove();
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    return fixture.sectionReads ?? 0;
+  });
+  expect(reads).toBe(1);
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
   release();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("success");
+});
+
+test("React keeps a save alive when only the first fragment root is removed", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&footer");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { removeViewMain(): void }).removeViewMain());
+  await page.waitForTimeout(50);
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+  release();
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseSaved?: boolean }).suspenseSaved ?? false)).toBe(true);
+});
+
+test("React reports a non-cancellable error when only the first fragment root is removed", async ({ page }) => {
+  await page.goto("/tests/collections.html?react&lateReject&footer");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { removeViewMain(): void }).removeViewMain());
+  await page.evaluate(() => (window as unknown as { rejectSave(error: Error): void }).rejectSave(new Error("fragment failure")));
+  await expect(page.getByRole("alert")).toContainText("fragment failure");
+});
+
+test("React keeps a save alive when a shell around a nested portal is removed", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalOuter");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { removeOuterShell(): void }).removeOuterShell());
+  await page.waitForTimeout(50);
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+  await expect(page.getByRole("button", { name: "Save" }).first()).toBeVisible();
+  release();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("success");
 });
 
 test("React keeps a pending save when a portal destination is moved", async ({ page }) => {

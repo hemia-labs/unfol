@@ -95,6 +95,20 @@ const textSwapSpec: UISpec = {
     ],
   },
 };
+const portalOuterSpec: UISpec = {
+  schemaVersion: "1.2",
+  id: "portal-outer",
+  catalogVersion: "forms/1",
+  state: { saving: "idle", draft: "" },
+  root: {
+    type: "PortalOuter",
+    children: [
+      { type: "Field", props: { label: "First" }, bind: { value: "state.draft" } },
+      { type: "Commit", on: { press: { action: "commit", status: "saving", args: { text: { from: "state.draft" } } } } },
+      { type: "Status", bind: { text: "state.saving" } },
+    ],
+  },
+};
 const nullSwapSpec: UISpec = {
   schemaVersion: "1.2",
   id: "null-swap",
@@ -145,6 +159,8 @@ function statusText(props: Record<string, unknown>) {
   if (props.rejectIdle && props.text === "idle") throw new Error("Idle status render failed");
   return String(props.text);
 }
+const portalDest = document.createElement("div");
+portalDest.id = "inner-portal";
 const catalog = { version: "forms/2", compatibleVersions: ["forms/1"] };
 // The host can declare that an uncertain write must not reuse its key.
 const commitHandler: ActionHandler = (args, _view, context) => commit(args, context);
@@ -303,7 +319,12 @@ const components = {
   TagSwap: defineReactComponent({ acceptsChildren: true, props: { state: { type: "string" } },
     render: ({ children, props }) => props.state === "pending" ? <article>{children}</article> : <section>{children}</section> }),
   SplitView: defineReactComponent({ acceptsChildren: true,
-    render: ({ children }) => <><section>{children}</section><aside data-testid="view-footer">Footer</aside></> }),
+    render: ({ children }) => <><section data-testid="view-main">{children}</section><aside data-testid="view-footer">Footer</aside></> }),
+  PortalOuter: defineReactComponent({ acceptsChildren: true,
+    render: ({ children }) => {
+      if (!portalDest.isConnected) document.body.append(portalDest);
+      return <div data-testid="outer-shell"><p>Shell</p>{createPortal(children, portalDest)}</div>;
+    } }),
   TextSwap: defineReactComponent({ acceptsChildren: true, props: { state: { type: "string" } },
     render: ({ children, props }) => props.state === "pending" ? "Guardando…" : <section>{children}</section> }),
   NullSwap: defineReactComponent({ acceptsChildren: true, props: { state: { type: "string" } },
@@ -505,6 +526,7 @@ if (mode.has("native")) {
     : mode.has("collapsed") ? collapsedSpec
     : mode.has("tagSwap") ? tagSwapSpec
     : mode.has("textSwap") ? textSwapSpec
+    : mode.has("portalOuter") ? portalOuterSpec
     : mode.has("nullSwap") ? nullSwapSpec
     : mode.has("footer") ? footerSpec : spec;
   let portalSection: HTMLElement | undefined;
@@ -557,6 +579,12 @@ if (mode.has("native")) {
   };
   (window as unknown as { removeFooter: () => void }).removeFooter = () => {
     document.querySelector("[data-testid=view-footer]")?.remove();
+  };
+  (window as unknown as { removeViewMain: () => void }).removeViewMain = () => {
+    document.querySelector("[data-testid=view-main]")?.remove();
+  };
+  (window as unknown as { removeOuterShell: () => void }).removeOuterShell = () => {
+    document.querySelector("[data-testid=outer-shell]")?.remove();
   };
   (window as unknown as { insertSiblingAside: () => void }).insertSiblingAside = () => {
     const marker = document.querySelector("template[data-unfol-marker]")!;

@@ -600,22 +600,32 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
         return root.tag === 3 && root.stateNode?.current === root;
       }) ?? boundaryFiber;
     const roots: Node[] = [];
-    const stack: Fiber[] = [];
-    if (committed.child) stack.push(committed.child);
+    // Descend normally until the first host node on each branch, then only
+    // look for portals below it: sibling roots still count, descendants of a
+    // host root share its connectivity, and portal content lives elsewhere.
+    const stack: Array<{ fiber: Fiber; portalOnly: boolean }> = [];
+    if (committed.child) stack.push({ fiber: committed.child, portalOnly: false });
     while (stack.length) {
-      const fiber = stack.pop()!;
-      if (fiber.tag === 5 || fiber.tag === 6) {
-        // Stop at the first host node on each branch: descendants share its
-        // connectivity and cannot be roots of their own.
-        const node = fiber.stateNode as Node | null;
-        if (node && typeof node.nodeType === "number" && node !== marker &&
-          !(node instanceof Element && node.hasAttribute("data-unfol-marker"))) {
-          roots.push(node);
-        }
+      const { fiber, portalOnly } = stack.pop()!;
+      if (fiber.tag === 4) {
+        if (fiber.child) stack.push({ fiber: fiber.child, portalOnly: false });
+        if (fiber.sibling) stack.push({ fiber: fiber.sibling, portalOnly });
         continue;
       }
-      if (fiber.child) stack.push(fiber.child);
-      if (fiber.sibling) stack.push(fiber.sibling);
+      if (fiber.tag === 5 || fiber.tag === 6) {
+        if (!portalOnly) {
+          const node = fiber.stateNode as Node | null;
+          if (node && typeof node.nodeType === "number" && node !== marker &&
+            !(node instanceof Element && node.hasAttribute("data-unfol-marker"))) {
+            roots.push(node);
+          }
+        }
+        if (fiber.child) stack.push({ fiber: fiber.child, portalOnly: true });
+        if (fiber.sibling) stack.push({ fiber: fiber.sibling, portalOnly });
+        continue;
+      }
+      if (fiber.child) stack.push({ fiber: fiber.child, portalOnly });
+      if (fiber.sibling) stack.push({ fiber: fiber.sibling, portalOnly });
     }
     return roots;
   }
