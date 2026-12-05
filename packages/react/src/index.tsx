@@ -60,7 +60,6 @@ type ActionLifetime = {
 };
 
 const RetainAction = createContext<(() => () => void) | undefined>(undefined);
-const RootRefresh = createContext<(() => void) | undefined>(undefined);
 
 type Fiber = {
   tag?: number;
@@ -412,8 +411,9 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   private retainedActions = 0;
   private rootNodes: Node[] = [];
   private hadRoots = false;
-  private rootsScheduled = false;
   private watchedRootNodes?: Node[];
+  private portalContainers: Node[] = [];
+  private watchedContainers?: Node[];
 
   static getDerivedStateFromError(error: unknown) { return { failure: { error } }; }
   componentDidCatch(error: unknown) {
@@ -600,6 +600,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
         return root.tag === 3 && root.stateNode?.current === root;
       }) ?? boundaryFiber;
     const roots: Node[] = [];
+    const containers: Node[] = [];
     // Descend normally until the first host node on each branch, then only
     // look for portals below it: sibling roots still count, descendants of a
     // host root share its connectivity, and portal content lives elsewhere.
@@ -608,6 +609,10 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     while (stack.length) {
       const { fiber, portalOnly } = stack.pop()!;
       if (fiber.tag === 4) {
+        const container = fiber.stateNode?.containerInfo as Node | undefined;
+        if (container && typeof container.nodeType === "number" && !containers.includes(container)) {
+          containers.push(container);
+        }
         if (fiber.child) stack.push({ fiber: fiber.child, portalOnly: false });
         if (fiber.sibling) stack.push({ fiber: fiber.sibling, portalOnly });
         continue;
@@ -627,20 +632,9 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       if (fiber.child) stack.push({ fiber: fiber.child, portalOnly });
       if (fiber.sibling) stack.push({ fiber: fiber.sibling, portalOnly });
     }
+    this.portalContainers = containers;
     return roots;
   }
-  private scheduleRootRefresh = () => {
-    if (this.rootsScheduled || !this.pendingTotal) return;
-    this.rootsScheduled = true;
-    queueMicrotask(() => {
-      this.rootsScheduled = false;
-      if (!this.marker?.isConnected) return;
-      if (this.refreshRoots() && this.watched) {
-        this.stopDestinationWatch();
-        this.ensureDestinationWatch();
-      }
-    });
-  };
   private refreshRoots(): boolean {
     const previous = this.rootNodes;
     const next = this.marker?.isConnected ? this.intendedRoots() : previous;
@@ -741,20 +735,25 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     this.ensureDestinationWatch();
   }
   private ensureDestinationWatch() {
-    if (!this.portalTop || !this.boundary) return;
+    if (!this.boundary) return;
     if (this.watchedRootNodes === undefined) this.refreshRoots();
     const roots = this.rootNodes;
     const sameRoots = this.watchedRootNodes !== undefined &&
       this.watchedRootNodes.length === roots.length &&
       this.watchedRootNodes.every((node, index) => node === roots[index]);
-    if (this.destinationUnsubscribe && sameRoots) return;
+    const sameContainers = this.watchedContainers !== undefined &&
+      this.watchedContainers.length === this.portalContainers.length &&
+      this.watchedContainers.every((node, index) => node === this.portalContainers[index]);
+    if (this.destinationUnsubscribe && sameRoots && sameContainers) return;
     this.stopDestinationWatch();
     const check = () => {
       // A portal destination can remove the top node without invoking the
       // unmount lifecycle. The shared observer only checks after a removal.
       if (this.active && this.removedFromMountedParent()) this.activate(undefined);
     };
-    this.destinationUnsubscribe = watchPortalDestination(this.boundary, { top: this.portalTop, check });
+    if (this.portalTop) {
+      this.destinationUnsubscribe = watchPortalDestination(this.boundary, { top: this.portalTop, check });
+    }
     for (const root of roots) {
       if (root !== this.portalTop && root.parentNode === this.boundary) {
         // A direct portal has no wrapper around the view, so its visible root is
@@ -762,7 +761,20 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
         this.contentUnsubscribes.push(watchPortalDestination(this.boundary, { top: root, check }));
       }
     }
+    for (const container of this.portalContainers) {
+      if (container === this.boundary) continue;
+      for (const root of roots) {
+        if (root.parentNode === container) {
+          this.contentUnsubscribes.push(watchPortalDestination(container, { top: root, check }));
+        }
+      }
+      // Removing the destination itself is only visible to its parent.
+      if (container.parentNode) {
+        this.contentUnsubscribes.push(watchPortalDestination(container.parentNode, { top: container, check }));
+      }
+    }
     this.watchedRootNodes = [...roots];
+    this.watchedContainers = [...this.portalContainers];
   }
   private stopDestinationWatch() {
     this.destinationUnsubscribe?.();
@@ -770,6 +782,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     for (const unsubscribe of this.contentUnsubscribes) unsubscribe();
     this.contentUnsubscribes = [];
     this.watchedRootNodes = undefined;
+    this.watchedContainers = undefined;
   }
   private startCancellable(lifetime: ActionLifetime) {
     this.ensureWatched();
@@ -824,10 +837,8 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     }
     return <>
       <RetainAction.Provider value={this.retainAction}>
-        <RootRefresh.Provider value={this.scheduleRootRefresh}>
-          <RenderScope key={frame.view.generation} store={frame.view.store} tree={frame.tree}
-            data={frame.data} actions={frame.actions} copyValues={frame.view.copyValues} />
-        </RootRefresh.Provider>
+        <RenderScope key={frame.view.generation} store={frame.view.store} tree={frame.tree}
+          data={frame.data} actions={frame.actions} copyValues={frame.view.copyValues} />
       </RetainAction.Provider>
       {this.state.markerReady && (this.retainedActions > 0 || this.pendingActionTotal > 0 || this.pendingErrors > 0) &&
         <template data-unfol-marker="" ref={this.attachMarker} />}
@@ -852,13 +863,13 @@ type Plan = NodePlan<ReactComponentDefinition>;
 const RenderScope = memo(function RenderScope(props: ScopeProps) {
   const { store, tree } = props;
   const state = useSyncExternalStore(store.subscribe, store.getState, store.getInitialState);
-  return <RenderNode key={nodeIdentity(tree.plan.node, 0)} {...props} state={state} scopePlan={tree.plan} scopeRoot />;
+  return <RenderNode key={nodeIdentity(tree.plan.node, 0)} {...props} state={state} scopePlan={tree.plan} />;
 }, (previous, next) => previous.store === next.store && previous.tree === next.tree && previous.data === next.data &&
   previous.copyValues === next.copyValues && sameRecord(previous.actions, next.actions));
 
-type RenderNodeProps = ScopeProps & { state: Values; scopePlan: Plan; scopeRoot?: boolean };
+type RenderNodeProps = ScopeProps & { state: Values; scopePlan: Plan };
 
-function RenderNode({ tree, state, scopePlan, store, data, actions, copyValues, scopeRoot }: RenderNodeProps) {
+function RenderNode({ tree, state, scopePlan, store, data, actions, copyValues }: RenderNodeProps) {
   const { plan } = tree;
   const committed = useRef<(Omit<ScopeProps, "tree"> & { plan: Plan; scopePlan: Plan }) | null>(null);
   useLayoutEffect(() => {
@@ -866,10 +877,6 @@ function RenderNode({ tree, state, scopePlan, store, data, actions, copyValues, 
     return () => { committed.current = null; };
   }, [data, actions, plan, scopePlan, store, copyValues]);
   const retainAction = useContext(RetainAction);
-  const refreshRoots = useContext(RootRefresh);
-  useLayoutEffect(() => {
-    if (scopeRoot) refreshRoots?.();
-  });
   const actionable = !!plan.node.on && Object.keys(plan.node.on).length > 0;
   useLayoutEffect(() => {
     if (!actionable || !retainAction) return;

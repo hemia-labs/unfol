@@ -1826,6 +1826,43 @@ test("React does not traverse every row when one row is edited without pending s
   expect(after).toBe(0);
 });
 
+test("React does not traverse every row when one row is edited during a pending save", async ({ page }) => {
+  await page.addInitScript(() => {
+    const descriptor = Object.getOwnPropertyDescriptor(Node.prototype, "nodeType")!;
+    const fixture = window as unknown as { buttonReads?: number };
+    fixture.buttonReads = 0;
+    Object.defineProperty(Node.prototype, "nodeType", {
+      configurable: true,
+      get() {
+        if ((this as Element).tagName === "BUTTON") fixture.buttonReads = (fixture.buttonReads ?? 0) + 1;
+        return descriptor.get!.call(this);
+      },
+    });
+  });
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&manyRows");
+  await page.getByRole("textbox", { name: "Row 1", exact: true }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
+  await page.evaluate(() => { (window as unknown as { buttonReads?: number }).buttonReads = 0; });
+  await page.evaluate(() => {
+    const input = document.querySelectorAll("input")[249]!;
+    input.focus();
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    setter.call(input, "edited");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const after = await page.evaluate(() => (window as unknown as { buttonReads?: number }).buttonReads ?? 0);
+  expect(after).toBe(0);
+  release();
+});
+
 for (const mode of ["textSwap", "nullSwap"] as const) {
   test(`React keeps a save alive when the root renders ${mode === "textSwap" ? "text" : "null"} while pending`, async ({ page }) => {
     let release!: () => void;
@@ -1934,6 +1971,26 @@ test("React reports a non-cancellable error when only the first fragment root is
   await page.evaluate(() => (window as unknown as { removeViewMain(): void }).removeViewMain());
   await page.evaluate(() => (window as unknown as { rejectSave(error: Error): void }).rejectSave(new Error("fragment failure")));
   await expect(page.getByRole("alert")).toContainText("fragment failure");
+});
+
+test("React cancels when the shell and then the nested portal destination are removed", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalOuter");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { removeOuterShell(): void }).removeOuterShell());
+  await page.waitForTimeout(50);
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+  await page.evaluate(() => (window as unknown as { removePortalDest(): void }).removePortalDest());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
 });
 
 test("React keeps a save alive when a shell around a nested portal is removed", async ({ page }) => {

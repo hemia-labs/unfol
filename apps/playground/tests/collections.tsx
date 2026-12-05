@@ -586,6 +586,9 @@ if (mode.has("native")) {
   (window as unknown as { removeOuterShell: () => void }).removeOuterShell = () => {
     document.querySelector("[data-testid=outer-shell]")?.remove();
   };
+  (window as unknown as { removePortalDest: () => void }).removePortalDest = () => {
+    document.getElementById("inner-portal")?.remove();
+  };
   (window as unknown as { insertSiblingAside: () => void }).insertSiblingAside = () => {
     const marker = document.querySelector("template[data-unfol-marker]")!;
     const aside = document.createElement("aside");
