@@ -60,10 +60,13 @@ type ActionLifetime = {
 };
 
 const RetainAction = createContext<(() => () => void) | undefined>(undefined);
+const RootRefresh = createContext<(() => void) | undefined>(undefined);
 
 type Fiber = {
   tag?: number;
   return?: Fiber | null;
+  child?: Fiber | null;
+  sibling?: Fiber | null;
   stateNode?: { containerInfo?: unknown } | null;
 };
 
@@ -409,6 +412,8 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   private retainedActions = 0;
   private rootNodes: Node[] = [];
   private hadRoots = false;
+  private rootsScheduled = false;
+  private watchedRootNodes?: Node[];
 
   static getDerivedStateFromError(error: unknown) { return { failure: { error } }; }
   componentDidCatch(error: unknown) {
@@ -568,18 +573,53 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     }
     return false;
   }
-  private viewRoots(): Node[] {
+  private domRoots(): Node[] {
     const marker = this.marker;
     const parent = marker?.parentNode;
     if (!marker || !parent) return [];
-    return [...parent.children].filter(element =>
-      element.tagName !== "TEMPLATE" &&
-      !element.hasAttribute("data-unfol-marker") &&
-      this.belongsToBoundary(element));
+    return [...parent.childNodes].filter(node =>
+      (node.nodeType === 1 || node.nodeType === 3) &&
+      !(node instanceof Element && (node.tagName === "TEMPLATE" || node.hasAttribute("data-unfol-marker"))) &&
+      this.belongsToBoundary(node));
   }
+  private intendedRoots(): Node[] {
+    const marker = this.marker;
+    if (!marker) return [];
+    let boundaryFiber: Fiber | undefined;
+    for (let fiber = fiberFor(marker); fiber; fiber = fiber.return ?? undefined) {
+      if (fiber.stateNode === this) { boundaryFiber = fiber; break; }
+    }
+    if (!boundaryFiber) return this.domRoots();
+    const roots: Node[] = [];
+    const stack: Fiber[] = [boundaryFiber];
+    while (stack.length) {
+      const fiber = stack.pop()!;
+      if ((fiber.tag === 5 || fiber.tag === 6) && fiber.stateNode &&
+        typeof (fiber.stateNode as Node).nodeType === "number" &&
+        fiber.stateNode !== marker) {
+        const node = fiber.stateNode as Node;
+        if (!(node instanceof Element && node.hasAttribute("data-unfol-marker"))) roots.push(node);
+      }
+      if (fiber.child) stack.push(fiber.child);
+      if (fiber.sibling) stack.push(fiber.sibling);
+    }
+    return roots;
+  }
+  private scheduleRootRefresh = () => {
+    if (this.rootsScheduled) return;
+    this.rootsScheduled = true;
+    queueMicrotask(() => {
+      this.rootsScheduled = false;
+      if (!this.marker?.isConnected) return;
+      if (this.refreshRoots() && this.watched) {
+        this.stopDestinationWatch();
+        this.ensureDestinationWatch();
+      }
+    });
+  };
   private refreshRoots(): boolean {
     const previous = this.rootNodes;
-    const next = this.marker?.isConnected ? this.viewRoots() : previous;
+    const next = this.marker?.isConnected ? this.intendedRoots() : previous;
     this.rootNodes = next;
     if (this.marker?.isConnected) this.hadRoots = next.length > 0;
     return previous.length !== next.length || previous.some((node, index) => node !== next[index]);
@@ -620,12 +660,30 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     const marker = this.marker;
     if (!marker) return false;
     if (marker.isConnected) {
-      // React may replace the visible root in a legitimate render. Judge the
-      // current DOM: removal is only a loss of every previously present root
-      // that belongs to this view while the boundary itself stays in place.
-      if (this.hadRoots && (this.retainedActions > 0 || this.pendingActionTotal > 0) &&
-        this.viewRoots().length === 0) return true;
-      return false;
+      if (!this.retainedActions && !this.pendingActionTotal) return false;
+      // Fast path: the roots React last rendered are still present.
+      if (this.rootNodes.some(node => node.isConnected)) return false;
+      // React may have swapped the root without re-rendering this boundary
+      // (for example a component with local state). Recompute the intended
+      // roots from the current fiber tree: a legitimate text/null render has
+      // no host roots, while a host removal leaves the expected roots behind
+      // in the fiber tree but disconnected in the document.
+      const current = this.intendedRoots();
+      if (current.length === 0) {
+        this.rootNodes = current;
+        this.hadRoots = false;
+        return false;
+      }
+      if (current.some(node => node.isConnected)) {
+        this.rootNodes = current;
+        this.hadRoots = true;
+        if (this.watched) {
+          this.stopDestinationWatch();
+          this.ensureDestinationWatch();
+        }
+        return false;
+      }
+      return true;
     }
     // A marker keeps its DOM parent inside a removed subtree. A connected
     // boundary means an ancestor inside it was removed; a detached boundary
@@ -660,28 +718,34 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   }
   private ensureDestinationWatch() {
     if (!this.portalTop || !this.boundary) return;
+    if (this.watchedRootNodes === undefined) this.refreshRoots();
+    const roots = this.rootNodes;
+    const sameRoots = this.watchedRootNodes !== undefined &&
+      this.watchedRootNodes.length === roots.length &&
+      this.watchedRootNodes.every((node, index) => node === roots[index]);
+    if (this.destinationUnsubscribe && sameRoots) return;
+    this.stopDestinationWatch();
     const check = () => {
       // A portal destination can remove the top node without invoking the
       // unmount lifecycle. The shared observer only checks after a removal.
       if (this.active && this.removedFromMountedParent()) this.activate(undefined);
     };
-    this.refreshRoots();
-    if (!this.destinationUnsubscribe) {
-      this.destinationUnsubscribe = watchPortalDestination(this.boundary, { top: this.portalTop, check });
-    }
-    for (const root of this.viewRoots()) {
+    this.destinationUnsubscribe = watchPortalDestination(this.boundary, { top: this.portalTop, check });
+    for (const root of roots) {
       if (root !== this.portalTop && root.parentNode === this.boundary) {
         // A direct portal has no wrapper around the view, so its visible root is
         // a sibling of the observed marker and needs its own destination watch.
         this.contentUnsubscribes.push(watchPortalDestination(this.boundary, { top: root, check }));
       }
     }
+    this.watchedRootNodes = [...roots];
   }
   private stopDestinationWatch() {
     this.destinationUnsubscribe?.();
     this.destinationUnsubscribe = undefined;
     for (const unsubscribe of this.contentUnsubscribes) unsubscribe();
     this.contentUnsubscribes = [];
+    this.watchedRootNodes = undefined;
   }
   private startCancellable(lifetime: ActionLifetime) {
     this.ensureWatched();
@@ -736,8 +800,10 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     }
     return <>
       <RetainAction.Provider value={this.retainAction}>
-        <RenderScope key={frame.view.generation} store={frame.view.store} tree={frame.tree}
-          data={frame.data} actions={frame.actions} copyValues={frame.view.copyValues} />
+        <RootRefresh.Provider value={this.scheduleRootRefresh}>
+          <RenderScope key={frame.view.generation} store={frame.view.store} tree={frame.tree}
+            data={frame.data} actions={frame.actions} copyValues={frame.view.copyValues} />
+        </RootRefresh.Provider>
       </RetainAction.Provider>
       {this.state.markerReady && (this.retainedActions > 0 || this.pendingActionTotal > 0 || this.pendingErrors > 0) &&
         <template data-unfol-marker="" ref={this.attachMarker} />}
@@ -762,13 +828,13 @@ type Plan = NodePlan<ReactComponentDefinition>;
 const RenderScope = memo(function RenderScope(props: ScopeProps) {
   const { store, tree } = props;
   const state = useSyncExternalStore(store.subscribe, store.getState, store.getInitialState);
-  return <RenderNode key={nodeIdentity(tree.plan.node, 0)} {...props} state={state} scopePlan={tree.plan} />;
+  return <RenderNode key={nodeIdentity(tree.plan.node, 0)} {...props} state={state} scopePlan={tree.plan} scopeRoot />;
 }, (previous, next) => previous.store === next.store && previous.tree === next.tree && previous.data === next.data &&
   previous.copyValues === next.copyValues && sameRecord(previous.actions, next.actions));
 
-type RenderNodeProps = ScopeProps & { state: Values; scopePlan: Plan };
+type RenderNodeProps = ScopeProps & { state: Values; scopePlan: Plan; scopeRoot?: boolean };
 
-function RenderNode({ tree, state, scopePlan, store, data, actions, copyValues }: RenderNodeProps) {
+function RenderNode({ tree, state, scopePlan, store, data, actions, copyValues, scopeRoot }: RenderNodeProps) {
   const { plan } = tree;
   const committed = useRef<(Omit<ScopeProps, "tree"> & { plan: Plan; scopePlan: Plan }) | null>(null);
   useLayoutEffect(() => {
@@ -776,6 +842,10 @@ function RenderNode({ tree, state, scopePlan, store, data, actions, copyValues }
     return () => { committed.current = null; };
   }, [data, actions, plan, scopePlan, store, copyValues]);
   const retainAction = useContext(RetainAction);
+  const refreshRoots = useContext(RootRefresh);
+  useLayoutEffect(() => {
+    if (scopeRoot) refreshRoots?.();
+  });
   const actionable = !!plan.node.on && Object.keys(plan.node.on).length > 0;
   useLayoutEffect(() => {
     if (!actionable || !retainAction) return;

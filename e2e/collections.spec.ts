@@ -1784,6 +1784,80 @@ test("React requests the removal marker once for many action rows", async ({ pag
   expect(calls).toBeLessThanOrEqual(2);
 });
 
+test("React cancels when the replaced portal root is removed", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalDirect&tagSwap");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.locator("article")).toBeAttached();
+  await page.evaluate(() => (window as unknown as { removeVisibleRoot(): void }).removeVisibleRoot());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
+for (const mode of ["textSwap", "nullSwap"] as const) {
+  test(`React keeps a save alive when the root renders ${mode === "textSwap" ? "text" : "null"} while pending`, async ({ page }) => {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/fixture/change", async route => {
+      await held;
+      await route.fulfill({ status: 200, body: "{}" });
+    });
+    await page.goto(`/tests/collections.html?react&network&suspense&${mode}`);
+    await page.getByRole("textbox", { name: "First" }).fill("approved");
+    await page.getByRole("button", { name: "Save" }).first().click();
+    await page.waitForTimeout(50);
+    expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+    release();
+    await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("success");
+    await expect(page.getByRole("button", { name: "Save" }).first()).toBeVisible();
+  });
+}
+
+test("React checks a shared portal root once per view after repeated saves", async ({ page }) => {
+  await page.addInitScript(() => {
+    const descriptor = Object.getOwnPropertyDescriptor(Node.prototype, "isConnected")!;
+    const fixture = window as unknown as { isConnectedReads?: number };
+    fixture.isConnectedReads = 0;
+    Object.defineProperty(Node.prototype, "isConnected", {
+      configurable: true,
+      get() {
+        fixture.isConnectedReads = (fixture.isConnectedReads ?? 0) + 1;
+        return descriptor.get!.call(this);
+      },
+    });
+  });
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalDirect&footer");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  const save = page.getByRole("button", { name: "Save" }).first();
+  await save.click();
+  await save.click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  const reads = await page.evaluate(async () => {
+    const fixture = window as unknown as { isConnectedReads?: number };
+    const before = fixture.isConnectedReads ?? 0;
+    document.querySelector("[data-testid=view-footer]")?.remove();
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    return (fixture.isConnectedReads ?? 0) - before;
+  });
+  expect(reads).toBeLessThanOrEqual(2);
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+  release();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("success");
+});
+
 test("React keeps a pending save when a portal destination is moved", async ({ page }) => {
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });

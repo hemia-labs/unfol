@@ -81,6 +81,34 @@ const footerSpec: UISpec = {
     ],
   },
 };
+const textSwapSpec: UISpec = {
+  schemaVersion: "1.2",
+  id: "text-swap",
+  catalogVersion: "forms/1",
+  state: { saving: "idle", draft: "" },
+  root: {
+    type: "TextSwap", bind: { state: "state.saving" },
+    children: [
+      { type: "Field", props: { label: "First" }, bind: { value: "state.draft" } },
+      { type: "Commit", on: { press: { action: "commit", status: "saving", args: { text: { from: "state.draft" } } } } },
+      { type: "Status", bind: { text: "state.saving" } },
+    ],
+  },
+};
+const nullSwapSpec: UISpec = {
+  schemaVersion: "1.2",
+  id: "null-swap",
+  catalogVersion: "forms/1",
+  state: { saving: "idle", draft: "" },
+  root: {
+    type: "NullSwap", bind: { state: "state.saving" },
+    children: [
+      { type: "Field", props: { label: "First" }, bind: { value: "state.draft" } },
+      { type: "Commit", on: { press: { action: "commit", status: "saving", args: { text: { from: "state.draft" } } } } },
+      { type: "Status", bind: { text: "state.saving" } },
+    ],
+  },
+};
 const props = { label: { type: "string" }, value: { type: "string", editable: true }, kind: { type: "string" } } as const;
 const formProps = { label: { type: "string" }, form: { type: "object", editable: true } } as const;
 const mode = new URLSearchParams(location.search);
@@ -276,6 +304,10 @@ const components = {
     render: ({ children, props }) => props.state === "pending" ? <article>{children}</article> : <section>{children}</section> }),
   SplitView: defineReactComponent({ acceptsChildren: true,
     render: ({ children }) => <><section>{children}</section><aside data-testid="view-footer">Footer</aside></> }),
+  TextSwap: defineReactComponent({ acceptsChildren: true, props: { state: { type: "string" } },
+    render: ({ children, props }) => props.state === "pending" ? "Guardando…" : <section>{children}</section> }),
+  NullSwap: defineReactComponent({ acceptsChildren: true, props: { state: { type: "string" } },
+    render: ({ children, props }) => props.state === "pending" ? null : <section>{children}</section> }),
   Group: defineReactComponent({ acceptsChildren: true, props: { wrapper: { type: "string" } }, render: ({ children, props }) => {
     if (props.wrapper === "collapsed") return <article aria-label="Collapsed form" />;
     return props.wrapper === "article" ? <article>{children}</article> : <div>{children}</div>;
@@ -472,6 +504,8 @@ if (mode.has("native")) {
     : mode.has("switchStatic") ? switchingSpec
     : mode.has("collapsed") ? collapsedSpec
     : mode.has("tagSwap") ? tagSwapSpec
+    : mode.has("textSwap") ? textSwapSpec
+    : mode.has("nullSwap") ? nullSwapSpec
     : mode.has("footer") ? footerSpec : spec;
   let portalSection: HTMLElement | undefined;
   const render = (data: Record<string, unknown> = { queue: { records } }) => {
