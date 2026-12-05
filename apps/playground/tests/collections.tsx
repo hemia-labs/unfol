@@ -271,7 +271,9 @@ if (mode.has("namedHost")) {
 async function commit(args: Record<string, unknown>, context?: ActionContext) {
   if (mode.has("suspense") && context?.signal) {
     context.signal.addEventListener("abort", () => {
-      (window as unknown as { suspenseAborted?: boolean }).suspenseAborted = true;
+      const fixture = window as unknown as { suspenseAborted?: boolean; abortCount?: number };
+      fixture.suspenseAborted = true;
+      fixture.abortCount = (fixture.abortCount ?? 0) + 1;
     });
   }
   if (mode.has("lateReject")) {
@@ -400,7 +402,7 @@ if (mode.has("native")) {
   const root = createRoot(rootTarget);
   let portalTarget: HTMLElement | undefined = mode.has("portal")
     ? document.body.appendChild(document.createElement("aside"))
-    : mode.has("portalBody") ? document.body : undefined;
+    : mode.has("portalBody") || mode.has("portalPair") ? document.body : undefined;
   if (mode.has("portalInRoot")) {
     const secondHost = document.body.appendChild(document.createElement("div"));
     const secondRoot = createRoot(secondHost);
@@ -415,8 +417,13 @@ if (mode.has("native")) {
     const content = mode.has("suspense")
       ? <SuspenseHost spec={current} data={data} unmount={() => root.unmount()} />
       : mode.has("nested") ? <section>{view}</section> : view;
+    const portalContent = mode.has("portalPair") ? <>
+      <UnfolView catalog={catalog} onError={reactOnError} onInvalidSpec={invalid} spec={current} components={components} actions={{ commit: reactCommitAction }} data={{ queue: { records: records.slice(0, 1) } }} />
+      <UnfolView catalog={catalog} onError={reactOnError} onInvalidSpec={invalid} spec={current} components={components} actions={{ commit: reactCommitAction }} data={{ queue: { records: records.slice(1, 2) } }} />
+    </> : content;
     root.render(portalTarget
-      ? createPortal(<section ref={node => { if (node) portalSection = node; }}>{content}</section>, portalTarget)
+      ? createPortal(<section key={mode.has("portalBody") ? records.length : undefined}
+          ref={node => { if (node) portalSection = node; }}>{portalContent}</section>, portalTarget)
       : content);
   };
   revise = (next, data) => { current = next; render(data); };
@@ -446,6 +453,10 @@ if (mode.has("native")) {
   };
   (window as unknown as { removeAllRows: () => void }).removeAllRows = () => {
     records = [];
+    render();
+  };
+  (window as unknown as { restoreRows: () => void }).restoreRows = () => {
+    records = [{ code: 1, customer: { name: "First" } }, { code: 2, customer: { name: "Second" } }];
     render();
   };
   (window as unknown as { makeStaticActions: () => void }).makeStaticActions = () => {

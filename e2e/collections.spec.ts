@@ -1553,6 +1553,18 @@ test("React drops the marker when the last action row is removed with a pending 
 });
 
 test("React does not sweep portal watchers on an unrelated body removal while hidden", async ({ page }) => {
+  await page.addInitScript(() => {
+    const descriptor = Object.getOwnPropertyDescriptor(Node.prototype, "isConnected")!;
+    const fixture = window as unknown as { isConnectedReads?: number };
+    fixture.isConnectedReads = 0;
+    Object.defineProperty(Node.prototype, "isConnected", {
+      configurable: true,
+      get() {
+        fixture.isConnectedReads = (fixture.isConnectedReads ?? 0) + 1;
+        return descriptor.get!.call(this);
+      },
+    });
+  });
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
   await page.route("**/fixture/change", async route => {
@@ -1566,13 +1578,104 @@ test("React does not sweep portal watchers on an unrelated body removal while hi
   await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
   await page.evaluate(() => (window as unknown as { suspense: { hide(): void } }).suspense.hide());
   await expect(save).toBeHidden();
-  await page.evaluate(() => {
+  const reads = await page.evaluate(async () => {
+    const fixture = window as unknown as { isConnectedReads?: number };
+    const before = fixture.isConnectedReads ?? 0;
     const aside = document.createElement("aside");
     document.body.append(aside);
     aside.remove();
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    return (fixture.isConnectedReads ?? 0) - before;
   });
+  expect(reads).toBe(0);
   expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
   release();
+});
+
+test("React cancels every pending save in a shared portal", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalPair");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("textbox", { name: "Second" }).fill("approved");
+  const statuses = page.getByRole("status", { name: "Save status" });
+  await page.getByRole("button", { name: "Save" }).nth(0).click();
+  await page.getByRole("button", { name: "Save" }).nth(1).click();
+  await expect(statuses.nth(0)).toHaveText("pending");
+  await expect(statuses.nth(1)).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { removePortalTop(): void }).removePortalTop());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { abortCount?: number }).abortCount ?? 0)).toBe(2);
+  release();
+});
+
+test("React observes a replaced portal marker after rows are repopulated", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalBody&activity");
+  await page.evaluate(() => (window as unknown as { removeAllRows(): void }).removeAllRows());
+  await expect(page.locator("template")).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as { restoreRows(): void }).restoreRows());
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { removePortalTop(): void }).removePortalTop());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
+test("React cancels a replaced hidden portal after rows are repopulated", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalBody&activity");
+  await page.evaluate(() => (window as unknown as { removeAllRows(): void }).removeAllRows());
+  await expect(page.locator("template")).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as { restoreRows(): void }).restoreRows());
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  const save = page.locator("button", { hasText: "Save" }).first();
+  await save.click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { suspense: { hide(): void } }).suspense.hide());
+  await expect(save).toBeHidden();
+  await page.evaluate(() => (window as unknown as { unmountView(): void }).unmountView());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
+test("React suppresses a queued error after a static revision and unmount", async ({ page }) => {
+  await page.goto("/tests/collections.html?react&lateReject");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { makeStaticActions(): void }).makeStaticActions());
+  await expect(page.locator("article")).toBeVisible();
+  await page.evaluate(() => {
+    const fixture = window as unknown as {
+      holdErrorTimers(): void; rejectSave(error: Error): void;
+    };
+    fixture.holdErrorTimers();
+    fixture.rejectSave(new Error("queued static failure"));
+  });
+  await expect(page.locator("template")).toHaveCount(1);
+  await page.evaluate(() => (window as unknown as { unmountView(): void }).unmountView());
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+  await page.evaluate(() => (window as unknown as { releaseErrorTimers?: () => void }).releaseErrorTimers?.());
+  await page.waitForTimeout(50);
+  await expect(page.getByRole("alert")).toBeEmpty();
 });
 
 test("React keeps a pending save when a portal destination is moved", async ({ page }) => {
