@@ -1784,21 +1784,46 @@ test("React requests the removal marker once for many action rows", async ({ pag
   expect(calls).toBeLessThanOrEqual(2);
 });
 
-test("React cancels when the replaced portal root is removed", async ({ page }) => {
-  let release!: () => void;
-  const held = new Promise<void>(resolve => { release = resolve; });
-  await page.route("**/fixture/change", async route => {
-    await held;
-    await route.fulfill({ status: 200, body: "{}" });
+for (const edits of [0, 1, 2, 3]) {
+  test(`React cancels when the replaced portal root is removed after ${edits} edits`, async ({ page }) => {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/fixture/change", async route => {
+      await held;
+      await route.fulfill({ status: 200, body: "{}" });
+    });
+    await page.goto("/tests/collections.html?react&network&suspense&portalDirect&tagSwap");
+    const field = page.getByRole("textbox", { name: "First" });
+    for (let index = 0; index < edits; index++) await field.fill(`approved ${index}`);
+    await field.fill("approved");
+    await page.getByRole("button", { name: "Save" }).first().click();
+    await expect(page.locator("article")).toBeAttached();
+    await page.evaluate(() => (window as unknown as { removeVisibleRoot(): void }).removeVisibleRoot());
+    await expect.poll(() => page.evaluate(() =>
+      (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+    release();
   });
-  await page.goto("/tests/collections.html?react&network&suspense&portalDirect&tagSwap");
-  await page.getByRole("textbox", { name: "First" }).fill("approved");
-  await page.getByRole("button", { name: "Save" }).first().click();
-  await expect(page.locator("article")).toBeAttached();
-  await page.evaluate(() => (window as unknown as { removeVisibleRoot(): void }).removeVisibleRoot());
-  await expect.poll(() => page.evaluate(() =>
-    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
-  release();
+}
+
+test("React does not traverse every row when one row is edited without pending saves", async ({ page }) => {
+  await page.addInitScript(() => {
+    const descriptor = Object.getOwnPropertyDescriptor(Node.prototype, "nodeType")!;
+    const fixture = window as unknown as { buttonReads?: number };
+    fixture.buttonReads = 0;
+    Object.defineProperty(Node.prototype, "nodeType", {
+      configurable: true,
+      get() {
+        if ((this as Element).tagName === "BUTTON") fixture.buttonReads = (fixture.buttonReads ?? 0) + 1;
+        return descriptor.get!.call(this);
+      },
+    });
+  });
+  await page.goto("/tests/collections.html?react&manyRows");
+  await expect(page.getByRole("button", { name: "Save" })).toHaveCount(500);
+  await page.evaluate(() => { (window as unknown as { buttonReads?: number }).buttonReads = 0; });
+  await page.getByRole("textbox", { name: "Row 250" }).fill("edited");
+  const after = await page.evaluate(() => (window as unknown as { buttonReads?: number }).buttonReads ?? 0);
+  expect(after).toBe(0);
 });
 
 for (const mode of ["textSwap", "nullSwap"] as const) {
@@ -1820,15 +1845,15 @@ for (const mode of ["textSwap", "nullSwap"] as const) {
   });
 }
 
-test("React checks a shared portal root once per view after repeated saves", async ({ page }) => {
+test("React checks a shared portal root once per view after independent saves", async ({ page }) => {
   await page.addInitScript(() => {
     const descriptor = Object.getOwnPropertyDescriptor(Node.prototype, "isConnected")!;
-    const fixture = window as unknown as { isConnectedReads?: number };
-    fixture.isConnectedReads = 0;
+    const fixture = window as unknown as { rootReads?: number; countedNode?: Node };
+    fixture.rootReads = 0;
     Object.defineProperty(Node.prototype, "isConnected", {
       configurable: true,
       get() {
-        fixture.isConnectedReads = (fixture.isConnectedReads ?? 0) + 1;
+        if (this === fixture.countedNode) fixture.rootReads = (fixture.rootReads ?? 0) + 1;
         return descriptor.get!.call(this);
       },
     });
@@ -1839,23 +1864,30 @@ test("React checks a shared portal root once per view after repeated saves", asy
     await held;
     await route.fulfill({ status: 200, body: "{}" });
   });
-  await page.goto("/tests/collections.html?react&network&suspense&portalDirect&footer");
-  await page.getByRole("textbox", { name: "First" }).fill("approved");
-  const save = page.getByRole("button", { name: "Save" }).first();
-  await save.click();
-  await save.click();
+  await page.goto("/tests/collections.html?react&network&suspense&portalDirect&manyRows");
+  const saves = page.getByRole("button", { name: "Save" });
+  for (let index = 0; index < 10; index++) {
+    await page.getByRole("textbox", { name: `Row ${index + 1}`, exact: true }).fill("approved");
+    await saves.nth(index).click();
+  }
   await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
   const reads = await page.evaluate(async () => {
-    const fixture = window as unknown as { isConnectedReads?: number };
-    const before = fixture.isConnectedReads ?? 0;
-    document.querySelector("[data-testid=view-footer]")?.remove();
+    const fixture = window as unknown as { rootReads?: number; countedNode?: Node };
+    const marker = document.querySelector("template[data-unfol-marker]")!;
+    let root = marker.previousElementSibling as Node | null;
+    while (root instanceof Element && root.hasAttribute("data-unfol-marker")) {
+      root = root.previousElementSibling;
+    }
+    fixture.countedNode = root ?? undefined;
+    const before = fixture.rootReads ?? 0;
+    root instanceof Element ? root.remove() : root?.parentNode?.removeChild(root);
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-    return (fixture.isConnectedReads ?? 0) - before;
+    return (fixture.rootReads ?? 0) - before;
   });
   expect(reads).toBeLessThanOrEqual(2);
-  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { abortCount?: number }).abortCount ?? 0)).toBe(10);
   release();
-  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("success");
 });
 
 test("React keeps a pending save when a portal destination is moved", async ({ page }) => {

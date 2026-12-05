@@ -67,7 +67,7 @@ type Fiber = {
   return?: Fiber | null;
   child?: Fiber | null;
   sibling?: Fiber | null;
-  stateNode?: { containerInfo?: unknown } | null;
+  stateNode?: { containerInfo?: unknown; current?: unknown } | null;
 };
 
 function fiberFor(node: Node): Fiber | undefined {
@@ -590,15 +590,29 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       if (fiber.stateNode === this) { boundaryFiber = fiber; break; }
     }
     if (!boundaryFiber) return this.domRoots();
+    // The DOM property may point at the alternate fiber tree that React just
+    // stopped using. Resolve the committed tree through its root instead.
+    const committed = [boundaryFiber, (boundaryFiber as Fiber & { alternate?: Fiber | null }).alternate]
+      .find(candidate => {
+        if (!candidate) return false;
+        let root: Fiber = candidate;
+        while (root.return) root = root.return;
+        return root.tag === 3 && root.stateNode?.current === root;
+      }) ?? boundaryFiber;
     const roots: Node[] = [];
-    const stack: Fiber[] = [boundaryFiber];
+    const stack: Fiber[] = [];
+    if (committed.child) stack.push(committed.child);
     while (stack.length) {
       const fiber = stack.pop()!;
-      if ((fiber.tag === 5 || fiber.tag === 6) && fiber.stateNode &&
-        typeof (fiber.stateNode as Node).nodeType === "number" &&
-        fiber.stateNode !== marker) {
-        const node = fiber.stateNode as Node;
-        if (!(node instanceof Element && node.hasAttribute("data-unfol-marker"))) roots.push(node);
+      if (fiber.tag === 5 || fiber.tag === 6) {
+        // Stop at the first host node on each branch: descendants share its
+        // connectivity and cannot be roots of their own.
+        const node = fiber.stateNode as Node | null;
+        if (node && typeof node.nodeType === "number" && node !== marker &&
+          !(node instanceof Element && node.hasAttribute("data-unfol-marker"))) {
+          roots.push(node);
+        }
+        continue;
       }
       if (fiber.child) stack.push(fiber.child);
       if (fiber.sibling) stack.push(fiber.sibling);
@@ -606,7 +620,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     return roots;
   }
   private scheduleRootRefresh = () => {
-    if (this.rootsScheduled) return;
+    if (this.rootsScheduled || !this.pendingTotal) return;
     this.rootsScheduled = true;
     queueMicrotask(() => {
       this.rootsScheduled = false;
@@ -783,7 +797,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     return previous.frame.view.input !== this.props.frame.view.input ? captureFocus(document) : null;
   }
   componentDidUpdate(previous: BoundaryProps, _state: BoundaryState, restore: (() => void) | null) {
-    if (this.refreshRoots() && this.watched) {
+    if (this.watched && this.refreshRoots()) {
       this.stopDestinationWatch();
       this.ensureDestinationWatch();
     }
