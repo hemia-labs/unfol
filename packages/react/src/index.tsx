@@ -55,12 +55,15 @@ type ActionLifetime = {
   arm?: () => void;
   start?: () => void;
   finish?: () => void;
+  begin?: () => void;
+  end?: () => void;
 };
 
-function hasPlanActions(plan: Plan): boolean {
-  if (plan.node.on && Object.keys(plan.node.on).length > 0) return true;
-  if (plan.children.some(hasPlanActions)) return true;
-  return !!plan.repeat && hasPlanActions(plan.repeat.template);
+function hasNodeActions(node: PreparedNode): boolean {
+  if (node.plan.node.on && Object.keys(node.plan.node.on).length > 0) return true;
+  for (const child of node.children.values()) if (hasNodeActions(child)) return true;
+  for (const row of node.rows?.values() ?? []) if (hasNodeActions(row.tree)) return true;
+  return false;
 }
 
 type Fiber = {
@@ -113,29 +116,30 @@ function childWithin(node: Node, boundary: Node): Node | undefined {
 }
 
 // A portal destination can lose its top node without a React lifecycle call.
-// Share one destination observer per node and only inspect watches after an
-// actual removal. Body portals subscribe while hidden; other destinations also
-// subscribe while visible.
+// Share one destination observer per node and index watches by their top node,
+// so removing an unrelated node checks only the affected portal.
 type PortalWatch = { top: Node; check(): void };
-const portalWatches = new WeakMap<Node, { observer: MutationObserver; watches: Set<PortalWatch> }>();
+const portalWatches = new WeakMap<Node, { observer: MutationObserver; watches: Map<Node, PortalWatch> }>();
 
 function watchPortalDestination(boundary: Node, watch: PortalWatch): () => void {
   let entry = portalWatches.get(boundary);
   if (!entry) {
-    const watches = new Set<PortalWatch>();
+    const watches = new Map<Node, PortalWatch>();
     const observer = new MutationObserver(records => {
-      if (!records.some(record => record.removedNodes.length)) return;
-      for (const item of [...watches]) {
-        if (!item.top.isConnected) item.check();
+      for (const record of records) {
+        for (const node of record.removedNodes) {
+          const affected = watches.get(node);
+          if (affected) affected.check();
+        }
       }
     });
     observer.observe(boundary, { childList: true });
     entry = { observer, watches };
     portalWatches.set(boundary, entry);
   }
-  entry.watches.add(watch);
+  entry.watches.set(watch.top, watch);
   return () => {
-    entry!.watches.delete(watch);
+    if (entry!.watches.get(watch.top) === watch) entry!.watches.delete(watch.top);
     if (!entry!.watches.size) {
       entry!.observer.disconnect();
       portalWatches.delete(boundary);
@@ -391,11 +395,12 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   private portalTop?: Node;
   private watched?: MutationObserver;
   private destinationUnsubscribe?: () => void;
-  private hidden = false;
   private wantMarker = false;
   private wantWatch = false;
   private pendingCancellable = new Map<ActionLifetime, number>();
   private pendingTotal = 0;
+  private pendingActions = new Map<ActionLifetime, number>();
+  private pendingActionTotal = 0;
 
   static getDerivedStateFromError(error: unknown) { return { failure: { error } }; }
   componentDidCatch(error: unknown) {
@@ -432,9 +437,14 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
         const pending = this.pendingCancellable.get(lifetime) ?? 0;
         this.pendingTotal -= pending;
         this.pendingCancellable.delete(lifetime);
+        const actions = this.pendingActions.get(lifetime) ?? 0;
+        this.pendingActionTotal -= actions;
+        this.pendingActions.delete(lifetime);
         lifetime.arm = undefined;
         lifetime.start = undefined;
         lifetime.finish = undefined;
+        lifetime.begin = undefined;
+        lifetime.end = undefined;
         lifetime.tracker.abort();
       }
     }
@@ -448,6 +458,10 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       this.wantWatch = false;
       this.pendingCancellable.clear();
       this.pendingTotal = 0;
+      this.pendingActions.clear();
+      this.pendingActionTotal = 0;
+    } else if (this.marker && !this.pendingActionTotal && !hasNodeActions(frame.tree)) {
+      this.forceUpdate();
     }
     const report = this.props.onError;
     for (const store of frame?.stores ?? []) {
@@ -476,6 +490,8 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       lifetime.arm = () => this.ensureMarker();
       lifetime.start = () => this.startCancellable(lifetime);
       lifetime.finish = () => this.finishCancellable(lifetime);
+      lifetime.begin = () => this.startAction(lifetime);
+      lifetime.end = () => this.endAction(lifetime);
     }
     if (frame && !this.pendingTotal) this.stopWatching();
   }
@@ -484,12 +500,10 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       state.failure !== this.state.failure || state.markerReady !== this.state.markerReady;
   }
   componentDidMount() {
-    this.hidden = false;
-    if (!this.needsDestinationWatch()) this.stopDestinationWatch();
     this.confirmFrame();
     // Install the marker before the first interaction only when this spec
     // actually dispatches actions, so read-only views keep their DOM structure.
-    if (hasPlanActions(this.props.frame.tree.plan)) this.ensureMarker();
+    if (hasNodeActions(this.props.frame.tree)) this.ensureMarker();
     if (this.wantMarker) this.ensureMarker();
     if (this.wantWatch) this.ensureWatched();
   }
@@ -498,7 +512,6 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     // keep the host nodes mounted; a disconnection in the same commit is a real
     // unmount. A boundary that is itself detached and still contains the marker
     // is a temporary host move.
-    this.hidden = true;
     if (this.wantWatch) this.ensureDestinationWatch();
     const marker = this.marker;
     queueMicrotask(() => {
@@ -511,7 +524,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       // Keep the last marker while an action view may be unmounting so its
       // observers can still see the removal. A revision that makes the view
       // static drops the marker and its watchers immediately.
-      if (hasPlanActions(this.props.frame.tree.plan) || this.pendingTotal > 0) return;
+      if (hasNodeActions(this.props.frame.tree) || this.pendingActionTotal > 0) return;
       this.marker = undefined;
       this.stopWatching();
       return;
@@ -554,7 +567,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     const marker = this.marker;
     if (!marker) return;
     if (this.watched) {
-      if (this.needsDestinationWatch()) this.ensureDestinationWatch();
+      this.ensureDestinationWatch();
       return;
     }
     this.resolveBoundary(marker);
@@ -570,16 +583,10 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     });
     this.watched = observer;
     observer.observe(this.portalTop ?? this.boundary ?? marker.getRootNode(), { childList: true, subtree: true });
-    if (this.needsDestinationWatch()) this.ensureDestinationWatch();
-  }
-  private needsDestinationWatch() {
-    if (!this.portalTop || !this.boundary) return false;
-    const document = this.boundary.ownerDocument;
-    const broad = this.boundary === document?.body || this.boundary === document?.documentElement;
-    return !broad || this.hidden;
+    this.ensureDestinationWatch();
   }
   private ensureDestinationWatch() {
-    if (!this.portalTop || !this.boundary || this.destinationUnsubscribe || !this.needsDestinationWatch()) return;
+    if (!this.portalTop || !this.boundary || this.destinationUnsubscribe) return;
     this.destinationUnsubscribe = watchPortalDestination(this.boundary, {
       top: this.portalTop,
       check: () => {
@@ -604,12 +611,20 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     if (pending <= 1) this.pendingCancellable.delete(lifetime);
     else this.pendingCancellable.set(lifetime, pending - 1);
     this.pendingTotal--;
-    if (!this.pendingTotal) {
-      this.stopWatching();
-      // The marker stays while a removed action is still pending. Once it
-      // settles, a now-static view must drop the marker from its DOM.
-      if (this.active && !hasPlanActions(this.props.frame.tree.plan)) this.forceUpdate();
-    }
+    if (!this.pendingTotal) this.stopWatching();
+  }
+  private startAction(lifetime: ActionLifetime) {
+    this.pendingActions.set(lifetime, (this.pendingActions.get(lifetime) ?? 0) + 1);
+    this.pendingActionTotal++;
+  }
+  private endAction(lifetime: ActionLifetime) {
+    const pending = this.pendingActions.get(lifetime);
+    if (pending === undefined) return;
+    if (pending <= 1) this.pendingActions.delete(lifetime);
+    else this.pendingActions.set(lifetime, pending - 1);
+    this.pendingActionTotal--;
+    // A now-static view drops the marker once every in-flight action settles.
+    if (!this.pendingActionTotal && !hasNodeActions(this.props.frame.tree)) this.forceUpdate();
   }
   private stopWatching() {
     this.watched?.disconnect();
@@ -621,7 +636,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     return previous.frame.view.input !== this.props.frame.view.input ? captureFocus(document) : null;
   }
   componentDidUpdate(previous: BoundaryProps, _state: BoundaryState, restore: (() => void) | null) {
-    if (hasPlanActions(this.props.frame.tree.plan)) this.ensureMarker();
+    if (hasNodeActions(this.props.frame.tree)) this.ensureMarker();
     if (!this.state.failure && previous.frame !== this.props.frame) this.confirmFrame();
     else if (previous.onError !== this.props.onError) this.activate(this.active);
     restore?.();
@@ -636,7 +651,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     return <>
       <RenderScope key={frame.view.generation} store={frame.view.store} tree={frame.tree}
         data={frame.data} actions={frame.actions} copyValues={frame.view.copyValues} />
-      {this.state.markerReady && (hasPlanActions(frame.tree.plan) || this.pendingTotal > 0) &&
+      {this.state.markerReady && (hasNodeActions(frame.tree) || this.pendingActionTotal > 0) &&
         <template ref={this.attachMarker} />}
     </>;
   }
@@ -706,17 +721,24 @@ function RenderNode({ tree, state, scopePlan, store, data, actions, copyValues }
           ? { run: action, policy: { cancellable: false, retryable: true } }
           : { run: action.run.bind(action), policy: { cancellable: action.cancellable === true, retryable: action.retryable !== false } };
         cancellable = slot !== undefined && definition.policy.cancellable;
+        store.lifetime.begin?.();
         if (cancellable) store.lifetime.start?.();
         else store.lifetime.arm?.();
         const result = slot ? store.lifetime.tracker.run(slot, name, args, context => definition.run(args, context),
           (status, slot) => store.lifetime.current?.writeStatus(slot, status), invocation.identity, definition.policy) : definition.run(args);
         if (result) {
           const settled = Promise.resolve(result).catch(error => reportError(store, error, name));
-          if (cancellable) void settled.finally(() => store.lifetime.finish?.());
-          else void settled;
-        } else if (cancellable) store.lifetime.finish?.();
+          void settled.finally(() => {
+            if (cancellable) store.lifetime.finish?.();
+            store.lifetime.end?.();
+          });
+        } else {
+          if (cancellable) store.lifetime.finish?.();
+          store.lifetime.end?.();
+        }
       } catch (error) {
         if (cancellable) store.lifetime.finish?.();
+        store.lifetime.end?.();
         reportError(store, error, name);
       }
     },

@@ -1405,6 +1405,23 @@ test("React suppresses an error after a visible ancestor container is removed", 
   await expect(page.getByRole("alert")).toBeEmpty();
 });
 
+test("React cancels a pending save when a visible body portal top is removed", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalBody");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { removePortalTop(): void }).removePortalTop());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
 test("React cancels a pending save when a visible portal top is removed", async ({ page }) => {
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
@@ -1501,6 +1518,63 @@ test("React removes the action marker when a revision makes a view static", asyn
   await expect(page.locator("li:last-child")).toHaveCount(1);
 });
 
+test("React suppresses a pending non-cancellable error after a static revision and unmount", async ({ page }) => {
+  await page.goto("/tests/collections.html?react&lateReject");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { makeStaticActions(): void }).makeStaticActions());
+  await expect(page.locator("article")).toBeVisible();
+  await page.evaluate(() => {
+    const fixture = window as unknown as { unmountView(): void; rejectSave(error: Error): void };
+    fixture.unmountView();
+    fixture.rejectSave(new Error("static late failure"));
+  });
+  await page.waitForTimeout(50);
+  await expect(page.getByRole("alert")).toBeEmpty();
+});
+
+test("React drops the marker when the last action row is removed with a pending save", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense");
+  await page.getByRole("textbox", { name: "Second" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).nth(1).click();
+  await expect(page.getByRole("status", { name: "Save status" }).nth(1)).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { removeAllRows(): void }).removeAllRows());
+  await expect(page.locator("template")).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
+test("React does not sweep portal watchers on an unrelated body removal while hidden", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalBody&activity");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  const save = page.locator("button", { hasText: "Save" }).first();
+  await save.click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { suspense: { hide(): void } }).suspense.hide());
+  await expect(save).toBeHidden();
+  await page.evaluate(() => {
+    const aside = document.createElement("aside");
+    document.body.append(aside);
+    aside.remove();
+  });
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+  release();
+});
+
 test("React keeps a pending save when a portal destination is moved", async ({ page }) => {
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
@@ -1543,7 +1617,7 @@ test("React cancels a pending save when a moved hidden portal is unmounted", asy
   release();
 });
 
-test("React does not observe unrelated body mutations from a portal while a save is pending", async ({ page }) => {
+test("React shares body observation without aborting on an unrelated mutation", async ({ page }) => {
   await page.addInitScript(() => {
     const Native = window.MutationObserver;
     (window as unknown as { mutationCallbacks?: number }).mutationCallbacks = 0;
@@ -1564,14 +1638,18 @@ test("React does not observe unrelated body mutations from a portal while a save
     await route.fulfill({ status: 200, body: "{}" });
   });
   await page.goto("/tests/collections.html?react&network&suspense&portalBody");
+  const status = page.getByRole("status", { name: "Save status" }).first();
   await page.getByRole("textbox", { name: "First" }).fill("approved");
   await page.getByRole("button", { name: "Save" }).first().click();
-  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await expect(status).toHaveText("pending");
   const before = await page.evaluate(() => (window as unknown as { mutationCallbacks?: number }).mutationCallbacks ?? 0);
   await page.evaluate(() => document.body.append(document.createElement("aside")));
   await page.waitForTimeout(50);
   const after = await page.evaluate(() => (window as unknown as { mutationCallbacks?: number }).mutationCallbacks ?? 0);
-  expect(after).toBe(before);
+  // Body portals share one destination observer; an unrelated insertion does
+  // not fan out to every pending view.
+  expect(after - before).toBeLessThanOrEqual(1);
+  await expect(status).toHaveText("pending");
   release();
 });
 

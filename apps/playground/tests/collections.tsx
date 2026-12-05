@@ -409,12 +409,15 @@ if (mode.has("native")) {
     });
   }
   let current = mode.has("readonly") ? readOnlySpec : mode.has("switchStatic") ? switchingSpec : spec;
+  let portalSection: HTMLElement | undefined;
   const render = (data: Record<string, unknown> = { queue: { records } }) => {
     const view = <UnfolView catalog={catalog} onError={reactOnError} onInvalidSpec={invalid} spec={current} components={components} actions={{ commit: reactCommitAction }} data={data} />;
     const content = mode.has("suspense")
       ? <SuspenseHost spec={current} data={data} unmount={() => root.unmount()} />
       : mode.has("nested") ? <section>{view}</section> : view;
-    root.render(portalTarget ? createPortal(<section>{content}</section>, portalTarget) : content);
+    root.render(portalTarget
+      ? createPortal(<section ref={node => { if (node) portalSection = node; }}>{content}</section>, portalTarget)
+      : content);
   };
   revise = (next, data) => { current = next; render(data); };
   (window as unknown as { setStatic: () => void }).setStatic = () => {
@@ -439,7 +442,23 @@ if (mode.has("native")) {
     }
   };
   (window as unknown as { removePortalTop: () => void }).removePortalTop = () => {
-    if (portalTarget) portalTarget.firstElementChild?.remove();
+    portalSection?.remove();
+  };
+  (window as unknown as { removeAllRows: () => void }).removeAllRows = () => {
+    records = [];
+    render();
+  };
+  (window as unknown as { makeStaticActions: () => void }).makeStaticActions = () => {
+    const next = structuredClone(current);
+    const strip = (node: UISpec["root"]) => {
+      delete node.on;
+      node.children?.forEach(strip);
+      if (node.repeat) strip(node.repeat.template);
+    };
+    strip(next.root);
+    next.root.props = { ...(next.root.props ?? {}), wrapper: "article" };
+    current = next;
+    render();
   };
   (window as unknown as { removeViewContainer: () => void }).removeViewContainer = () => {
     // Remove the nearest container React rendered, without unmounting the root.
