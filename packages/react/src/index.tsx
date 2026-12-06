@@ -123,7 +123,9 @@ function watchPortalDestination(boundary: Node, watch: PortalWatch): () => void 
   if (!entry) {
     const watches = new Map<Node, Set<PortalWatch>>();
     const observer = new MutationObserver(records => {
-      const inserted = new Set<PortalWatch>();
+      // Dedupe insertion callbacks by view function: many roots of one view
+      // share it, so a single insertion must not refresh the view repeatedly.
+      const inserted = new Set<() => void>();
       for (const record of records) {
         for (const node of record.removedNodes) {
           const affected = watches.get(node);
@@ -132,11 +134,11 @@ function watchPortalDestination(boundary: Node, watch: PortalWatch): () => void 
         }
         if (record.addedNodes.length) {
           for (const subscriptions of watches.values()) {
-            for (const item of subscriptions) if (item.onInsert) inserted.add(item);
+            for (const item of subscriptions) if (item.onInsert) inserted.add(item.onInsert);
           }
         }
       }
-      for (const item of inserted) item.onInsert!();
+      for (const callback of inserted) callback();
     });
     observer.observe(boundary, { childList: true });
     entry = { observer, watches };
@@ -161,23 +163,31 @@ function watchPortalDestination(boundary: Node, watch: PortalWatch): () => void 
 // A removed iframe loses its document's defaultView, so remember its
 // hosting element while the frame is still connected.
 const documentFrames = new WeakMap<Document, Element>();
+const accessibleDocuments = new WeakSet<Document>();
 
 function frameElementOf(doc: Document): Element | null {
   const frame = doc.defaultView?.frameElement ?? null;
-  if (frame) documentFrames.set(doc, frame);
+  if (frame) {
+    documentFrames.set(doc, frame);
+    try {
+      if ((frame as HTMLIFrameElement).contentDocument === doc) accessibleDocuments.add(doc);
+    } catch { /* cross-origin frames stay unmarked */ }
+  }
   return frame ?? documentFrames.get(doc) ?? null;
 }
 
 // An iframe element stays connected when it navigates, but then it shows a
-// different document than the one the view was mounted in.
+// different document than the one the view was mounted in. A document we
+// could once access that is now unreachable (new document still loading, or
+// an opaque-origin replacement) has likewise been left behind.
 function documentReplaced(doc: Document): boolean {
   const frame = documentFrames.get(doc) ?? doc.defaultView?.frameElement ?? null;
   if (!frame) return false;
   try {
     const current = (frame as HTMLIFrameElement).contentDocument;
-    return !!current && current !== doc;
+    return accessibleDocuments.has(doc) ? current !== doc : !!current && current !== doc;
   } catch {
-    return false;
+    return accessibleDocuments.has(doc);
   }
 }
 
@@ -482,6 +492,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   private watchedLinks?: Array<[Node, Node]>;
   private destinationInstalled = false;
   private unmounting = false;
+  private emptyExternalRender = false;
 
   static getDerivedStateFromError(error: unknown) { return { failure: { error } }; }
   componentDidCatch(error: unknown) {
@@ -591,6 +602,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       state.failure !== this.state.failure || state.markerReady !== this.state.markerReady;
   }
   componentDidMount() {
+    this.unmounting = false;
     this.confirmFrame();
     this.refreshRoots();
     if (this.wantMarker) this.ensureMarker();
@@ -744,13 +756,16 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     else this.forceUpdate();
   }
   private refreshRootsFromInsertion = () => {
-    if (!this.active || !this.watched) return;
+    // Only a view that confirmed an empty external render can have a root
+    // restored by an insertion; other insertions must not re-walk its roots.
+    if (!this.active || !this.watched || !this.emptyExternalRender) return;
     const current = this.intendedRoots();
     if (current.length === 0) return;
     if (current.length === this.rootNodes.length &&
       current.every((node, index) => node === this.rootNodes[index])) return;
     this.rootNodes = current;
     this.hadRoots = true;
+    this.emptyExternalRender = false;
     this.stopDestinationWatch();
     this.ensureDestinationWatch();
   };
@@ -771,11 +786,13 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       if (current.length === 0) {
         this.rootNodes = current;
         this.hadRoots = false;
+        this.emptyExternalRender = true;
         return false;
       }
       if (current.some(node => hostConnected(node))) {
         this.rootNodes = current;
         this.hadRoots = true;
+        this.emptyExternalRender = false;
         if (this.watched) {
           this.stopDestinationWatch();
           this.ensureDestinationWatch();
@@ -797,8 +814,16 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     if (externalRoots.some(node => hostConnected(node))) {
       this.rootNodes = current;
       this.hadRoots = true;
+      this.emptyExternalRender = false;
       // A replaced external root must be watched under its new identity.
       if (this.watched) this.ensureDestinationWatch();
+      return false;
+    }
+    if (!this.unmounting && this.emptyExternalRender && externalRoots.length === 0) {
+      // The same confirmed empty render is still in effect; later checks
+      // (foreign insertions, deferred errors) must recognize it again.
+      this.rootNodes = current;
+      this.hadRoots = current.length > 0;
       return false;
     }
     if (!this.unmounting && externalRoots.length === 0 &&
@@ -809,6 +834,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       // picked up by insertion again.
       this.rootNodes = current;
       this.hadRoots = current.length > 0;
+      this.emptyExternalRender = true;
       return false;
     }
     // A marker keeps its DOM parent inside a removed subtree. A connected
@@ -900,12 +926,10 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       if (!containers.has(container) || container === this.boundary) continue;
       for (const root of containerRoots) {
         const watch = subscribe(container, root);
-        // A root restored into a specific destination after a temporary null
-        // render is only visible as an insertion into that destination.
-        if (container.nodeType === 11 ||
-          (container.nodeType === 1 && (container as Element).tagName !== "BODY" && (container as Element).tagName !== "HTML")) {
-          watch.onInsert = this.refreshRootsFromInsertion;
-        }
+        // A root restored after a temporary null render is only visible as
+        // an insertion into its destination (global ones included); the
+        // refresh itself is gated to views awaiting a restore.
+        watch.onInsert = this.refreshRootsFromInsertion;
         this.contentUnsubscribes.push(watchPortalDestination(container, watch));
       }
     }
@@ -916,10 +940,17 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       this.contentUnsubscribes.push(watchPortalDestination(parent, subscribe(parent, child)));
     }
     // Navigating a hosting iframe swaps its document without any DOM
-    // mutation in this document, so listen for its load instead.
+    // mutation in this document, so listen for its load instead. The old
+    // document also announces its exit with pagehide, which fires before
+    // the new document is committed (and before load if a subresource is
+    // still pending).
     const frames = new Set<Node>();
+    const hostingDocs = new Set<Document>();
     for (const [child, parent] of links) {
-      if (child.nodeType === 9) frames.add(parent);
+      if (child.nodeType === 9) {
+        frames.add(parent);
+        hostingDocs.add(child as Document);
+      }
     }
     for (const frame of frames) {
       const onLoad = () => {
@@ -929,6 +960,15 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       };
       frame.addEventListener("load", onLoad);
       this.frameCleanups.push(() => frame.removeEventListener("load", onLoad));
+    }
+    for (const doc of hostingDocs) {
+      const win = doc.defaultView;
+      if (!win) continue;
+      const onPageHide = () => {
+        if (this.active) this.activate(undefined);
+      };
+      win.addEventListener("pagehide", onPageHide);
+      this.frameCleanups.push(() => win.removeEventListener("pagehide", onPageHide));
     }
     this.watchedRootNodes = [...roots];
     this.watchedContainers = [...this.portalContainers];

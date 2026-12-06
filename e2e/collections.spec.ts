@@ -2035,6 +2035,179 @@ test("React cancels when the iframe hosting the view root is removed", async ({ 
   release();
 });
 
+test("React cancels when a root restored into document.body is removed", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalOuter&nested&portalSwapBody");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { removeViewContainer(): void }).removeViewContainer());
+  await page.evaluate(() => (window as unknown as { setPortalSwapMode(mode: string): void }).setPortalSwapMode("null"));
+  await expect(page.getByTestId("portal-swap-root")).toBeHidden();
+  await page.evaluate(() => (window as unknown as { setPortalSwapMode(mode: string): void }).setPortalSwapMode("section"));
+  await expect(page.getByRole("button", { name: "Save" }).first()).toBeVisible();
+  await page.evaluate(() => document.querySelector("[data-testid=portal-swap-root]")?.remove());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
+test("React keeps a save alive on foreign insertions during a temporary null root", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalOuter&nested&portalSwap");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { removeViewContainer(): void }).removeViewContainer());
+  await page.evaluate(() => (window as unknown as { setPortalSwapMode(mode: string): void }).setPortalSwapMode("null"));
+  await expect(page.getByTestId("portal-swap-root")).toBeHidden();
+  await page.evaluate(() => document.querySelector("section")?.appendChild(document.createElement("i")));
+  await page.waitForTimeout(100);
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+  await page.evaluate(() => (window as unknown as { setPortalSwapMode(mode: string): void }).setPortalSwapMode("section"));
+  await expect(page.getByRole("button", { name: "Save" }).first()).toBeVisible();
+  release();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("success");
+});
+
+test("React reports an error rejected during a temporary null root after restoring it", async ({ page }) => {
+  await page.goto("/tests/collections.html?react&suspense&lateReject&portalSwap&nested");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { removeViewContainer(): void }).removeViewContainer());
+  await page.evaluate(() => (window as unknown as { setPortalSwapMode(mode: string): void }).setPortalSwapMode("null"));
+  await expect(page.getByTestId("portal-swap-root")).toBeHidden();
+  await page.evaluate(() => (window as unknown as { rejectSave(error: Error): void }).rejectSave(new Error("null-state failure")));
+  await page.waitForTimeout(100);
+  await expect(page.getByRole("alert")).toContainText("null-state failure");
+  expect(await page.evaluate(() => (window as unknown as { onErrorCalls?: number }).onErrorCalls ?? 0)).toBe(1);
+  await page.evaluate(() => (window as unknown as { setPortalSwapMode(mode: string): void }).setPortalSwapMode("section"));
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("error");
+});
+
+for (const suffix of ["", "&activity"] as const) {
+  test(`React keeps a save alive through a temporary null root after showing the view again${suffix}`, async ({ page }) => {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/fixture/change", async route => {
+      await held;
+      await route.fulfill({ status: 200, body: "{}" });
+    });
+    await page.goto(`/tests/collections.html?react&network&suspense&portalOuter&nested&portalSwap${suffix}`);
+    await page.getByRole("textbox", { name: "First" }).fill("approved");
+    await page.getByRole("button", { name: "Save" }).first().click();
+    await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+    await page.evaluate(() => (window as unknown as { suspense: { hide(): void; show(): void } }).suspense.hide());
+    await page.waitForTimeout(100);
+    await page.evaluate(() => (window as unknown as { suspense: { hide(): void; show(): void } }).suspense.show());
+    await expect(page.getByRole("button", { name: "Save" }).first()).toBeVisible();
+    await page.evaluate(() => (window as unknown as { removeViewContainer(): void }).removeViewContainer());
+    await page.evaluate(() => (window as unknown as { setPortalSwapMode(mode: string): void }).setPortalSwapMode("null"));
+    await expect(page.getByTestId("portal-swap-root")).toBeHidden();
+    await page.waitForTimeout(100);
+    expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+    await page.evaluate(() => (window as unknown as { setPortalSwapMode(mode: string): void }).setPortalSwapMode("section"));
+    await expect(page.getByRole("button", { name: "Save" }).first()).toBeVisible();
+    release();
+    await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("success");
+  });
+}
+
+test("React cancels when a portal iframe navigates while a subresource is still loading", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  let releaseImage!: () => void;
+  const heldImage = new Promise<void>(resolve => { releaseImage = resolve; });
+  await page.route("**/held-image", async route => {
+    await heldImage;
+    await route.fulfill({ status: 200, body: "x" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalOuter");
+  await page.evaluate(() => (window as unknown as { movePortalDestToIframe(): void }).movePortalDestToIframe());
+  const framedForm = page.frameLocator("#portal-iframe");
+  await framedForm.getByRole("textbox", { name: "First" }).fill("approved");
+  await framedForm.getByRole("button", { name: "Save" }).first().click();
+  await expect(framedForm.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { removeOuterShell(): void }).removeOuterShell());
+  await page.evaluate(() => (window as unknown as { navigatePortalIframeHeld(): void }).navigatePortalIframeHeld());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  releaseImage();
+  release();
+});
+
+test("React cancels when a portal iframe navigates to an opaque-origin document", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalOuter");
+  await page.evaluate(() => (window as unknown as { movePortalDestToIframe(): void }).movePortalDestToIframe());
+  const framedForm = page.frameLocator("#portal-iframe");
+  await framedForm.getByRole("textbox", { name: "First" }).fill("approved");
+  await framedForm.getByRole("button", { name: "Save" }).first().click();
+  await expect(framedForm.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { removeOuterShell(): void }).removeOuterShell());
+  await page.evaluate(() => (window as unknown as { navigatePortalIframeSandbox(): void }).navigatePortalIframeSandbox());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
+test("React does not re-walk portal roots for a foreign insertion into one destination", async ({ page }) => {
+  await page.addInitScript(() => {
+    const descriptor = Object.getOwnPropertyDescriptor(Node.prototype, "nodeType")!;
+    const fixture = window as unknown as { buttonReads?: number };
+    fixture.buttonReads = 0;
+    Object.defineProperty(Node.prototype, "nodeType", {
+      configurable: true,
+      get() {
+        if (this instanceof HTMLButtonElement) fixture.buttonReads = (fixture.buttonReads ?? 0) + 1;
+        return descriptor.get!.call(this);
+      },
+    });
+  });
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalMany");
+  await page.getByRole("textbox", { name: "First" }).first().fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  const reads = await page.evaluate(async () => {
+    const fixture = window as unknown as { buttonReads?: number };
+    fixture.buttonReads = 0;
+    document.querySelector("#shared-portal-parent > div")?.appendChild(document.createElement("i"));
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    return fixture.buttonReads ?? 0;
+  });
+  expect(reads).toBeLessThanOrEqual(10);
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+  release();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("success");
+});
+
 for (const mode of ["textSwap", "nullSwap"] as const) {
   test(`React keeps a save alive when the root renders ${mode === "textSwap" ? "text" : "null"} while pending`, async ({ page }) => {
     let release!: () => void;

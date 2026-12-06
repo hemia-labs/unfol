@@ -342,6 +342,9 @@ const components = {
         if (!sharedPortalParent.isConnected) document.body.append(sharedPortalParent);
         return <div data-testid="outer-shell"><p>Shell</p>{sharedPortalDests.map((dest, index) => createPortal(children, dest, index))}</div>;
       }
+      if (mode.has("portalSwapBody")) {
+        return <div data-testid="outer-shell"><p>Shell</p>{createPortal(<SwapRoot>{children}</SwapRoot>, document.body)}</div>;
+      }
       if (!portalDest.isConnected) document.body.append(portalDest);
       return <div data-testid="outer-shell"><p>Shell</p>{createPortal(mode.has("portalSwap") ? <SwapRoot>{children}</SwapRoot> : children, portalDest)}</div>;
     } }),
@@ -546,7 +549,7 @@ if (mode.has("native")) {
     : mode.has("collapsed") ? collapsedSpec
     : mode.has("tagSwap") ? tagSwapSpec
     : mode.has("textSwap") ? textSwapSpec
-    : mode.has("portalOuter") || mode.has("portalMany") || mode.has("portalSwap") ? portalOuterSpec
+    : mode.has("portalOuter") || mode.has("portalMany") || mode.has("portalSwap") || mode.has("portalSwapBody") ? portalOuterSpec
     : mode.has("nullSwap") ? nullSwapSpec
     : mode.has("footer") ? footerSpec : spec;
   let portalSection: HTMLElement | undefined;
@@ -621,6 +624,17 @@ if (mode.has("native")) {
   (window as unknown as { navigatePortalIframe: () => void }).navigatePortalIframe = () => {
     const frame = document.getElementById("portal-iframe") as HTMLIFrameElement | null;
     if (frame) frame.srcdoc = "<p>navigated</p>";
+  };
+  (window as unknown as { navigatePortalIframeHeld: () => void }).navigatePortalIframeHeld = () => {
+    const frame = document.getElementById("portal-iframe") as HTMLIFrameElement | null;
+    if (frame) frame.srcdoc = '<img src="/held-image">';
+  };
+  (window as unknown as { navigatePortalIframeSandbox: () => void }).navigatePortalIframeSandbox = () => {
+    const frame = document.getElementById("portal-iframe") as HTMLIFrameElement | null;
+    if (frame) {
+      frame.setAttribute("sandbox", "");
+      frame.srcdoc = "<p>opaque</p>";
+    }
   };
   (window as unknown as { setPortalSwapMode: (mode: string) => void }).setPortalSwapMode = mode => {
     setPortalSwapMode(mode);
