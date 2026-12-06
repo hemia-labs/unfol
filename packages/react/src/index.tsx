@@ -414,6 +414,8 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   private watchedRootNodes?: Node[];
   private portalContainers: Node[] = [];
   private watchedContainers?: Node[];
+  private watchedContainerParents?: Array<Node | null>;
+  private destinationInstalled = false;
 
   static getDerivedStateFromError(error: unknown) { return { failure: { error } }; }
   componentDidCatch(error: unknown) {
@@ -744,12 +746,14 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     const sameContainers = this.watchedContainers !== undefined &&
       this.watchedContainers.length === this.portalContainers.length &&
       this.watchedContainers.every((node, index) => node === this.portalContainers[index]);
-    if (this.destinationUnsubscribe && sameRoots && sameContainers) return;
+    if (this.destinationInstalled && sameRoots && sameContainers) return;
     this.stopDestinationWatch();
     const check = () => {
-      // A portal destination can remove the top node without invoking the
-      // unmount lifecycle. The shared observer only checks after a removal.
-      if (this.active && this.removedFromMountedParent()) this.activate(undefined);
+      if (!this.active) return;
+      // A moved destination keeps its roots connected but its physical parent
+      // changed: re-subscribe under the new parent before judging removal.
+      this.refreshPortalParents();
+      if (this.removedFromMountedParent()) this.activate(undefined);
     };
     if (this.portalTop) {
       this.destinationUnsubscribe = watchPortalDestination(this.boundary, { top: this.portalTop, check });
@@ -768,13 +772,27 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
           this.contentUnsubscribes.push(watchPortalDestination(container, { top: root, check }));
         }
       }
-      // Removing the destination itself is only visible to its parent.
-      if (container.parentNode) {
-        this.contentUnsubscribes.push(watchPortalDestination(container.parentNode, { top: container, check }));
+      // Removing the destination (or any ancestor wrapping it) is only visible
+      // to that ancestor's parent, so watch every link up to the boundary.
+      let child: Node = container;
+      for (let parent: Node | null = container.parentNode; parent; child = parent, parent = parent.parentNode) {
+        this.contentUnsubscribes.push(watchPortalDestination(parent, { top: child, check }));
+        if (parent === this.boundary) break;
       }
     }
     this.watchedRootNodes = [...roots];
     this.watchedContainers = [...this.portalContainers];
+    this.watchedContainerParents = this.portalContainers.map(container => container.parentNode);
+    this.destinationInstalled = true;
+  }
+  private refreshPortalParents() {
+    if (!this.watchedContainerParents) return;
+    const parents = this.portalContainers.map(container => container.parentNode);
+    const changed = parents.length !== this.watchedContainerParents.length ||
+      parents.some((parent, index) => parent !== this.watchedContainerParents![index]);
+    if (!changed) return;
+    this.stopDestinationWatch();
+    this.ensureDestinationWatch();
   }
   private stopDestinationWatch() {
     this.destinationUnsubscribe?.();
@@ -783,6 +801,8 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     this.contentUnsubscribes = [];
     this.watchedRootNodes = undefined;
     this.watchedContainers = undefined;
+    this.watchedContainerParents = undefined;
+    this.destinationInstalled = false;
   }
   private startCancellable(lifetime: ActionLifetime) {
     this.ensureWatched();

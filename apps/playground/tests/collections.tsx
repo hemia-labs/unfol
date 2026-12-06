@@ -589,6 +589,23 @@ if (mode.has("native")) {
   (window as unknown as { removePortalDest: () => void }).removePortalDest = () => {
     document.getElementById("inner-portal")?.remove();
   };
+  (window as unknown as { wrapPortalDest: () => void }).wrapPortalDest = () => {
+    const dest = document.getElementById("inner-portal")!;
+    const wrapper = document.createElement("aside");
+    wrapper.id = "portal-wrapper";
+    dest.before(wrapper);
+    wrapper.append(dest);
+  };
+  (window as unknown as { removePortalWrapper: () => void }).removePortalWrapper = () => {
+    document.getElementById("portal-wrapper")?.remove();
+  };
+  (window as unknown as { movePortalDest: () => void }).movePortalDest = () => {
+    const dest = document.getElementById("inner-portal")!;
+    const target = document.createElement("aside");
+    target.id = "moved-dest-parent";
+    document.body.append(target);
+    target.append(dest);
+  };
   (window as unknown as { insertSiblingAside: () => void }).insertSiblingAside = () => {
     const marker = document.querySelector("template[data-unfol-marker]")!;
     const aside = document.createElement("aside");
