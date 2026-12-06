@@ -115,7 +115,7 @@ function childWithin(node: Node, boundary: Node): Node | undefined {
 // A portal destination can lose its top node without a React lifecycle call.
 // Share one destination observer per node and index watches by their top node,
 // so removing an unrelated node checks only the affected portal.
-type PortalWatch = { top: Node; check(): void };
+type PortalWatch = { top: Node; check(): void; onInsert?: () => void };
 const portalWatches = new WeakMap<Node, { observer: MutationObserver; watches: Map<Node, Set<PortalWatch>> }>();
 
 function watchPortalDestination(boundary: Node, watch: PortalWatch): () => void {
@@ -123,13 +123,20 @@ function watchPortalDestination(boundary: Node, watch: PortalWatch): () => void 
   if (!entry) {
     const watches = new Map<Node, Set<PortalWatch>>();
     const observer = new MutationObserver(records => {
+      const inserted = new Set<PortalWatch>();
       for (const record of records) {
         for (const node of record.removedNodes) {
           const affected = watches.get(node);
           if (!affected) continue;
           for (const item of [...affected]) item.check();
         }
+        if (record.addedNodes.length) {
+          for (const subscriptions of watches.values()) {
+            for (const item of subscriptions) if (item.onInsert) inserted.add(item);
+          }
+        }
       }
+      for (const item of inserted) item.onInsert!();
     });
     observer.observe(boundary, { childList: true });
     entry = { observer, watches };
@@ -161,6 +168,24 @@ function frameElementOf(doc: Document): Element | null {
   return frame ?? documentFrames.get(doc) ?? null;
 }
 
+// An iframe element stays connected when it navigates, but then it shows a
+// different document than the one the view was mounted in.
+function documentReplaced(doc: Document): boolean {
+  const frame = documentFrames.get(doc) ?? doc.defaultView?.frameElement ?? null;
+  if (!frame) return false;
+  try {
+    const current = (frame as HTMLIFrameElement).contentDocument;
+    return !!current && current !== doc;
+  } catch {
+    return false;
+  }
+}
+
+function nodeInReplacedDocument(node: Node): boolean {
+  const doc = node.nodeType === 9 ? node as Document : node.ownerDocument;
+  return !!doc && documentReplaced(doc);
+}
+
 function parentThroughHosts(node: Node): Node | null {
   if (node.nodeType === 11) return (node as ShadowRoot).host;
   if (node.nodeType === 9) return frameElementOf(node as Document);
@@ -174,6 +199,7 @@ function hostConnected(node: Node): boolean {
   let current: Node | null = node;
   while (current) {
     if (current.nodeType === 9) {
+      if (documentReplaced(current as Document)) return false;
       const frame = frameElementOf(current as Document);
       if (!frame) return true;
       current = frame;
@@ -438,6 +464,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   private watched?: MutationObserver;
   private destinationUnsubscribe?: () => void;
   private contentUnsubscribes: Array<() => void> = [];
+  private frameCleanups: Array<() => void> = [];
   private wantMarker = false;
   private markerWanted = false;
   private wantWatch = false;
@@ -454,6 +481,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   private watchedContainers?: Node[];
   private watchedLinks?: Array<[Node, Node]>;
   private destinationInstalled = false;
+  private unmounting = false;
 
   static getDerivedStateFromError(error: unknown) { return { failure: { error } }; }
   componentDidCatch(error: unknown) {
@@ -569,6 +597,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     if (this.wantWatch) this.ensureWatched();
   }
   componentWillUnmount() {
+    this.unmounting = true;
     // React calls this hook when Suspense or Activity hides a tree too. Those
     // keep the host nodes mounted; a disconnection in the same commit is a real
     // unmount. A boundary that is itself detached and still contains the marker
@@ -714,9 +743,21 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     if (!this.state.markerReady) this.setState({ markerReady: true });
     else this.forceUpdate();
   }
+  private refreshRootsFromInsertion = () => {
+    if (!this.active || !this.watched) return;
+    const current = this.intendedRoots();
+    if (current.length === 0) return;
+    if (current.length === this.rootNodes.length &&
+      current.every((node, index) => node === this.rootNodes[index])) return;
+    this.rootNodes = current;
+    this.hadRoots = true;
+    this.stopDestinationWatch();
+    this.ensureDestinationWatch();
+  };
   private removedFromMountedParent() {
     const marker = this.marker;
     if (!marker) return false;
+    if (nodeInReplacedDocument(marker)) return true;
     if (marker.isConnected) {
       if (!this.retainedActions && !this.pendingActionTotal) return false;
       // Fast path: the roots React last rendered are still present.
@@ -743,14 +784,31 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       }
       return true;
     }
-    // The marker's own container can be removed while a portal root of this
-    // view stays mounted in a destination outside it. Only a real unmount
-    // leaves no host-connected root behind.
-    if (this.rootNodes.some(node => hostConnected(node))) return false;
+    // The marker's own container can be removed while portal roots of this
+    // view stay mounted outside it. Roots inside the marker's detached
+    // subtree are disconnected by that removal alone; external roots decide
+    // whether React still renders the view.
+    let detachedTop: Node = marker;
+    while (detachedTop.parentNode) detachedTop = detachedTop.parentNode;
+    const external = (node: Node) => node !== detachedTop && !detachedTop.contains(node);
+    if (this.rootNodes.length > 0 && this.rootNodes.every(node => hostConnected(node))) return false;
     const current = this.intendedRoots();
-    if (current.some(node => hostConnected(node))) {
+    const externalRoots = current.filter(node => external(node));
+    if (externalRoots.some(node => hostConnected(node))) {
       this.rootNodes = current;
       this.hadRoots = true;
+      // A replaced external root must be watched under its new identity.
+      if (this.watched) this.ensureDestinationWatch();
+      return false;
+    }
+    if (!this.unmounting && externalRoots.length === 0 &&
+      this.rootNodes.some(node => external(node) && !current.includes(node))) {
+      // React confirmed a render without external host content (e.g. null):
+      // the previous external roots left the fiber tree instead of being
+      // removed by the host. Keep destination watches so a restored root is
+      // picked up by insertion again.
+      this.rootNodes = current;
+      this.hadRoots = current.length > 0;
       return false;
     }
     // A marker keeps its DOM parent inside a removed subtree. A connected
@@ -758,7 +816,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     // that no longer contains the marker means the view itself was unmounted.
     if (!this.boundary) this.resolveBoundary(marker);
     const boundary = this.boundary;
-    return !!boundary && (hostConnected(boundary) || !boundary.contains(marker));
+    return !!boundary && (nodeInReplacedDocument(boundary) || hostConnected(boundary) || !boundary.contains(marker));
   }
   private ensureWatched() {
     this.wantWatch = true;
@@ -818,19 +876,37 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     if (this.portalTop) {
       this.destinationUnsubscribe = watchPortalDestination(this.boundary, subscribe(this.boundary, this.portalTop));
     }
+    // Read each root's parent once and group roots by it, instead of crossing
+    // every root with every portal container.
+    const parentByRoot = new Map<Node, Node | null>();
+    const rootsByParent = new Map<Node, Node[]>();
     for (const root of roots) {
-      if (root !== this.portalTop && root.parentNode === this.boundary) {
+      const parent = root.parentNode;
+      parentByRoot.set(root, parent);
+      if (!parent) continue;
+      let siblings = rootsByParent.get(parent);
+      if (!siblings) rootsByParent.set(parent, siblings = []);
+      siblings.push(root);
+    }
+    for (const root of roots) {
+      if (root !== this.portalTop && parentByRoot.get(root) === this.boundary) {
         // A direct portal has no wrapper around the view, so its visible root is
         // a sibling of the observed marker and needs its own destination watch.
         this.contentUnsubscribes.push(watchPortalDestination(this.boundary, subscribe(this.boundary, root)));
       }
     }
-    for (const container of this.portalContainers) {
-      if (container === this.boundary) continue;
-      for (const root of roots) {
-        if (root.parentNode === container) {
-          this.contentUnsubscribes.push(watchPortalDestination(container, subscribe(container, root)));
+    const containers = new Set(this.portalContainers);
+    for (const [container, containerRoots] of rootsByParent) {
+      if (!containers.has(container) || container === this.boundary) continue;
+      for (const root of containerRoots) {
+        const watch = subscribe(container, root);
+        // A root restored into a specific destination after a temporary null
+        // render is only visible as an insertion into that destination.
+        if (container.nodeType === 11 ||
+          (container.nodeType === 1 && (container as Element).tagName !== "BODY" && (container as Element).tagName !== "HTML")) {
+          watch.onInsert = this.refreshRootsFromInsertion;
         }
+        this.contentUnsubscribes.push(watchPortalDestination(container, watch));
       }
     }
     for (const [child, parent] of links) {
@@ -839,17 +915,46 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       if (child.nodeType === 9) continue;
       this.contentUnsubscribes.push(watchPortalDestination(parent, subscribe(parent, child)));
     }
+    // Navigating a hosting iframe swaps its document without any DOM
+    // mutation in this document, so listen for its load instead.
+    const frames = new Set<Node>();
+    for (const [child, parent] of links) {
+      if (child.nodeType === 9) frames.add(parent);
+    }
+    for (const frame of frames) {
+      const onLoad = () => {
+        if (!this.active) return;
+        this.refreshPortalChain();
+        if (this.removedFromMountedParent()) this.activate(undefined);
+      };
+      frame.addEventListener("load", onLoad);
+      this.frameCleanups.push(() => frame.removeEventListener("load", onLoad));
+    }
     this.watchedRootNodes = [...roots];
     this.watchedContainers = [...this.portalContainers];
     this.watchedLinks = links;
     this.destinationInstalled = true;
   }
+  private crossesFrame(start: Node): boolean {
+    let current: Node | null = start;
+    while (current) {
+      if (current.nodeType === 9) return frameElementOf(current as Document) !== null;
+      current = parentThroughHosts(current);
+    }
+    return false;
+  }
   private portalChain(): Array<[Node, Node]> {
     const links: Array<[Node, Node]> = [];
     const seen = new Set<Node>();
     const byParent = new Map<Node, Set<Node>>();
-    for (const container of this.portalContainers) {
-      if (container === this.boundary || seen.has(container)) continue;
+    // A view whose boundary itself lives in an iframe must also observe the
+    // hosting element, even when it has no portals of its own.
+    const starts = this.boundary && this.crossesFrame(this.boundary)
+      ? [...this.portalContainers, this.boundary]
+      : this.portalContainers;
+    for (const [index, container] of starts.entries()) {
+      const isBoundaryStart = index >= this.portalContainers.length;
+      if ((!isBoundaryStart && container === this.boundary) || seen.has(container)) continue;
       seen.add(container);
       let child: Node = container;
       for (let parent: Node | null = parentThroughHosts(child); parent; child = parent, parent = parentThroughHosts(child)) {
@@ -874,6 +979,8 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     this.ensureDestinationWatch(links);
   }
   private stopDestinationWatch() {
+    for (const cleanup of this.frameCleanups) cleanup();
+    this.frameCleanups = [];
     this.destinationUnsubscribe?.();
     this.destinationUnsubscribe = undefined;
     for (const unsubscribe of this.contentUnsubscribes) unsubscribe();
@@ -919,6 +1026,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     return previous.frame.view.input !== this.props.frame.view.input ? captureFocus(document) : null;
   }
   componentDidUpdate(previous: BoundaryProps, _state: BoundaryState, restore: (() => void) | null) {
+    this.unmounting = false;
     if (this.watched && this.refreshRoots()) {
       this.stopDestinationWatch();
       this.ensureDestinationWatch();
