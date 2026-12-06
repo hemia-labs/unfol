@@ -600,6 +600,15 @@ if (mode.has("native")) {
   (window as unknown as { removePortalDest: () => void }).removePortalDest = () => {
     document.getElementById("inner-portal")?.remove();
   };
+  (window as unknown as { movePortalDestToIframe: () => void }).movePortalDestToIframe = () => {
+    const frame = document.createElement("iframe");
+    frame.id = "portal-iframe";
+    document.body.append(frame);
+    frame.contentDocument!.body.append(document.getElementById("inner-portal")!);
+  };
+  (window as unknown as { removePortalIframe: () => void }).removePortalIframe = () => {
+    document.getElementById("portal-iframe")?.remove();
+  };
   (window as unknown as { removeSharedPortalParent: () => void }).removeSharedPortalParent = () => {
     document.getElementById("shared-portal-parent")?.remove();
   };

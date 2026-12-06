@@ -1909,6 +1909,47 @@ test("React checks removal once for destinations sharing one portal ancestor", a
   await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("success");
 });
 
+test("React keeps a save alive when the marker container is removed but the portal form stays", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalOuter&nested");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { removeViewContainer(): void }).removeViewContainer());
+  await page.waitForTimeout(100);
+  await expect(page.getByRole("button", { name: "Save" }).first()).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+  release();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("success");
+});
+
+test("React cancels when the same-origin iframe hosting a portal destination is removed", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalOuter");
+  await page.evaluate(() => (window as unknown as { movePortalDestToIframe(): void }).movePortalDestToIframe());
+  const framedForm = page.frameLocator("#portal-iframe");
+  await framedForm.getByRole("textbox", { name: "First" }).fill("approved");
+  await framedForm.getByRole("button", { name: "Save" }).first().click();
+  await expect(framedForm.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { removeOuterShell(): void }).removeOuterShell());
+  await page.waitForTimeout(50);
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+  await page.evaluate(() => (window as unknown as { removePortalIframe(): void }).removePortalIframe());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
 for (const mode of ["textSwap", "nullSwap"] as const) {
   test(`React keeps a save alive when the root renders ${mode === "textSwap" ? "text" : "null"} while pending`, async ({ page }) => {
     let release!: () => void;
@@ -1920,7 +1961,10 @@ for (const mode of ["textSwap", "nullSwap"] as const) {
     await page.goto(`/tests/collections.html?react&network&suspense&${mode}`);
     await page.getByRole("textbox", { name: "First" }).fill("approved");
     await page.getByRole("button", { name: "Save" }).first().click();
-    await page.waitForTimeout(50);
+    // The root must actually swap away from the form while the response is held.
+    await expect(page.getByRole("button", { name: "Save" }).first()).toBeHidden();
+    await expect(page.getByRole("textbox", { name: "First" })).toBeHidden();
+    if (mode === "textSwap") await expect(page.getByText("Guardando…")).toBeVisible();
     expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
     release();
     await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("success");

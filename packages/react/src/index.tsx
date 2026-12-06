@@ -151,8 +151,42 @@ function watchPortalDestination(boundary: Node, watch: PortalWatch): () => void 
   };
 }
 
-function parentThroughShadow(node: Node): Node | null {
-  return node.nodeType === 11 ? (node as ShadowRoot).host : node.parentNode;
+// A removed iframe loses its document's defaultView, so remember its
+// hosting element while the frame is still connected.
+const documentFrames = new WeakMap<Document, Element>();
+
+function frameElementOf(doc: Document): Element | null {
+  const frame = doc.defaultView?.frameElement ?? null;
+  if (frame) documentFrames.set(doc, frame);
+  return frame ?? documentFrames.get(doc) ?? null;
+}
+
+function parentThroughHosts(node: Node): Node | null {
+  if (node.nodeType === 11) return (node as ShadowRoot).host;
+  if (node.nodeType === 9) return frameElementOf(node as Document);
+  return node.parentNode;
+}
+
+// A node inside a removed iframe still reports isConnected within that
+// iframe's document, so walk through ShadowRoot hosts and hosting documents
+// to the element that embeds them before judging connectivity.
+function hostConnected(node: Node): boolean {
+  let current: Node | null = node;
+  while (current) {
+    if (current.nodeType === 9) {
+      const frame = frameElementOf(current as Document);
+      if (!frame) return true;
+      current = frame;
+      continue;
+    }
+    if (current.nodeType === 11) {
+      current = (current as ShadowRoot).host;
+      continue;
+    }
+    if (!current.isConnected) return false;
+    current = current.parentNode;
+  }
+  return true;
 }
 
 function createState(initial: Values, lifetime: ActionLifetime = { tracker: new ActionTracker(), current: null }) {
@@ -686,7 +720,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     if (marker.isConnected) {
       if (!this.retainedActions && !this.pendingActionTotal) return false;
       // Fast path: the roots React last rendered are still present.
-      if (this.rootNodes.some(node => node.isConnected)) return false;
+      if (this.rootNodes.some(node => hostConnected(node))) return false;
       // React may have swapped the root without re-rendering this boundary
       // (for example a component with local state). Recompute the intended
       // roots from the current fiber tree: a legitimate text/null render has
@@ -698,7 +732,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
         this.hadRoots = false;
         return false;
       }
-      if (current.some(node => node.isConnected)) {
+      if (current.some(node => hostConnected(node))) {
         this.rootNodes = current;
         this.hadRoots = true;
         if (this.watched) {
@@ -709,12 +743,22 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       }
       return true;
     }
+    // The marker's own container can be removed while a portal root of this
+    // view stays mounted in a destination outside it. Only a real unmount
+    // leaves no host-connected root behind.
+    if (this.rootNodes.some(node => hostConnected(node))) return false;
+    const current = this.intendedRoots();
+    if (current.some(node => hostConnected(node))) {
+      this.rootNodes = current;
+      this.hadRoots = true;
+      return false;
+    }
     // A marker keeps its DOM parent inside a removed subtree. A connected
     // boundary means an ancestor inside it was removed; a detached boundary
     // that no longer contains the marker means the view itself was unmounted.
     if (!this.boundary) this.resolveBoundary(marker);
     const boundary = this.boundary;
-    return !!boundary && (boundary.isConnected || !boundary.contains(marker));
+    return !!boundary && (hostConnected(boundary) || !boundary.contains(marker));
   }
   private ensureWatched() {
     this.wantWatch = true;
@@ -740,7 +784,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     observer.observe(this.portalTop ?? this.boundary ?? marker.getRootNode(), { childList: true, subtree: true });
     this.ensureDestinationWatch();
   }
-  private ensureDestinationWatch() {
+  private ensureDestinationWatch(knownLinks?: Array<[Node, Node]>) {
     if (!this.boundary) return;
     if (this.watchedRootNodes === undefined) this.refreshRoots();
     const roots = this.rootNodes;
@@ -750,7 +794,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     const sameContainers = this.watchedContainers !== undefined &&
       this.watchedContainers.length === this.portalContainers.length &&
       this.watchedContainers.every((node, index) => node === this.portalContainers[index]);
-    const links = this.portalChain();
+    const links = knownLinks ?? this.portalChain();
     const sameLinks = this.watchedLinks !== undefined &&
       this.watchedLinks.length === links.length &&
       this.watchedLinks.every(([child, parent], index) => child === links[index]![0] && parent === links[index]![1]);
@@ -790,6 +834,9 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       }
     }
     for (const [child, parent] of links) {
+      // The document-to-iframe link cannot be observed from the iframe
+      // element; removing the element itself is watched at its own parent.
+      if (child.nodeType === 9) continue;
       this.contentUnsubscribes.push(watchPortalDestination(parent, subscribe(parent, child)));
     }
     this.watchedRootNodes = [...roots];
@@ -800,12 +847,16 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   private portalChain(): Array<[Node, Node]> {
     const links: Array<[Node, Node]> = [];
     const seen = new Set<Node>();
+    const byParent = new Map<Node, Set<Node>>();
     for (const container of this.portalContainers) {
       if (container === this.boundary || seen.has(container)) continue;
       seen.add(container);
       let child: Node = container;
-      for (let parent: Node | null = parentThroughShadow(child); parent; child = parent, parent = parentThroughShadow(child)) {
-        if (!links.some(([existingChild, existingParent]) => existingChild === child && existingParent === parent)) {
+      for (let parent: Node | null = parentThroughHosts(child); parent; child = parent, parent = parentThroughHosts(child)) {
+        let children = byParent.get(parent);
+        if (!children) byParent.set(parent, children = new Set());
+        if (!children.has(child)) {
+          children.add(child);
           links.push([child, parent]);
         }
         if (parent === this.boundary) break;
@@ -820,7 +871,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       links.some(([child, parent], index) => child !== this.watchedLinks![index]![0] || parent !== this.watchedLinks![index]![1]);
     if (!changed) return;
     this.stopDestinationWatch();
-    this.ensureDestinationWatch();
+    this.ensureDestinationWatch(links);
   }
   private stopDestinationWatch() {
     this.destinationUnsubscribe?.();
