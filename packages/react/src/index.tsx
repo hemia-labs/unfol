@@ -730,17 +730,34 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     const next = this.marker?.isConnected ? this.intendedRoots() : previous;
     this.rootNodes = next;
     if (this.marker?.isConnected) this.hadRoots = next.length > 0;
-    // Remember hosting frames while their documents are still reachable, so
-    // deferred error checks can tell a document that later disappears even
-    // when no cancellable watch was ever installed for this view.
-    const docs = new Set<Document>();
-    if (this.marker?.ownerDocument) docs.add(this.marker.ownerDocument);
-    for (const node of next) if (node.ownerDocument) docs.add(node.ownerDocument);
-    for (const doc of docs) frameElementOf(doc);
+    this.rememberRootDocuments();
     return previous.length !== next.length || previous.some((node, index) => node !== next[index]);
   }
+  // Remember hosting frames while their documents are still reachable, so
+  // deferred error checks can tell a document that later disappears even
+  // when no cancellable watch was ever installed for this view. Roots can
+  // move to another document after mount, so this also runs at action start.
+  private rememberRootDocuments() {
+    const docs = new Set<Document>();
+    if (this.marker?.ownerDocument) docs.add(this.marker.ownerDocument);
+    for (const node of this.rootNodes) if (node.ownerDocument) docs.add(node.ownerDocument);
+    for (const node of this.portalContainers) if (node.ownerDocument) docs.add(node.ownerDocument);
+    for (const doc of docs) frameElementOf(doc);
+  }
   private hasVisibleRootOutside(doc: Document): boolean {
-    return this.rootNodes.some(node => node.ownerDocument !== doc && hostConnected(node));
+    // A root may have been replaced (section -> article) without refreshing
+    // the cache while another root stayed connected; decide on current roots.
+    const current = this.intendedRoots();
+    this.rootNodes = current;
+    this.hadRoots = current.length > 0;
+    return current.some(node => node.ownerDocument !== doc && hostConnected(node));
+  }
+  private inDocument(doc: Document): boolean {
+    const markerDoc = this.marker?.ownerDocument;
+    if (markerDoc === doc) return true;
+    const boundary = this.boundary;
+    if (!boundary) return false;
+    return (boundary.nodeType === 9 ? boundary as Document : boundary.ownerDocument) === doc;
   }
   private resolveBoundary(node: Node) {
     if (this.boundary) return;
@@ -990,9 +1007,12 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       const win = doc.defaultView;
       if (!win) continue;
       const onPageHide = () => {
-        // Only abort when no root outside the exiting document remains;
-        // otherwise the load check after the new document commits decides.
-        if (this.active && !this.hasVisibleRootOutside(doc)) this.activate(undefined);
+        if (!this.active) return;
+        // The exit of the logical root's own document always cancels, even
+        // when a portal root stays visible outside it. A secondary iframe
+        // document only cancels when no root outside it remains; otherwise
+        // the load check after the new document commits decides.
+        if (this.inDocument(doc) || !this.hasVisibleRootOutside(doc)) this.activate(undefined);
       };
       win.addEventListener("pagehide", onPageHide);
       this.frameCleanups.push(() => win.removeEventListener("pagehide", onPageHide));
@@ -1071,6 +1091,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     if (!this.pendingTotal) this.stopWatching();
   }
   private startAction(lifetime: ActionLifetime) {
+    this.rememberRootDocuments();
     this.pendingActions.set(lifetime, (this.pendingActions.get(lifetime) ?? 0) + 1);
     this.pendingActionTotal++;
   }

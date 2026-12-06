@@ -1,4 +1,4 @@
-import { Activity, Component, Suspense, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Activity, Component, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { UnfolView, defineReactComponent, type ReactActionHandler, type ReactComponentContext } from "@unfol/react";
@@ -161,6 +161,8 @@ function statusText(props: Record<string, unknown>) {
 }
 const portalDest = document.createElement("div");
 portalDest.id = "inner-portal";
+const secondPortalDest = document.createElement("div");
+secondPortalDest.id = "second-portal";
 const sharedPortalParent = document.createElement("aside");
 sharedPortalParent.id = "shared-portal-parent";
 const sharedPortalDests = Array.from({ length: 40 }, () => {
@@ -287,10 +289,13 @@ function CommitButton({ props, emit }: Pick<ReactComponentContext, "props" | "em
   return <button ref={button} disabled={props.disabled === true}>{String(props.label ?? "Save")}</button>;
 }
 
-let setPortalSwapMode: (mode: string) => void = () => {};
+const portalSwapSetters = new Set<(mode: string) => void>();
 function SwapRoot({ children }: { children: ReactNode }) {
   const [swapMode, setSwapMode] = useState("section");
-  setPortalSwapMode = setSwapMode;
+  useEffect(() => {
+    portalSwapSetters.add(setSwapMode);
+    return () => { portalSwapSetters.delete(setSwapMode); };
+  }, [setSwapMode]);
   if (swapMode === "null") return null;
   const Tag = swapMode === "article" ? "article" : "section";
   return <Tag data-testid="portal-swap-root">{children}</Tag>;
@@ -340,7 +345,7 @@ const components = {
     render: ({ children }) => {
       if (mode.has("portalMany")) {
         if (!sharedPortalParent.isConnected) document.body.append(sharedPortalParent);
-        return <div data-testid="outer-shell"><p>Shell</p>{sharedPortalDests.map((dest, index) => createPortal(children, dest, index))}</div>;
+        return <div data-testid="outer-shell"><p>Shell</p>{sharedPortalDests.map((dest, index) => createPortal(mode.has("portalSwapMany") ? <SwapRoot>{children}</SwapRoot> : children, dest, index))}</div>;
       }
       if (mode.has("portalManyBody")) {
         for (const dest of sharedPortalDests) if (!dest.isConnected) document.body.append(dest);
@@ -348,6 +353,11 @@ const components = {
       }
       if (mode.has("portalSwapBody")) {
         return <div data-testid="outer-shell"><p>Shell</p>{createPortal(<SwapRoot>{children}</SwapRoot>, document.body)}</div>;
+      }
+      if (mode.has("portalSwapTwo")) {
+        if (!portalDest.isConnected) document.body.append(portalDest);
+        if (!secondPortalDest.isConnected) document.body.append(secondPortalDest);
+        return <div data-testid="outer-shell"><p>Shell</p>{createPortal(<SwapRoot>{children}</SwapRoot>, portalDest)}{createPortal(children, secondPortalDest)}</div>;
       }
       if (!portalDest.isConnected) document.body.append(portalDest);
       return <div data-testid="outer-shell"><p>Shell</p>{createPortal(mode.has("portalSwap") ? <SwapRoot>{children}</SwapRoot> : children, portalDest)}</div>;
@@ -553,7 +563,7 @@ if (mode.has("native")) {
     : mode.has("collapsed") ? collapsedSpec
     : mode.has("tagSwap") ? tagSwapSpec
     : mode.has("textSwap") ? textSwapSpec
-    : mode.has("portalOuter") || mode.has("portalMany") || mode.has("portalManyBody") || mode.has("portalSwap") || mode.has("portalSwapBody") ? portalOuterSpec
+    : mode.has("portalOuter") || mode.has("portalMany") || mode.has("portalManyBody") || mode.has("portalSwap") || mode.has("portalSwapBody") || mode.has("portalSwapTwo") ? portalOuterSpec
     : mode.has("nullSwap") ? nullSwapSpec
     : mode.has("footer") ? footerSpec : spec;
   let portalSection: HTMLElement | undefined;
@@ -633,6 +643,10 @@ if (mode.has("native")) {
     const frame = document.getElementById("portal-iframe") as HTMLIFrameElement | null;
     if (frame) frame.srcdoc = '<img src="/held-image">';
   };
+  (window as unknown as { navigateDirectIframeHeld: () => void }).navigateDirectIframeHeld = () => {
+    const frame = document.querySelector("iframe") as HTMLIFrameElement | null;
+    if (frame) frame.srcdoc = '<img src="/held-image">';
+  };
   (window as unknown as { navigatePortalIframeSandbox: () => void }).navigatePortalIframeSandbox = () => {
     const frame = document.getElementById("portal-iframe") as HTMLIFrameElement | null;
     if (frame) {
@@ -641,13 +655,19 @@ if (mode.has("native")) {
     }
   };
   (window as unknown as { setPortalSwapMode: (mode: string) => void }).setPortalSwapMode = mode => {
-    setPortalSwapMode(mode);
+    for (const setter of portalSwapSetters) setter(mode);
   };
   (window as unknown as { removeSharedPortalParent: () => void }).removeSharedPortalParent = () => {
     document.getElementById("shared-portal-parent")?.remove();
   };
   (window as unknown as { restoreSharedPortalParent: () => void }).restoreSharedPortalParent = () => {
     document.body.append(sharedPortalParent);
+  };
+  (window as unknown as { adoptSecondDestToIframe: () => void }).adoptSecondDestToIframe = () => {
+    const frame = document.createElement("iframe");
+    frame.id = "portal-iframe";
+    document.body.append(frame);
+    frame.contentDocument!.body.append(secondPortalDest);
   };
   (window as unknown as { adoptLastSharedDestToIframe: () => void }).adoptLastSharedDestToIframe = () => {
     const frame = document.createElement("iframe");
