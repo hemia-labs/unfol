@@ -1826,6 +1826,108 @@ test("React does not traverse every row when one row is edited without pending s
   expect(after).toBe(0);
 });
 
+test("React cancels when a moved portal ancestor is removed", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalOuter");
+  await page.evaluate(() => (window as unknown as { wrapPortalDest(): void }).wrapPortalDest());
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { removeOuterShell(): void }).removeOuterShell());
+  await page.evaluate(() => (window as unknown as { movePortalWrapper(): void }).movePortalWrapper());
+  await page.waitForTimeout(50);
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+  await page.evaluate(() => (window as unknown as { removePortalWrapper(): void }).removePortalWrapper());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
+test("React cancels when the shadow host of a nested portal destination is removed", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalOuter");
+  await page.evaluate(() => (window as unknown as { attachShadowDest(): void }).attachShadowDest());
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { removeOuterShell(): void }).removeOuterShell());
+  await page.waitForTimeout(50);
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+  await page.evaluate(() => (window as unknown as { removeShadowHost(): void }).removeShadowHost());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
+test("React checks removal once for destinations sharing one portal ancestor", async ({ page }) => {
+  await page.addInitScript(() => {
+    const descriptor = Object.getOwnPropertyDescriptor(Node.prototype, "isConnected")!;
+    const fixture = window as unknown as { markerReads?: number };
+    fixture.markerReads = 0;
+    Object.defineProperty(Node.prototype, "isConnected", {
+      configurable: true,
+      get() {
+        if (this instanceof HTMLTemplateElement && this.hasAttribute("data-unfol-marker")) {
+          fixture.markerReads = (fixture.markerReads ?? 0) + 1;
+        }
+        return descriptor.get!.call(this);
+      },
+    });
+  });
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalMany");
+  await page.getByRole("textbox", { name: "First" }).first().fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  const reads = await page.evaluate(async () => {
+    const fixture = window as unknown as { markerReads?: number; removeSharedPortalParent(): void };
+    fixture.markerReads = 0;
+    fixture.removeSharedPortalParent();
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    return fixture.markerReads ?? 0;
+  });
+  expect(reads).toBeLessThanOrEqual(3);
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+  await page.evaluate(() => (window as unknown as { restoreSharedPortalParent(): void }).restoreSharedPortalParent());
+  release();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("success");
+});
+
+for (const mode of ["textSwap", "nullSwap"] as const) {
+  test(`React keeps a save alive when the root renders ${mode === "textSwap" ? "text" : "null"} while pending`, async ({ page }) => {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/fixture/change", async route => {
+      await held;
+      await route.fulfill({ status: 200, body: "{}" });
+    });
+    await page.goto(`/tests/collections.html?react&network&suspense&${mode}`);
+    await page.getByRole("textbox", { name: "First" }).fill("approved");
+    await page.getByRole("button", { name: "Save" }).first().click();
+    await page.waitForTimeout(50);
+    expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+    release();
+    await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("success");
+    await expect(page.getByRole("button", { name: "Save" }).first()).toBeVisible();
+  });
+}
+
 test("React cancels when an ancestor of a nested portal destination is removed", async ({ page }) => {
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });

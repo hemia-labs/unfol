@@ -151,6 +151,10 @@ function watchPortalDestination(boundary: Node, watch: PortalWatch): () => void 
   };
 }
 
+function parentThroughShadow(node: Node): Node | null {
+  return node.nodeType === 11 ? (node as ShadowRoot).host : node.parentNode;
+}
+
 function createState(initial: Values, lifetime: ActionLifetime = { tracker: new ActionTracker(), current: null }) {
   let state = initial;
   let shared: Set<string> | undefined;
@@ -414,7 +418,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   private watchedRootNodes?: Node[];
   private portalContainers: Node[] = [];
   private watchedContainers?: Node[];
-  private watchedContainerParents?: Array<Node | null>;
+  private watchedLinks?: Array<[Node, Node]>;
   private destinationInstalled = false;
 
   static getDerivedStateFromError(error: unknown) { return { failure: { error } }; }
@@ -746,50 +750,74 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     const sameContainers = this.watchedContainers !== undefined &&
       this.watchedContainers.length === this.portalContainers.length &&
       this.watchedContainers.every((node, index) => node === this.portalContainers[index]);
-    if (this.destinationInstalled && sameRoots && sameContainers) return;
+    const links = this.portalChain();
+    const sameLinks = this.watchedLinks !== undefined &&
+      this.watchedLinks.length === links.length &&
+      this.watchedLinks.every(([child, parent], index) => child === links[index]![0] && parent === links[index]![1]);
+    if (this.destinationInstalled && sameRoots && sameContainers && sameLinks) return;
     this.stopDestinationWatch();
     const check = () => {
       if (!this.active) return;
-      // A moved destination keeps its roots connected but its physical parent
-      // changed: re-subscribe under the new parent before judging removal.
-      this.refreshPortalParents();
+      // A moved destination or ancestor keeps its roots connected but changes
+      // the physical links: re-subscribe under the new parents first.
+      this.refreshPortalChain();
       if (this.removedFromMountedParent()) this.activate(undefined);
     };
+    const watches = new Map<Node, Map<Node, PortalWatch>>();
+    const subscribe = (parent: Node, top: Node) => {
+      let byTop = watches.get(parent);
+      if (!byTop) watches.set(parent, byTop = new Map());
+      let watch = byTop.get(top);
+      if (!watch) byTop.set(top, watch = { top, check });
+      return watch;
+    };
     if (this.portalTop) {
-      this.destinationUnsubscribe = watchPortalDestination(this.boundary, { top: this.portalTop, check });
+      this.destinationUnsubscribe = watchPortalDestination(this.boundary, subscribe(this.boundary, this.portalTop));
     }
     for (const root of roots) {
       if (root !== this.portalTop && root.parentNode === this.boundary) {
         // A direct portal has no wrapper around the view, so its visible root is
         // a sibling of the observed marker and needs its own destination watch.
-        this.contentUnsubscribes.push(watchPortalDestination(this.boundary, { top: root, check }));
+        this.contentUnsubscribes.push(watchPortalDestination(this.boundary, subscribe(this.boundary, root)));
       }
     }
     for (const container of this.portalContainers) {
       if (container === this.boundary) continue;
       for (const root of roots) {
         if (root.parentNode === container) {
-          this.contentUnsubscribes.push(watchPortalDestination(container, { top: root, check }));
+          this.contentUnsubscribes.push(watchPortalDestination(container, subscribe(container, root)));
         }
       }
-      // Removing the destination (or any ancestor wrapping it) is only visible
-      // to that ancestor's parent, so watch every link up to the boundary.
-      let child: Node = container;
-      for (let parent: Node | null = container.parentNode; parent; child = parent, parent = parent.parentNode) {
-        this.contentUnsubscribes.push(watchPortalDestination(parent, { top: child, check }));
-        if (parent === this.boundary) break;
-      }
+    }
+    for (const [child, parent] of links) {
+      this.contentUnsubscribes.push(watchPortalDestination(parent, subscribe(parent, child)));
     }
     this.watchedRootNodes = [...roots];
     this.watchedContainers = [...this.portalContainers];
-    this.watchedContainerParents = this.portalContainers.map(container => container.parentNode);
+    this.watchedLinks = links;
     this.destinationInstalled = true;
   }
-  private refreshPortalParents() {
-    if (!this.watchedContainerParents) return;
-    const parents = this.portalContainers.map(container => container.parentNode);
-    const changed = parents.length !== this.watchedContainerParents.length ||
-      parents.some((parent, index) => parent !== this.watchedContainerParents![index]);
+  private portalChain(): Array<[Node, Node]> {
+    const links: Array<[Node, Node]> = [];
+    const seen = new Set<Node>();
+    for (const container of this.portalContainers) {
+      if (container === this.boundary || seen.has(container)) continue;
+      seen.add(container);
+      let child: Node = container;
+      for (let parent: Node | null = parentThroughShadow(child); parent; child = parent, parent = parentThroughShadow(child)) {
+        if (!links.some(([existingChild, existingParent]) => existingChild === child && existingParent === parent)) {
+          links.push([child, parent]);
+        }
+        if (parent === this.boundary) break;
+      }
+    }
+    return links;
+  }
+  private refreshPortalChain() {
+    if (!this.watchedLinks) return;
+    const links = this.portalChain();
+    const changed = links.length !== this.watchedLinks.length ||
+      links.some(([child, parent], index) => child !== this.watchedLinks![index]![0] || parent !== this.watchedLinks![index]![1]);
     if (!changed) return;
     this.stopDestinationWatch();
     this.ensureDestinationWatch();
@@ -801,7 +829,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     this.contentUnsubscribes = [];
     this.watchedRootNodes = undefined;
     this.watchedContainers = undefined;
-    this.watchedContainerParents = undefined;
+    this.watchedLinks = undefined;
     this.destinationInstalled = false;
   }
   private startCancellable(lifetime: ActionLifetime) {

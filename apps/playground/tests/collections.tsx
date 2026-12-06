@@ -161,6 +161,13 @@ function statusText(props: Record<string, unknown>) {
 }
 const portalDest = document.createElement("div");
 portalDest.id = "inner-portal";
+const sharedPortalParent = document.createElement("aside");
+sharedPortalParent.id = "shared-portal-parent";
+const sharedPortalDests = Array.from({ length: 40 }, () => {
+  const dest = document.createElement("div");
+  sharedPortalParent.append(dest);
+  return dest;
+});
 const catalog = { version: "forms/2", compatibleVersions: ["forms/1"] };
 // The host can declare that an uncertain write must not reuse its key.
 const commitHandler: ActionHandler = (args, _view, context) => commit(args, context);
@@ -322,6 +329,10 @@ const components = {
     render: ({ children }) => <><section data-testid="view-main">{children}</section><aside data-testid="view-footer">Footer</aside></> }),
   PortalOuter: defineReactComponent({ acceptsChildren: true,
     render: ({ children }) => {
+      if (mode.has("portalMany")) {
+        if (!sharedPortalParent.isConnected) document.body.append(sharedPortalParent);
+        return <div data-testid="outer-shell"><p>Shell</p>{sharedPortalDests.map((dest, index) => createPortal(children, dest, index))}</div>;
+      }
       if (!portalDest.isConnected) document.body.append(portalDest);
       return <div data-testid="outer-shell"><p>Shell</p>{createPortal(children, portalDest)}</div>;
     } }),
@@ -526,7 +537,7 @@ if (mode.has("native")) {
     : mode.has("collapsed") ? collapsedSpec
     : mode.has("tagSwap") ? tagSwapSpec
     : mode.has("textSwap") ? textSwapSpec
-    : mode.has("portalOuter") ? portalOuterSpec
+    : mode.has("portalOuter") || mode.has("portalMany") ? portalOuterSpec
     : mode.has("nullSwap") ? nullSwapSpec
     : mode.has("footer") ? footerSpec : spec;
   let portalSection: HTMLElement | undefined;
@@ -589,6 +600,12 @@ if (mode.has("native")) {
   (window as unknown as { removePortalDest: () => void }).removePortalDest = () => {
     document.getElementById("inner-portal")?.remove();
   };
+  (window as unknown as { removeSharedPortalParent: () => void }).removeSharedPortalParent = () => {
+    document.getElementById("shared-portal-parent")?.remove();
+  };
+  (window as unknown as { restoreSharedPortalParent: () => void }).restoreSharedPortalParent = () => {
+    document.body.append(sharedPortalParent);
+  };
   (window as unknown as { wrapPortalDest: () => void }).wrapPortalDest = () => {
     const dest = document.getElementById("inner-portal")!;
     const wrapper = document.createElement("aside");
@@ -605,6 +622,23 @@ if (mode.has("native")) {
     target.id = "moved-dest-parent";
     document.body.append(target);
     target.append(dest);
+  };
+  (window as unknown as { movePortalWrapper: () => void }).movePortalWrapper = () => {
+    const wrapper = document.getElementById("portal-wrapper")!;
+    const target = document.createElement("aside");
+    target.id = "moved-wrapper-parent";
+    document.body.append(target);
+    target.append(wrapper);
+  };
+  (window as unknown as { attachShadowDest: () => void }).attachShadowDest = () => {
+    const dest = document.getElementById("inner-portal")!;
+    const host = document.createElement("div");
+    host.id = "shadow-dest-host";
+    document.body.append(host);
+    host.attachShadow({ mode: "open" }).append(dest);
+  };
+  (window as unknown as { removeShadowHost: () => void }).removeShadowHost = () => {
+    document.getElementById("shadow-dest-host")?.remove();
   };
   (window as unknown as { insertSiblingAside: () => void }).insertSiblingAside = () => {
     const marker = document.querySelector("template[data-unfol-marker]")!;
