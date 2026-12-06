@@ -116,42 +116,51 @@ function childWithin(node: Node, boundary: Node): Node | undefined {
 // Share one destination observer per node and index watches by their top node,
 // so removing an unrelated node checks only the affected portal.
 type PortalWatch = { top: Node; check(): void; onInsert?: () => void };
-const portalWatches = new WeakMap<Node, { observer: MutationObserver; watches: Map<Node, Set<PortalWatch>> }>();
+const portalWatches = new WeakMap<Node, {
+  observer: MutationObserver;
+  watches: Map<Node, Set<PortalWatch>>;
+  inserters: Map<() => void, number>;
+}>();
 
 function watchPortalDestination(boundary: Node, watch: PortalWatch): () => void {
   let entry = portalWatches.get(boundary);
   if (!entry) {
     const watches = new Map<Node, Set<PortalWatch>>();
+    const inserters = new Map<() => void, number>();
     const observer = new MutationObserver(records => {
-      // Dedupe insertion callbacks by view function: many roots of one view
-      // share it, so a single insertion must not refresh the view repeatedly.
-      const inserted = new Set<() => void>();
+      let hasInsertions = false;
       for (const record of records) {
         for (const node of record.removedNodes) {
           const affected = watches.get(node);
           if (!affected) continue;
           for (const item of [...affected]) item.check();
         }
-        if (record.addedNodes.length) {
-          for (const subscriptions of watches.values()) {
-            for (const item of subscriptions) if (item.onInsert) inserted.add(item.onInsert);
-          }
-        }
+        if (record.addedNodes.length) hasInsertions = true;
       }
-      for (const callback of inserted) callback();
+      // One grouped pass per delivery, over the indexed view callbacks only,
+      // however many insertion records the batch contains.
+      if (hasInsertions) {
+        for (const callback of [...inserters.keys()]) callback();
+      }
     });
     observer.observe(boundary, { childList: true });
-    entry = { observer, watches };
+    entry = { observer, watches, inserters };
     portalWatches.set(boundary, entry);
   }
   let subscriptions = entry.watches.get(watch.top);
   if (!subscriptions) entry.watches.set(watch.top, subscriptions = new Set());
   subscriptions.add(watch);
+  if (watch.onInsert) entry.inserters.set(watch.onInsert, (entry.inserters.get(watch.onInsert) ?? 0) + 1);
   return () => {
     const current = entry!.watches.get(watch.top);
     if (current) {
       current.delete(watch);
       if (!current.size) entry!.watches.delete(watch.top);
+    }
+    if (watch.onInsert) {
+      const count = (entry!.inserters.get(watch.onInsert) ?? 0) - 1;
+      if (count > 0) entry!.inserters.set(watch.onInsert, count);
+      else entry!.inserters.delete(watch.onInsert);
     }
     if (!entry!.watches.size) {
       entry!.observer.disconnect();
@@ -721,7 +730,17 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     const next = this.marker?.isConnected ? this.intendedRoots() : previous;
     this.rootNodes = next;
     if (this.marker?.isConnected) this.hadRoots = next.length > 0;
+    // Remember hosting frames while their documents are still reachable, so
+    // deferred error checks can tell a document that later disappears even
+    // when no cancellable watch was ever installed for this view.
+    const docs = new Set<Document>();
+    if (this.marker?.ownerDocument) docs.add(this.marker.ownerDocument);
+    for (const node of next) if (node.ownerDocument) docs.add(node.ownerDocument);
+    for (const doc of docs) frameElementOf(doc);
     return previous.length !== next.length || previous.some((node, index) => node !== next[index]);
+  }
+  private hasVisibleRootOutside(doc: Document): boolean {
+    return this.rootNodes.some(node => node.ownerDocument !== doc && hostConnected(node));
   }
   private resolveBoundary(node: Node) {
     if (this.boundary) return;
@@ -900,7 +919,9 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       return watch;
     };
     if (this.portalTop) {
-      this.destinationUnsubscribe = watchPortalDestination(this.boundary, subscribe(this.boundary, this.portalTop));
+      const watch = subscribe(this.boundary, this.portalTop);
+      watch.onInsert = this.refreshRootsFromInsertion;
+      this.destinationUnsubscribe = watchPortalDestination(this.boundary, watch);
     }
     // Read each root's parent once and group roots by it, instead of crossing
     // every root with every portal container.
@@ -918,7 +939,11 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       if (root !== this.portalTop && parentByRoot.get(root) === this.boundary) {
         // A direct portal has no wrapper around the view, so its visible root is
         // a sibling of the observed marker and needs its own destination watch.
-        this.contentUnsubscribes.push(watchPortalDestination(this.boundary, subscribe(this.boundary, root)));
+        // When the boundary doubles as the destination, restored roots are
+        // likewise only visible as boundary insertions.
+        const watch = subscribe(this.boundary, root);
+        watch.onInsert = this.refreshRootsFromInsertion;
+        this.contentUnsubscribes.push(watchPortalDestination(this.boundary, watch));
       }
     }
     const containers = new Set(this.portalContainers);
@@ -965,7 +990,9 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       const win = doc.defaultView;
       if (!win) continue;
       const onPageHide = () => {
-        if (this.active) this.activate(undefined);
+        // Only abort when no root outside the exiting document remains;
+        // otherwise the load check after the new document commits decides.
+        if (this.active && !this.hasVisibleRootOutside(doc)) this.activate(undefined);
       };
       win.addEventListener("pagehide", onPageHide);
       this.frameCleanups.push(() => win.removeEventListener("pagehide", onPageHide));

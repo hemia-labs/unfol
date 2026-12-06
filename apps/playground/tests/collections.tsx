@@ -342,6 +342,10 @@ const components = {
         if (!sharedPortalParent.isConnected) document.body.append(sharedPortalParent);
         return <div data-testid="outer-shell"><p>Shell</p>{sharedPortalDests.map((dest, index) => createPortal(children, dest, index))}</div>;
       }
+      if (mode.has("portalManyBody")) {
+        for (const dest of sharedPortalDests) if (!dest.isConnected) document.body.append(dest);
+        return <div data-testid="outer-shell"><p>Shell</p>{sharedPortalDests.map((dest, index) => createPortal(children, dest, index))}</div>;
+      }
       if (mode.has("portalSwapBody")) {
         return <div data-testid="outer-shell"><p>Shell</p>{createPortal(<SwapRoot>{children}</SwapRoot>, document.body)}</div>;
       }
@@ -549,7 +553,7 @@ if (mode.has("native")) {
     : mode.has("collapsed") ? collapsedSpec
     : mode.has("tagSwap") ? tagSwapSpec
     : mode.has("textSwap") ? textSwapSpec
-    : mode.has("portalOuter") || mode.has("portalMany") || mode.has("portalSwap") || mode.has("portalSwapBody") ? portalOuterSpec
+    : mode.has("portalOuter") || mode.has("portalMany") || mode.has("portalManyBody") || mode.has("portalSwap") || mode.has("portalSwapBody") ? portalOuterSpec
     : mode.has("nullSwap") ? nullSwapSpec
     : mode.has("footer") ? footerSpec : spec;
   let portalSection: HTMLElement | undefined;
@@ -644,6 +648,12 @@ if (mode.has("native")) {
   };
   (window as unknown as { restoreSharedPortalParent: () => void }).restoreSharedPortalParent = () => {
     document.body.append(sharedPortalParent);
+  };
+  (window as unknown as { adoptLastSharedDestToIframe: () => void }).adoptLastSharedDestToIframe = () => {
+    const frame = document.createElement("iframe");
+    frame.id = "portal-iframe";
+    document.body.append(frame);
+    frame.contentDocument!.body.append(sharedPortalDests[sharedPortalDests.length - 1]!);
   };
   (window as unknown as { wrapPortalDest: () => void }).wrapPortalDest = () => {
     const dest = document.getElementById("inner-portal")!;

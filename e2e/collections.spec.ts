@@ -2208,6 +2208,110 @@ test("React does not re-walk portal roots for a foreign insertion into one desti
   await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("success");
 });
 
+test("React keeps a save started outside an iframe when that iframe navigates or is removed", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalMany");
+  await page.evaluate(() => (window as unknown as { adoptLastSharedDestToIframe(): void }).adoptLastSharedDestToIframe());
+  await page.getByRole("textbox", { name: "First" }).first().fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { navigatePortalIframe(): void }).navigatePortalIframe());
+  await page.waitForTimeout(150);
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+  await expect(page.getByRole("button", { name: "Save" }).first()).toBeVisible();
+  await page.evaluate(() => (window as unknown as { removePortalIframe(): void }).removePortalIframe());
+  await page.waitForTimeout(100);
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+  await expect(page.getByRole("button", { name: "Save" }).first()).toBeVisible();
+  release();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("success");
+});
+
+test("React cancels when a root restored into the marker boundary destination is removed", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalOuter&nested&portalSwapBody&portalDirect");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => document.querySelector("[data-testid=outer-shell]")?.closest("section")?.remove());
+  await page.evaluate(() => (window as unknown as { setPortalSwapMode(mode: string): void }).setPortalSwapMode("null"));
+  await expect(page.getByTestId("portal-swap-root")).toBeHidden();
+  await page.evaluate(() => (window as unknown as { setPortalSwapMode(mode: string): void }).setPortalSwapMode("section"));
+  await expect(page.getByRole("button", { name: "Save" }).first()).toBeVisible();
+  await page.evaluate(() => document.querySelector("[data-testid=portal-swap-root]")?.remove());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
+for (const exit of ["removed", "navigated"] as const) {
+  test(`React suppresses a non-cancellable error after its hosting iframe is ${exit}`, async ({ page }) => {
+    await page.goto("/tests/collections.html?react&suspense&lateReject&uncancellable&iframe");
+    const view = page.frameLocator("iframe");
+    await view.getByRole("textbox", { name: "First" }).fill("approved");
+    await view.getByRole("button", { name: "Save" }).first().click();
+    await expect(view.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+    await page.evaluate(exitMode => {
+      const frame = document.querySelector("iframe") as HTMLIFrameElement | null;
+      if (!frame) return;
+      if (exitMode === "navigated") frame.srcdoc = "<p>navigated</p>";
+      else frame.remove();
+    }, exit);
+    if (exit === "navigated") await expect(page.frameLocator("iframe").locator("p")).toHaveText("navigated");
+    await page.evaluate(() => (window as unknown as { rejectSave(error: Error): void }).rejectSave(new Error("late out-of-frame error")));
+    await page.waitForTimeout(100);
+    expect(await page.evaluate(() => (window as unknown as { onErrorCalls?: number }).onErrorCalls ?? 0)).toBe(0);
+    await expect(page.getByRole("alert")).toBeEmpty();
+  });
+}
+
+test("React does not re-walk shared body destinations for a batch of foreign insertions", async ({ page }) => {
+  await page.addInitScript(() => {
+    const descriptor = Object.getOwnPropertyDescriptor(Node.prototype, "nodeType")!;
+    const fixture = window as unknown as { buttonReads?: number };
+    fixture.buttonReads = 0;
+    Object.defineProperty(Node.prototype, "nodeType", {
+      configurable: true,
+      get() {
+        if (this instanceof HTMLButtonElement) fixture.buttonReads = (fixture.buttonReads ?? 0) + 1;
+        return descriptor.get!.call(this);
+      },
+    });
+  });
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portalManyBody");
+  await page.getByRole("textbox", { name: "First" }).first().fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  const reads = await page.evaluate(async () => {
+    const fixture = window as unknown as { buttonReads?: number };
+    fixture.buttonReads = 0;
+    for (let index = 0; index < 100; index++) document.body.appendChild(document.createElement("i"));
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    return fixture.buttonReads ?? 0;
+  });
+  expect(reads).toBeLessThanOrEqual(10);
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+  release();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("success");
+});
+
 for (const mode of ["textSwap", "nullSwap"] as const) {
   test(`React keeps a save alive when the root renders ${mode === "textSwap" ? "text" : "null"} while pending`, async ({ page }) => {
     let release!: () => void;
