@@ -44,6 +44,18 @@ describe("generate", () => {
     expect(model).toHaveBeenCalledExactlyOnceWith(request);
   });
 
+  it("validates generated views without a host restoration state", async () => {
+    const invalid = structuredClone(spec);
+    invalid.state = { query: 42 };
+    const restoringValid = { ...request, state: { query: "restored draft" } } as GenerateRequest;
+    expect(await createGenerator(async () => invalid)(restoringValid)).toMatchObject({
+      ok: false, code: "INVALID_SPEC",
+    });
+
+    const restoringInvalid = { ...request, state: { query: 42 } } as GenerateRequest;
+    expect(await createGenerator(async () => spec)(restoringInvalid)).toMatchObject({ ok: true });
+  });
+
   it("lets the host rename actions using its own catalog", async () => {
     const renamed = structuredClone(spec);
     const button = renamed.root.children?.[1];
@@ -306,6 +318,33 @@ describe("openSavedTool", () => {
       attempts: [],
       applied: ["1.1->1.2"],
       spec: { state: { note: 42 } },
+    });
+  });
+
+  it("rejects a restored draft that the runtime cannot clone", () => {
+    const reactive = new Proxy({ note: "draft" }, {});
+    const result = openSavedTool([saved], {
+      ...request,
+      state: { note: "restored draft", nested: reactive },
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      code: "INCOMPATIBLE_SAVED_TOOL",
+      attempts: [{ version: 0, code: "INVALID_SPEC", message: expect.stringContaining("state") }],
+    });
+  });
+
+  it("rejects restored shared memory like the runtime", () => {
+    const result = openSavedTool([saved], {
+      ...request,
+      state: { note: "restored draft", shared: new SharedArrayBuffer(4) },
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      code: "INCOMPATIBLE_SAVED_TOOL",
+      attempts: [{ version: 0, code: "INVALID_SPEC", message: expect.stringContaining("shared memory") }],
     });
   });
 

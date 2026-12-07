@@ -6,6 +6,7 @@ export { allowsEventAction, catalogEntry, matchesShape, recordsHaveFields,
 } from "./catalog";
 
 export { bindingPath, fieldTarget, fieldValue, replaceField, type BindingPath } from "./bindings";
+export { snapshotState } from "./snapshot";
 
 export const SUPPORTED_SCHEMA_VERSION = "1.2";
 
@@ -222,7 +223,7 @@ export function migrateSpec(input: unknown, options: {
       return migrationFailure("MIGRATION_FAILED", "schemaVersion", reference,
         `Migration ${reference} failed: ${errorText(error)}.`);
     }
-    if (isThenable(output)) {
+    if (isPromise(output)) {
       // An async migration is a host error. Consume the rejection so it cannot
       // terminate the process after the caller has already opened a fallback.
       suppressRejection(output);
@@ -261,10 +262,15 @@ function declaredVersion(value: unknown): unknown {
   }
 }
 
-function isThenable(value: unknown): boolean {
-  if ((typeof value !== "object" && typeof value !== "function") || value === null) return false;
+function isPromise(value: unknown): value is Promise<unknown> {
+  // Avoid reading a host-provided `then` getter. Native promises expose the
+  // brand as a data descriptor, including promises from another realm.
   try {
-    return typeof (value as { then?: unknown }).then === "function";
+    if (value instanceof Promise) return true;
+    if (typeof value !== "object" || value === null) return false;
+    const prototype = Object.getPrototypeOf(value);
+    const tag = prototype && Object.getOwnPropertyDescriptor(prototype, Symbol.toStringTag);
+    return tag?.value === "Promise";
   } catch {
     return false;
   }

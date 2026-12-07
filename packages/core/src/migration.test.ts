@@ -158,6 +158,27 @@ describe("migrateSpec", () => {
     }
   });
 
+  it("does not execute a then getter while rejecting an invalid migration result", () => {
+    let reads = 0;
+    const output = {
+      schemaVersion: "1.2",
+      root: { type: "Panel" },
+      get then() { reads += 1; return undefined; },
+    };
+    const result = migrateSpec(saved, {
+      to: "1.2",
+      migrations: [{
+        from: "1.1", to: "1.2",
+        migrate: (() => output) as unknown as SpecMigration["migrate"],
+      }],
+    });
+
+    expect(result).toMatchObject({
+      ok: false, diagnostic: { code: "MIGRATION_FAILED", message: expect.stringContaining("invalid spec") },
+    });
+    expect(reads).toBe(0);
+  });
+
   it("reports an unreadable migration result instead of throwing", () => {
     const { proxy, revoke } = Proxy.revocable({ schemaVersion: "1.2" }, {});
     revoke();

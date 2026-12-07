@@ -208,7 +208,10 @@ as its initial state.
 - **Saved tool migrations.** Store saved versions newest first and call
   `openSavedTool(versions, { catalog, dataShape, state, migrations })` before
   mounting. Pass the same `state` you will pass to the Runtime mount so a
-  restored draft is validated against the revision that will actually render.
+  restored draft is validated against the revision that will actually render;
+  the helper applies the same clone and shared-memory rules as mounting.
+  Generation ignores host restoration state and validates only the catalog
+  and data shape.
   Each explicit migration declares `from`, `to`, and a synchronous
   `migrate(spec)` that returns the upgraded spec. The migration receives a
   deep copy, so a failed step cannot alter the stored tool or a sibling

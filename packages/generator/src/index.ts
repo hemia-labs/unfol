@@ -1,6 +1,6 @@
 import {
   acceptsCatalog, allowsEventAction, bindingPath, catalogEntry as own, fieldValue, matchesShape, migrateSpec,
-  missingRequiredProp, recordsHaveFields, SUPPORTED_SCHEMA_VERSION, validateSpec,
+  missingRequiredProp, recordsHaveFields, snapshotState, SUPPORTED_SCHEMA_VERSION, validateSpec,
   type BindingPath, type Catalog, type MigrationDiagnosticCode, type FieldConstraint, type Shape, type SpecMigration, type UINode, type UISpec,
 } from "@unfol/core";
 
@@ -106,8 +106,17 @@ export type SavedViewRequest = Pick<GenerateRequest, "catalog" | "dataShape"> & 
 
 function checkSpec(spec: UISpec, { catalog, dataShape, state: restored }: SavedViewRequest): string | undefined {
   const nodes: UINode[] = [];
-  // Runtime validation merges host state after parsing the saved spec.
-  const state = restored ? { ...spec.state, ...restored } : spec.state;
+  // Runtime validation merges host state after parsing the saved spec, then
+  // snapshots it with the rules for that schema version.
+  let state = spec.state;
+  if (restored) {
+    try {
+      const merged = { ...spec.state, ...restored };
+      state = spec.schemaVersion === "1.2" ? snapshotState(merged) : structuredClone(merged);
+    } catch (error) {
+      return `state: ${error instanceof Error ? error.message : "the restored state cannot be cloned"}`;
+    }
+  }
 
   function checkNode(node: UINode, path: string, state: UISpec["state"], data: GenerateRequest["dataShape"], inRecord = false): string | undefined {
     const component = own(catalog.components, node.type);
@@ -300,7 +309,7 @@ export function createGenerator(complete: (request: GenerateRequest) => Promise<
       return { ok: false, code: "INVALID_SPEC", message: "The model response could not be read." };
     }
 
-    const result = validateSavedView(proposed, request);
+    const result = validateSavedView(proposed, { catalog: request.catalog, dataShape: request.dataShape });
     if (!result.ok) return result;
     if (result.spec.schemaVersion !== request.schemaVersion) {
       return { ok: false, code: "INVALID_SPEC", message: "The spec uses a different schema version." };
