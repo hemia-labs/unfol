@@ -1,10 +1,10 @@
 import { createGenerator, type Catalog } from "@unfol/generator";
-import { createUnfol, MountError, type UISpec } from "@unfol/runtime";
-import { UnfolView } from "@unfol/react";
+import { createUnfol, MountError, type MountContext, type UISpec } from "@unfol/runtime";
+import { UnfolView, type ReactComponentContext } from "@unfol/react";
 import { createRoot } from "react-dom/client";
 
 const mode = new URLSearchParams(location.search);
-const catalog = {
+const catalog: Catalog = {
   version: "maintenance/1",
   components: {
     InspectionList: { acceptsChildren: true },
@@ -20,17 +20,22 @@ const catalog = {
     },
   },
   actions: {
-    "maintenance.recordInspection": {
-      description: "Record a reviewed equipment inspection.",
-      args: { equipment: { type: "string" } },
-      result: { type: "object", properties: { receipt: { type: "string" } } },
-    },
     "maintenance.discardInspection": {
       description: "Discard an inspection.",
       args: { equipment: { type: "string" } },
     },
   },
-} satisfies Catalog;
+};
+catalog.components.InspectionEditor = { props: {
+  note: { type: "string", editable: true },
+  fields: { type: "array", items: { type: "string" }, editable: true },
+} };
+catalog.actions["maintenance.recordInspection"] = {
+  description: "Record a reviewed equipment inspection.",
+  args: { equipment: { type: "string" } },
+  result: mode.has("sparseResult") ? { type: "array", items: { type: "string" } }
+    : { type: "object", properties: { receipt: { type: "string" } } },
+};
 
 const input: UISpec = {
   id: "inspection",
@@ -71,6 +76,7 @@ function summarize(props: Record<string, unknown>) {
 
 async function recordInspection(args: Record<string, unknown>) {
   document.querySelector("#receipt")!.textContent = JSON.stringify(args);
+  if (mode.has("sparseResult")) return new Array<string>(2);
   return { receipt: mode.has("badResult") ? 42 : "inspection-42" };
 }
 
@@ -98,6 +104,24 @@ if (repeated) {
     repeat: { from: "data.inspections", key: "equipment", state: proposal.state, template },
   };
 }
+const aliased = mode.has("aliasEdit");
+const edit = mode.has("edit") || aliased;
+const draft = { note: "", fields: ["pressure"] };
+const initialState = aliased ? { draft, projection: draft } : undefined;
+if (edit) {
+  const card = proposal.root;
+  delete card.props;
+  card.bind!.fields = aliased ? "state.projection.fields" : "state.draft.fields";
+  proposal.state = { ...proposal.state, draft, projection: structuredClone(draft) };
+  proposal.root = {
+    type: "InspectionList",
+    children: [
+      { type: "InspectionEditor", bind: { note: "state.draft.note", fields: "state.draft.fields" } },
+      card,
+      { type: "InspectionCard", props: { fields: ["pressure"] }, bind: { readings: "data.readings" } },
+    ],
+  };
+}
 const result = await createGenerator(async () => proposal)({ prompt: "Review the inspection", schemaVersion: "1.2", catalog, dataShape });
 document.querySelector("#generator")!.textContent = result.ok ? result.spec.catalogVersion! : result.message;
 const spec = result.ok ? result.spec : { ...proposal, catalogVersion: catalog.version };
@@ -116,12 +140,13 @@ function patchedData() {
 
 if (mode.has("react")) {
   const components = {
-    InspectionList: { render: ({ children }: import("@unfol/react").ReactComponentContext) => <div>{children}</div> },
+    InspectionList: { render: ({ children }: ReactComponentContext) => <div>{children}</div> },
     InspectionCard: { render: renderCard },
+    InspectionEditor: { render: renderEditor },
   };
   const root = createRoot(target, { onUncaughtError: report });
   const render = (values: Record<string, unknown>) => root.render(<UnfolView
-    spec={spec} catalog={catalog} components={components} actions={actions} data={values}
+    spec={spec} catalog={catalog} components={components} actions={actions} data={values} initialState={initialState}
     onInvalidSpec={report} onError={report}
   />);
   render(data);
@@ -129,8 +154,9 @@ if (mode.has("react")) {
 } else {
   const components = {
     InspectionList: { mount: () => ({ element: document.createElement("div") }) },
+    InspectionEditor: { mount: mountEditor },
     InspectionCard: {
-      mount({ props, emit }: import("@unfol/runtime").MountContext) {
+      mount({ props, emit }: MountContext) {
         const element = document.createElement("section");
         const readings = document.createElement("p");
         readings.setAttribute("aria-label", "Inspection readings");
@@ -150,17 +176,56 @@ if (mode.has("react")) {
     },
   };
   try {
-    const view = createUnfol({ catalog, components, actions }, { onError: report }).mount(target, spec, { data });
+    const view = createUnfol({ catalog, components, actions }, { onError: report }).mount(target, spec, { data, state: initialState });
     document.querySelector("#patch")!.addEventListener("click", () => {
       try { view.updateData(patchedData()); } catch (error) { report(error); }
     });
   } catch (error) { report(error); }
 }
 
-function renderCard({ props, emit }: import("@unfol/react").ReactComponentContext) {
+function renderCard({ props, emit }: ReactComponentContext) {
   return <section>
     <p aria-label="Inspection readings">{summarize(props)}</p>
     <p role="status">{String(props.status)}</p>
     <button onClick={() => emit("approve")}>Approve inspection</button>
   </section>;
+}
+
+function writeFields(writeBinding: MountContext["writeBinding"], field: string) {
+  try {
+    writeBinding("fields", [field]);
+  } catch (error) {
+    report(error);
+  }
+}
+
+function mountEditor({ props, writeBinding }: MountContext) {
+  const element = document.createElement("div");
+  const note = document.createElement("input");
+  note.setAttribute("aria-label", "Inspection note");
+  const accepted = document.createElement("output");
+  accepted.setAttribute("aria-label", "Accepted inspection note");
+  const update = (values: Record<string, unknown>) => {
+    accepted.textContent = note.value = String(values.note);
+  };
+  update(props);
+  note.oninput = () => writeBinding("note", note.value);
+  for (const field of ["speed", "temperature"]) {
+    const button = document.createElement("button");
+    button.textContent = `Show ${field}`;
+    button.onclick = () => writeFields(writeBinding, field);
+    element.append(button);
+  }
+  element.append(note, accepted);
+  return { element, update };
+}
+
+function renderEditor({ props, writeBinding }: ReactComponentContext) {
+  return <div>
+    {["speed", "temperature"].map(field =>
+      <button key={field} onClick={() => writeFields(writeBinding, field)}>Show {field}</button>)}
+    <input aria-label="Inspection note" value={String(props.note)}
+      onChange={event => writeBinding("note", event.currentTarget.value)} />
+    <output aria-label="Accepted inspection note">{String(props.note)}</output>
+  </div>;
 }

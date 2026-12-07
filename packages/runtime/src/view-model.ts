@@ -5,7 +5,7 @@ import { snapshot } from "./host-values";
 export { snapshotValues } from "./host-values";
 import {
   acceptsCatalog, allowsEventAction, bindingPath, catalogEntry, fieldValue, isPlainObject, matchesShape, missingRequiredProp, recordsHaveFields, validateSpec,
-  type ActionContract, type Catalog, type ComponentContract, type PropContract, type Shape,
+  type Catalog, type ComponentContract, type FieldConstraint, type PropContract, type Shape,
   type BindingPath, type CatalogVersion, type Condition, type Diagnostic, type UINode, type UISpec,
 } from "@unfol/core";
 
@@ -735,12 +735,15 @@ export function validateRecord(plan: NodePlan<ComponentContract>, kind: keyof So
   if (kind === "data" && plan.repeat) resolveRows(plan.repeat, readSource(plan.repeat.source, sources).value, checkConstraints);
 }
 
+function resolveBinding(binding: Binding, sources: Sources): unknown {
+  const value = readSource(binding.source, sources).value;
+  const { condition } = binding;
+  return condition ? (value === condition.equals) !== !!condition.negate : value;
+}
+
 export function resolveProps(plan: NodePlan<ComponentContract>, sources: Sources): Record<string, unknown> {
   const props = { ...(plan.node.props ?? {}) };
-  for (const [prop, { source, condition }] of plan.bindings) {
-    const value = readSource(source, sources).value;
-    props[prop] = condition ? (value === condition.equals) !== !!condition.negate : value;
-  }
+  for (const [prop, binding] of plan.bindings) props[prop] = resolveBinding(binding, sources);
   return props;
 }
 
@@ -898,37 +901,62 @@ function matchesBinding(value: unknown, binding: Binding) {
   return binding.condition ? typeof value === typeof binding.condition.equals : matchesProp(value, binding.contract, binding.strict);
 }
 
-export function assertFieldConstraints(plan: NodePlan<ComponentContract>, sources: Sources, path = plan.path) {
-  if (!plan.contract.constraints?.length) return;
-  const props = resolveProps(plan, sources);
-  for (const { fields, records } of plan.contract.constraints) {
-    const names = catalogEntry(props, fields);
-    const rows = catalogEntry(props, records);
-    if (names === undefined || rows === undefined) continue;
-    if (!Array.isArray(names) || !names.every(name => typeof name === "string") || !recordsHaveFields(names, rows)) {
-      const source = plan.bindings.has(fields) ? "bind" : "props";
-      throw new MountError({ code: "INVALID_PROP", path: `${path}.${source}.${fields}`, reference: records,
-        message: `${fields} must exist in the bound ${records}.` });
-    }
+function assertFieldConstraint(
+  plan: NodePlan<ComponentContract>, { fields, records }: FieldConstraint, sources: Sources, path = plan.path,
+) {
+  const fieldsBinding = plan.bindings.get(fields);
+  const recordsBinding = plan.bindings.get(records);
+  const names = fieldsBinding ? resolveBinding(fieldsBinding, sources) : catalogEntry(plan.node.props, fields);
+  const rows = recordsBinding ? resolveBinding(recordsBinding, sources) : catalogEntry(plan.node.props, records);
+  if (names === undefined || rows === undefined) return;
+  if (!Array.isArray(names) || !names.every(name => typeof name === "string") || !recordsHaveFields(names, rows)) {
+    const source = fieldsBinding ? "bind" : "props";
+    throw new MountError({ code: "INVALID_PROP", path: `${path}.${source}.${fields}`, reference: records,
+      message: `${fields} must exist in the bound ${records}.` });
   }
 }
 
-const constraintsByScope = new WeakMap<NodePlan<ComponentContract>, readonly NodePlan<ComponentContract>[]>();
+function assertFieldConstraints(plan: NodePlan<ComponentContract>, sources: Sources, path = plan.path) {
+  for (const rule of plan.contract.constraints ?? []) assertFieldConstraint(plan, rule, sources, path);
+}
 
-export function validateScopeConstraints(plan: NodePlan<ComponentContract>, sources: Sources) {
+type ConstraintCheck = (sources: Sources) => void;
+type ConstraintChecks = {
+  all: ConstraintCheck[];
+  state: BindingIndex<ConstraintCheck>;
+  data: BindingIndex<ConstraintCheck>;
+};
+type ConstraintChanges = { kind: keyof Sources; paths: Iterable<readonly [string, readonly string[]]> };
+
+const constraintsByScope = new WeakMap<NodePlan<ComponentContract>, ConstraintChecks>();
+
+export function validateScopeConstraints(plan: NodePlan<ComponentContract>, sources: Sources, changes?: ConstraintChanges) {
   if (!plan.hasConstraints) return;
-  let constrained = constraintsByScope.get(plan);
-  if (!constrained) {
-    const nodes: NodePlan<ComponentContract>[] = [];
+  let checks = constraintsByScope.get(plan);
+  if (!checks) {
+    const index: ConstraintChecks = { all: [], state: new BindingIndex(), data: new BindingIndex() };
     function visit(node: NodePlan<ComponentContract>) {
-      if (node.contract.constraints?.length) nodes.push(node);
-      for (const child of node.children) visit(child);
+      for (const rule of node.contract.constraints ?? []) {
+        const check = (values: Sources) => assertFieldConstraint(node, rule, values);
+        index.all.push(check);
+        for (const prop of [rule.fields, rule.records]) {
+          const source = node.bindings.get(prop)?.source;
+          if (source) index[source.kind].add(source, check);
+        }
+      }
+      // Each keyed row owns its own state and validation index.
+      for (const child of node.children) if (child.hasConstraints) visit(child);
     }
     visit(plan);
-    constrained = nodes;
-    constraintsByScope.set(plan, constrained);
+    constraintsByScope.set(plan, checks = index);
   }
-  for (const node of constrained) assertFieldConstraints(node, sources);
+  let affected: Iterable<ConstraintCheck> = checks.all;
+  if (changes) {
+    const selected = new Set<ConstraintCheck>();
+    for (const [key, fields] of changes.paths) checks[changes.kind].visit(key, fields, check => selected.add(check));
+    affected = selected;
+  }
+  for (const check of affected) check(sources);
 }
 
 function repeatSource(route: string, inRecord: boolean, path: string): Source {

@@ -284,16 +284,17 @@ function createState(initial: Values, lifetime: ActionLifetime = { tracker: new 
       const { key, fields } = source;
       if (!fields.length && Object.is(state[key], value)) return;
       let next: Values;
+      let paths: [string, readonly string[]][] = [[key, fields]];
       if (fields.length && (shared ??= sharedStateKeys(state)).has(key)) {
         // Clone across state keys when other routes can reach the same edited object.
         next = replaceField(state, [key, ...fields], value) as Values;
-        for (const name of shared) validateStateBindings(plan, name, next[name]);
+        paths = Array.from(shared, name => [name, []]);
       } else {
         const branch = replaceField(state[key], fields, value);
-        validateStateBindings(plan, key, branch, fields);
         next = { ...state, [key]: branch };
       }
-      validateScopeConstraints(plan, { state: next, data });
+      for (const [name, path] of paths) validateStateBindings(plan, name, next[name], path);
+      validateScopeConstraints(plan, { state: next, data }, { kind: "state", paths });
       if (typeof value === "object") shared = undefined;
       publish(next);
     },

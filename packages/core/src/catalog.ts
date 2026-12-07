@@ -6,12 +6,12 @@ export type FieldConstraint = { fields: string; records: string };
 export type Shape =
   | { type: "string" | "number" | "boolean" }
   | { type: "array"; items?: Shape }
-  | { type: "object"; properties?: Readonly<Record<string, Shape>> };
+  | { type: "object"; properties?: Record<string, Shape> };
 
 export type PropContract = Shape & { editable?: boolean; required?: boolean };
 
 export type ComponentContract = {
-  props?: Readonly<Record<string, PropContract>>;
+  props?: Record<string, PropContract>;
   constraints?: readonly FieldConstraint[];
   events?: readonly string[];
   /** Restrict the actions that may be wired to a declared event. */
@@ -21,15 +21,15 @@ export type ComponentContract = {
 
 export type ActionContract = {
   description: string;
-  args: Readonly<Record<string, Shape>>;
+  args: Record<string, Shape>;
   updates?: readonly string[];
   result?: Shape;
 };
 
 /** The serializable metadata can be shared with every renderer and the Generator. */
 export type Catalog = CatalogVersion & {
-  components: Readonly<Record<string, ComponentContract>>;
-  actions: Readonly<Record<string, ActionContract>>;
+  components: Record<string, ComponentContract>;
+  actions: Record<string, ActionContract>;
   /** Nodes or links the host requires when generating or revalidating a saved view. */
   required?: readonly UINode[];
 };
@@ -38,11 +38,18 @@ export function catalogEntry<T>(record: Readonly<Record<string, T>> | undefined,
   return record && Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
+function everyItem(values: readonly unknown[], predicate: (value: unknown) => boolean): boolean {
+  for (let index = 0; index < values.length; index++) {
+    if (!Object.hasOwn(values, index) || !predicate(values[index])) return false;
+  }
+  return true;
+}
+
 export function matchesShape(value: unknown, shape: Shape): boolean {
   switch (shape.type) {
     case "array": {
       const { items } = shape;
-      return Array.isArray(value) && (!items || value.every(item => matchesShape(item, items)));
+      return Array.isArray(value) && (!items || everyItem(value, item => matchesShape(item, items)));
     }
     case "object":
       return value !== null && typeof value === "object" && !Array.isArray(value) &&
@@ -57,7 +64,7 @@ export function matchesShape(value: unknown, shape: Shape): boolean {
 
 export function recordsHaveFields(fields: readonly string[], records: unknown): boolean {
   const required = [...new Set(fields)];
-  return Array.isArray(records) && records.every(record =>
+  return Array.isArray(records) && everyItem(records, record =>
     record !== null && typeof record === "object" && !Array.isArray(record) &&
     required.every(field => Object.hasOwn(record, field)));
 }

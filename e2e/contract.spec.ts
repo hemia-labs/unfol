@@ -60,11 +60,50 @@ for (const renderer of ["dom", "react"]) {
     await expect(page.locator("#view [role=status]")).toHaveText(["idle", "success"]);
   });
 
-  test(`${renderer} reports an invalid action result as an error`, async ({ page }) => {
-    await page.goto(`${fixture}&badResult`);
-    await page.getByRole("button", { name: "Approve inspection" }).click();
-    await expect(page.locator("#receipt")).toHaveText('{"equipment":"pump-42"}');
-    await expect(page.locator("#view [role=status]")).toHaveText("error");
-    await expect(page.getByRole("alert")).toHaveText("INVALID_ACTION_RESULT root.on.approve.result");
+  test(`${renderer} skips unrelated constraints and checks the edited dependency`, async ({ page }) => {
+    await page.goto(`${fixture}&edit`);
+    const readings = page.getByLabel("Inspection readings");
+    await expect(readings).toHaveText(["pressure 18", "pressure 18"]);
+    await page.evaluate(() => {
+      const hasOwn = Object.hasOwn;
+      document.body.dataset.fieldChecks = "0";
+      Object.hasOwn = (value, key) => {
+        if (key === "pressure") {
+          document.body.dataset.fieldChecks = String(Number(document.body.dataset.fieldChecks) + 1);
+        }
+        return hasOwn(value, key);
+      };
+    });
+    const note = page.getByRole("textbox", { name: "Inspection note" });
+    await note.fill("Check equipment");
+    await expect(page.getByLabel("Accepted inspection note")).toHaveText("Check equipment");
+    await expect(page.locator("body")).toHaveAttribute("data-field-checks", "0");
+    await page.getByRole("button", { name: "Show speed" }).click();
+    await expect(page.getByRole("alert")).toHaveText("INVALID_PROP root.children[1].bind.fields");
+    await expect(readings).toHaveText(["pressure 18", "pressure 18"]);
+    await page.getByRole("button", { name: "Show temperature" }).click();
+    await expect(readings).toHaveText(["temperature 23", "pressure 18"]);
+    await expect(page.locator("body")).toHaveAttribute("data-field-checks", "0");
   });
+
+  test(`${renderer} checks constraints reached through a shared state reference`, async ({ page }) => {
+    await page.goto(`${fixture}&aliasEdit`);
+    const readings = page.getByLabel("Inspection readings");
+    await expect(readings).toHaveText(["pressure 18", "pressure 18"]);
+    await page.getByRole("button", { name: "Show speed" }).click();
+    await expect(page.getByRole("alert")).toHaveText("INVALID_PROP root.children[1].bind.fields");
+    await expect(readings).toHaveText(["pressure 18", "pressure 18"]);
+    await page.getByRole("button", { name: "Show temperature" }).click();
+    await expect(readings).toHaveText(["temperature 23", "pressure 18"]);
+  });
+
+  for (const result of ["badResult", "sparseResult"]) {
+    test(`${renderer} reports ${result} as an action error`, async ({ page }) => {
+      await page.goto(`${fixture}&${result}`);
+      await page.getByRole("button", { name: "Approve inspection" }).click();
+      await expect(page.locator("#receipt")).toHaveText('{"equipment":"pump-42"}');
+      await expect(page.locator("#view [role=status]")).toHaveText("error");
+      await expect(page.getByRole("alert")).toHaveText("INVALID_ACTION_RESULT root.on.approve.result");
+    });
+  }
 }

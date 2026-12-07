@@ -722,13 +722,13 @@ function applyStateWrite(runtime: MountRuntime, source: BindingPath, value: unkn
   target.owner[target.key] = value;
   try {
     const plan = runtime.mountingPlan ?? runtime.plan;
-    if (plan) validateScopeConstraints(plan, { state, data: runtime.data });
     visitStateChange(runtime, source, (key, fields) => {
       if (runtime.mountingPlan) validateStateBindings(runtime.mountingPlan, key, state[key], fields);
       // Record aliases while this write can still reach them, before later edits detach them.
-      if (stage) routes.push([key, fields]);
-      else collectUpdates(runtime, "state", key, state[key], affected, fields);
+      if (stage || plan?.hasConstraints) routes.push([key, fields]);
+      if (!stage) collectUpdates(runtime, "state", key, state[key], affected, fields);
     });
+    if (plan?.hasConstraints) validateScopeConstraints(plan, { state, data: runtime.data }, { kind: "state", paths: routes });
   } catch (error) {
     target.owner[target.key] = oldValue;
     throw error;
@@ -824,7 +824,7 @@ function reportActionError(runtime: MountRuntime, view: View, action: string, er
 function validateDataConstraints(runtime: MountRuntime, patch: Sources["data"], affected?: Set<() => void>) {
   if (runtime.plan?.hasConstraints) validateScopeConstraints(runtime.plan, {
     state: runtime.state, data: runtime.parent ? patch : { ...runtime.data, ...patch },
-  });
+  }, runtime.parent ? undefined : { kind: "data", paths: Object.keys(patch).map(key => [key, []]) });
   for (const collection of runtime.collections) {
     if (!Object.hasOwn(patch, collection.plan.source.key)) continue;
     collection.validate(readSource(collection.plan.source, { data: patch, state: {} }).value);
