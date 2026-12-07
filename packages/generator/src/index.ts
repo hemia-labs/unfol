@@ -1,25 +1,9 @@
-import { acceptsCatalog, type CatalogVersion, type FieldConstraint, bindingPath, fieldValue, type BindingPath, missingRequiredProp, validateSpec, type UINode, type UISpec } from "@unfol/core";
+import {
+  acceptsCatalog, allowsEventAction, bindingPath, catalogEntry as own, fieldValue, matchesShape,
+  missingRequiredProp, recordsHaveFields, validateSpec, type BindingPath, type Catalog, type FieldConstraint, type Shape, type UINode, type UISpec,
+} from "@unfol/core";
 
-export type Shape =
-  | { type: "string" | "number" | "boolean" }
-  | { type: "array"; items?: Shape }
-  | { type: "object"; properties?: Record<string, Shape> };
-
-export type Catalog = CatalogVersion & {
-  components: Record<string, {
-    props?: Record<string, Shape & { editable?: boolean; required?: boolean }>;
-    constraints?: readonly FieldConstraint[];
-    events?: readonly string[];
-    acceptsChildren?: boolean;
-  }>;
-  actions: Record<string, {
-    description: string;
-    args: Record<string, Shape>;
-    updates?: readonly string[];
-  }>;
-  /** Nodes or links the host requires in the generated view. */
-  required?: readonly UINode[];
-};
+export type { ActionContract, Catalog, ComponentContract, PropContract, Shape } from "@unfol/core";
 
 export type GenerateRequest = {
   prompt: string;
@@ -31,24 +15,6 @@ export type GenerateRequest = {
 export type GenerateResult =
   | { ok: true; spec: UISpec }
   | { ok: false; code: "MISSING_CAPABILITY" | "INVALID_SPEC" | "MODEL_ERROR"; message: string };
-
-function own<T>(record: Record<string, T> | undefined, key: string): T | undefined {
-  return record && Object.hasOwn(record, key) ? record[key] : undefined;
-}
-
-function matchesValue(value: unknown, shape: Shape): boolean {
-  switch (shape.type) {
-    case "array": {
-      const { items } = shape;
-      return Array.isArray(value) && (!items || value.every((item) => matchesValue(item, items)));
-    }
-    case "object": return isRecord(value) && Object.entries(shape.properties ?? {}).every(
-      ([name, child]) => Object.hasOwn(value, name) && matchesValue(value[name], child),
-    );
-    case "number": return typeof value === "number" && Number.isFinite(value);
-    default: return typeof value === shape.type;
-  }
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -68,7 +34,7 @@ function compatible(actual: Shape, expected: Shape): boolean {
   return true;
 }
 
-function shapeAt(data: Record<string, Shape>, source: BindingPath | undefined): Shape | undefined {
+function shapeAt(data: Readonly<Record<string, Shape>>, source: BindingPath | undefined): Shape | undefined {
   if (source?.kind !== "data") return;
   let shape = own(data, source.key);
   for (const name of source.fields) shape = shape?.type === "object" ? own(shape.properties, name) : undefined;
@@ -77,7 +43,7 @@ function shapeAt(data: Record<string, Shape>, source: BindingPath | undefined): 
 
 function sourceMatches(route: string, shape: Shape, state: UISpec["state"], data: GenerateRequest["dataShape"], inRecord: boolean): boolean {
   const source = bindingPath(route, inRecord);
-  if (source?.kind === "state") return matchesValue(fieldValue(own(state, source.key), source.fields), shape);
+  if (source?.kind === "state") return matchesShape(fieldValue(own(state, source.key), source.fields), shape);
   const actual = shapeAt(data, source);
   return !!actual && compatible(actual, shape);
 }
@@ -115,9 +81,7 @@ function validFields(rule: FieldConstraint, node: UINode, state: UISpec["state"]
     return columns.every((column) => own(properties, column) !== undefined);
   }
 
-  const fields = new Set(columns);
-  return Array.isArray(rows) && rows.every((row) => isRecord(row)
-    && Object.keys(row).filter((field) => fields.has(field)).length === fields.size);
+  return recordsHaveFields(columns, rows);
 }
 
 function checkSpec(spec: UISpec, { catalog, dataShape }: Pick<GenerateRequest, "catalog" | "dataShape">): string | undefined {
@@ -133,7 +97,7 @@ function checkSpec(spec: UISpec, { catalog, dataShape }: Pick<GenerateRequest, "
 
     for (const [prop, value] of Object.entries(node.props ?? {})) {
       const shape = own(component.props, prop);
-      if (!shape || !matchesValue(value, shape)) return `${path}.props.${prop}: invalid property.`;
+      if (!shape || !matchesShape(value, shape)) return `${path}.props.${prop}: invalid property.`;
     }
     for (const [prop, route] of Object.entries(node.bind ?? {})) {
       const shape = own(component.props, prop);
@@ -159,6 +123,7 @@ function checkSpec(spec: UISpec, { catalog, dataShape }: Pick<GenerateRequest, "
       if (handler.status && typeof own(state, handler.status) !== "string") return `${path}.on.${event}.status: expected a declared string state field.`;
       const action = own(catalog.actions, handler.action);
       if (!component.events?.includes(event) || !action) return `${path}.on.${event}: unknown event or action ${handler.action}.`;
+      if (!allowsEventAction(component, event, handler.action)) return `${path}.on.${event}.action: action ${handler.action} is not allowed for this event.`;
       const args = handler.args ?? {};
       if (Object.keys(args).length !== Object.keys(action.args).length) return `${path}.on.${event}: invalid arguments.`;
       for (const [name, shape] of Object.entries(action.args)) {
@@ -218,7 +183,7 @@ export function createGenerator(complete: (request: GenerateRequest) => Promise<
       }
       for (const [event, { action }] of Object.entries(required.on ?? {})) {
         if (!component.events?.includes(event)) return { ok: false, code: "MISSING_CAPABILITY", message: `Missing event ${required.type}.${event}.` };
-        if (!own(request.catalog.actions, action)) return { ok: false, code: "MISSING_CAPABILITY", message: `Missing action ${action}.` };
+        if (!own(request.catalog.actions, action) || !allowsEventAction(component, event, action)) return { ok: false, code: "MISSING_CAPABILITY", message: `Missing action ${action}.` };
       }
     }
 

@@ -209,6 +209,28 @@ as its initial state.
   or literal records. In schema 1.2, declare this rule for table columns
   explicitly. Schemas 1.0 and 1.1 retain their existing Table convention.
 
+### Share a versioned catalog across renderers
+
+Define the serializable metadata as a `Catalog` from `@unfol/core`. Pass the
+same object to the Generator, to `createUnfol({ catalog, components, actions })`
+and to React's `<UnfolView catalog={catalog} ... />`. Register the same component
+and action names with each renderer. When the catalog includes component
+contracts, the registrations only need the renderer's implementation.
+
+A catalog can declare nested property shapes, field constraints, and
+`eventActions: { approve: ["maintenance.recordInspection"] }` on a component.
+Give the action an `args` shape and an optional `result` shape. The renderers
+validate the event wiring and inputs before dispatch. A result that fails
+validation reaches the host's `onError` and sets a tracked action's status to
+`error`. The handler still owns its side effects and how it applies results
+to the view. Existing integrations can continue to pass catalog version metadata
+only.
+
+The [inspection fixture](apps/playground/tests/contract.tsx) registers a custom
+component and action in both renderers. Run its
+[conformance tests](e2e/contract.spec.ts) with
+`pnpm test:e2e e2e/contract.spec.ts`.
+
 ## Run the Fevex sales dashboard
 
 Use a sibling checkout of `fevex` containing the dashboard integration. Install its Bun workspace dependencies and build its packages following the Fevex setup. Prepare Unfol from this checkout.

@@ -1,4 +1,9 @@
 import * as v from "valibot";
+import type { CatalogVersion } from "./catalog";
+
+export { allowsEventAction, catalogEntry, matchesShape, recordsHaveFields,
+  type ActionContract, type Catalog, type CatalogVersion, type ComponentContract, type FieldConstraint, type PropContract, type Shape,
+} from "./catalog";
 
 export { bindingPath, fieldTarget, fieldValue, replaceField, type BindingPath } from "./bindings";
 
@@ -35,9 +40,6 @@ export type UIRepeat = {
   state?: Record<string, unknown>;
   template: UINode;
 };
-
-export type CatalogVersion = { version?: string; compatibleVersions?: readonly string[] };
-export type FieldConstraint = { fields: string; records: string };
 
 export function acceptsCatalog(version: string | undefined, catalog?: CatalogVersion): boolean {
   return !version || version === catalog?.version || !!catalog?.compatibleVersions?.includes(version);

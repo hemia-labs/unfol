@@ -1,0 +1,68 @@
+import type { UINode } from "./index";
+
+export type CatalogVersion = { version?: string; compatibleVersions?: readonly string[] };
+export type FieldConstraint = { fields: string; records: string };
+
+export type Shape =
+  | { type: "string" | "number" | "boolean" }
+  | { type: "array"; items?: Shape }
+  | { type: "object"; properties?: Readonly<Record<string, Shape>> };
+
+export type PropContract = Shape & { editable?: boolean; required?: boolean };
+
+export type ComponentContract = {
+  props?: Readonly<Record<string, PropContract>>;
+  constraints?: readonly FieldConstraint[];
+  events?: readonly string[];
+  /** Restrict the actions that may be wired to a declared event. */
+  eventActions?: Readonly<Record<string, readonly string[]>>;
+  acceptsChildren?: boolean;
+};
+
+export type ActionContract = {
+  description: string;
+  args: Readonly<Record<string, Shape>>;
+  updates?: readonly string[];
+  result?: Shape;
+};
+
+/** The serializable metadata can be shared with every renderer and the Generator. */
+export type Catalog = CatalogVersion & {
+  components: Readonly<Record<string, ComponentContract>>;
+  actions: Readonly<Record<string, ActionContract>>;
+  /** Nodes or links the host requires when generating or revalidating a saved view. */
+  required?: readonly UINode[];
+};
+
+export function catalogEntry<T>(record: Readonly<Record<string, T>> | undefined, key: string): T | undefined {
+  return record && Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+export function matchesShape(value: unknown, shape: Shape): boolean {
+  switch (shape.type) {
+    case "array": {
+      const { items } = shape;
+      return Array.isArray(value) && (!items || value.every(item => matchesShape(item, items)));
+    }
+    case "object":
+      return value !== null && typeof value === "object" && !Array.isArray(value) &&
+        Object.entries(shape.properties ?? {}).every(([name, child]) =>
+          Object.hasOwn(value, name) && matchesShape((value as Record<string, unknown>)[name], child));
+    case "number":
+      return typeof value === "number" && Number.isFinite(value);
+    default:
+      return typeof value === shape.type;
+  }
+}
+
+export function recordsHaveFields(fields: readonly string[], records: unknown): boolean {
+  const required = [...new Set(fields)];
+  return Array.isArray(records) && records.every(record =>
+    record !== null && typeof record === "object" && !Array.isArray(record) &&
+    required.every(field => Object.hasOwn(record, field)));
+}
+
+export function allowsEventAction(component: ComponentContract, event: string, action: string): boolean {
+  const allowed = catalogEntry(component.eventActions, event);
+  return !allowed || allowed.includes(action);
+}
