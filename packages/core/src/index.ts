@@ -53,7 +53,7 @@ export type UISpec = {
   root: UINode;
 };
 
-export type DiagnosticCode = "UNSUPPORTED_SCHEMA_VERSION" | "INVALID_SPEC" | "MIGRATION_REQUIRED" | "MIGRATION_FAILED";
+export type DiagnosticCode = "UNSUPPORTED_SCHEMA_VERSION" | "INVALID_SPEC";
 
 export type Diagnostic = {
   code: DiagnosticCode;
@@ -61,6 +61,10 @@ export type Diagnostic = {
   reference?: string;
   message: string;
 };
+
+export type MigrationDiagnosticCode = DiagnosticCode | "MIGRATION_REQUIRED" | "MIGRATION_FAILED";
+
+export type MigrationDiagnostic = Omit<Diagnostic, "code"> & { code: MigrationDiagnosticCode };
 
 export type ValidateResult =
   | { ok: true; spec: UISpec }
@@ -70,13 +74,16 @@ export type ValidateResult =
 export type SpecMigration = {
   from: string;
   to: string;
-  /** Return the migrated spec. The result must declare `to` as its `schemaVersion`. */
-  migrate(spec: UISpec): unknown;
+  /**
+   * Return the migrated spec synchronously. The result must declare `to` as
+   * its `schemaVersion`. Each call receives a deep copy of the saved version.
+   */
+  migrate(spec: UISpec): UISpec;
 };
 
 export type MigrationResult =
   | { ok: true; spec: UISpec; applied: readonly string[] }
-  | { ok: false; diagnostic: Diagnostic };
+  | { ok: false; diagnostic: MigrationDiagnostic };
 
 export function missingRequiredProp(node: UINode, declared?: Readonly<Record<string, { required?: boolean }>>): string | undefined {
   for (const [name, contract] of Object.entries(declared ?? {})) {
@@ -206,16 +213,23 @@ export function migrateSpec(input: unknown, options: {
     }
 
     const reference = `${from}->${step.to}`;
-    let output: unknown;
+    let output: UISpec;
     try {
-      output = step.migrate(spec);
+      // A failed migration must not leak edits into the stored version or a
+      // sibling version that shares nested values with it.
+      output = step.migrate(structuredClone(spec));
     } catch (error) {
       return migrationFailure("MIGRATION_FAILED", "schemaVersion", reference,
         `Migration ${reference} failed: ${errorText(error)}.`);
     }
-    const version = typeof output === "object" && output !== null
-      ? Object.getOwnPropertyDescriptor(output, "schemaVersion")?.value
-      : undefined;
+    if (isThenable(output)) {
+      // An async migration is a host error. Consume the rejection so it cannot
+      // terminate the process after the caller has already opened a fallback.
+      suppressRejection(output);
+      return migrationFailure("MIGRATION_FAILED", "schemaVersion", reference,
+        `Migration ${reference} must return the migrated spec synchronously.`);
+    }
+    const version = declaredVersion(output);
     if (version !== step.to) {
       return migrationFailure("MIGRATION_FAILED", "schemaVersion", reference,
         `Migration ${reference} returned ${version === undefined ? "no schemaVersion" : typeof version === "string" ? `schemaVersion "${version}"` : "a non-string schemaVersion"} instead of "${step.to}".`);
@@ -234,8 +248,34 @@ export function migrateSpec(input: unknown, options: {
   return { ok: true, spec, applied };
 }
 
-function migrationFailure(code: DiagnosticCode, path: string, reference: string, message: string): MigrationResult {
+function migrationFailure(code: MigrationDiagnosticCode, path: string, reference: string, message: string): MigrationResult {
   return { ok: false, diagnostic: { code, path, reference, message } };
+}
+
+function declaredVersion(value: unknown): unknown {
+  if (typeof value !== "object" || value === null) return undefined;
+  try {
+    return Object.getOwnPropertyDescriptor(value, "schemaVersion")?.value;
+  } catch {
+    return undefined;
+  }
+}
+
+function isThenable(value: unknown): boolean {
+  if ((typeof value !== "object" && typeof value !== "function") || value === null) return false;
+  try {
+    return typeof (value as { then?: unknown }).then === "function";
+  } catch {
+    return false;
+  }
+}
+
+function suppressRejection(value: unknown): void {
+  try {
+    void Promise.resolve(value).catch(() => {});
+  } catch {
+    // A thenable can also throw while its `then` method is read.
+  }
 }
 
 function errorText(error: unknown): string {

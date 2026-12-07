@@ -1,10 +1,10 @@
 import {
   acceptsCatalog, allowsEventAction, bindingPath, catalogEntry as own, fieldValue, matchesShape, migrateSpec,
   missingRequiredProp, recordsHaveFields, SUPPORTED_SCHEMA_VERSION, validateSpec,
-  type BindingPath, type Catalog, type DiagnosticCode, type FieldConstraint, type Shape, type SpecMigration, type UINode, type UISpec,
+  type BindingPath, type Catalog, type MigrationDiagnosticCode, type FieldConstraint, type Shape, type SpecMigration, type UINode, type UISpec,
 } from "@unfol/core";
 
-export type { ActionContract, Catalog, ComponentContract, PropContract, Shape, SpecMigration } from "@unfol/core";
+export type { ActionContract, Catalog, ComponentContract, MigrationDiagnosticCode, PropContract, Shape, SpecMigration } from "@unfol/core";
 
 export type GenerateRequest = {
   prompt: string;
@@ -99,8 +99,15 @@ function validFields(
   return recordsHaveFields(columns, rows);
 }
 
-function checkSpec(spec: UISpec, { catalog, dataShape }: Pick<GenerateRequest, "catalog" | "dataShape">): string | undefined {
+export type SavedViewRequest = Pick<GenerateRequest, "catalog" | "dataShape"> & {
+  /** The same initial state the host will pass when mounting the view. */
+  state?: Record<string, unknown>;
+};
+
+function checkSpec(spec: UISpec, { catalog, dataShape, state: restored }: SavedViewRequest): string | undefined {
   const nodes: UINode[] = [];
+  // Runtime validation merges host state after parsing the saved spec.
+  const state = restored ? { ...spec.state, ...restored } : spec.state;
 
   function checkNode(node: UINode, path: string, state: UISpec["state"], data: GenerateRequest["dataShape"], inRecord = false): string | undefined {
     const component = own(catalog.components, node.type);
@@ -163,7 +170,7 @@ function checkSpec(spec: UISpec, { catalog, dataShape }: Pick<GenerateRequest, "
     }
   }
 
-  const problem = checkNode(spec.root, "root", spec.state, dataShape);
+  const problem = checkNode(spec.root, "root", state, dataShape);
   if (problem) return problem;
   for (const required of catalog.required ?? []) {
     if (!nodes.some((node) => hasFields(node, required))) return `Missing required component or links: ${required.type}.`;
@@ -171,7 +178,7 @@ function checkSpec(spec: UISpec, { catalog, dataShape }: Pick<GenerateRequest, "
 }
 
 /** Revalidate a stored view against the host's current catalog without a provider. */
-export function validateSavedView(input: unknown, request: Pick<GenerateRequest, "catalog" | "dataShape">): GenerateResult {
+export function validateSavedView(input: unknown, request: SavedViewRequest): GenerateResult {
   const result = validateSpec(input);
   if (!result.ok) {
     const { path, message } = result.diagnostic;
@@ -184,7 +191,7 @@ export function validateSavedView(input: unknown, request: Pick<GenerateRequest,
   return problem ? { ok: false, code: "INVALID_SPEC", message: problem } : result;
 }
 
-export type OpenSavedToolRequest = Pick<GenerateRequest, "catalog" | "dataShape"> & {
+export type OpenSavedToolRequest = SavedViewRequest & {
   /** Explicit upgrades applied before validating each stored version. */
   migrations?: readonly SpecMigration[];
 };
@@ -192,7 +199,7 @@ export type OpenSavedToolRequest = Pick<GenerateRequest, "catalog" | "dataShape"
 export type SavedToolAttempt = {
   /** Zero-based position in the supplied list, newest first. */
   version: number;
-  code: DiagnosticCode | "MISSING_CAPABILITY";
+  code: MigrationDiagnosticCode | "MISSING_CAPABILITY";
   message: string;
 };
 

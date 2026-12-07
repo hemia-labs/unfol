@@ -54,29 +54,66 @@ const archived: UISpec = {
     ],
   },
 };
+const restoredCurrent: UISpec = {
+  schemaVersion: "1.2",
+  id: "saved-inspection",
+  catalogVersion: "maintenance/2",
+  // The saved default is invalid. The host restores the in-progress draft
+  // when mounting, exactly as it would after a reload.
+  state: { note: 42 },
+  root: {
+    type: "Panel",
+    children: [
+      { type: "NoteEditor", bind: { note: "state.note" } },
+      {
+        type: "Inspector",
+        props: { revision: "1" },
+        on: { save: {
+          action: "maintenance.saveInspection",
+          args: { note: { from: "state.note" } },
+        } },
+      },
+    ],
+  },
+};
 
-const result = openSavedTool([current, previous, archived], {
+const restored = mode.has("restored");
+const versions = restored ? [restoredCurrent, archived] : [current, previous, archived];
+const restoredState = restored ? { note: "restored draft" } : undefined;
+const migrations = [{
+  from: "1.1",
+  to: "1.2",
+  migrate(spec: UISpec) {
+    const next = structuredClone(spec);
+    next.schemaVersion = "1.2";
+    next.id = "saved-inspection";
+    next.catalogVersion = "maintenance/1";
+    next.root.children![1]!.on!.save!.action = "maintenance.saveInspection";
+    return next;
+  },
+}];
+
+const result = openSavedTool(versions, {
   catalog,
   dataShape: {},
-  migrations: [{
-    from: "1.1",
-    to: "1.2",
-    migrate(spec) {
-      const next = structuredClone(spec);
-      next.schemaVersion = "1.2";
-      next.id = "saved-inspection";
-      next.catalogVersion = "maintenance/1";
-      next.root.children![1]!.on!.save!.action = "maintenance.saveInspection";
-      return next;
-    },
-  }],
+  state: restoredState,
+  migrations,
 });
 const opened = document.querySelector<HTMLOutputElement>("#opened")!;
+const withoutState = document.querySelector<HTMLOutputElement>("#without-state")!;
 if (!result.ok) {
   opened.textContent = result.message;
   throw new Error(result.message);
 }
 opened.textContent = `${result.version}:${result.recovered ? "recovered" : "current"}:${result.applied.join(",") || "none"}`;
+if (restored) {
+  const ignored = openSavedTool(versions, { catalog, dataShape: {}, migrations });
+  withoutState.textContent = ignored.ok
+    ? `${ignored.version}:${ignored.recovered ? "recovered" : "current"}:${ignored.applied.join(",") || "none"}`
+    : ignored.message;
+} else {
+  withoutState.textContent = "not run";
+}
 
 let spec = result.spec;
 let calls = 0;
@@ -134,7 +171,7 @@ function mountDom() {
       return { element, update };
     } },
   };
-  const view = createUnfol({ catalog, components, actions }, { onError: report }).mount("#view", spec);
+  const view = createUnfol({ catalog, components, actions }, { onError: report }).mount("#view", spec, { state: restoredState });
 
   function apply(next: UISpec) {
     try {
@@ -165,7 +202,7 @@ function mountReact() {
   let accepted = spec;
   let rendered = accepted;
   const render = () => root.render(<UnfolView spec={rendered} catalog={catalog} components={components} actions={actions}
-    onInvalidSpec={report} onError={report} />);
+    initialState={restoredState} onInvalidSpec={report} onError={report} />);
   render();
 
   function apply(next: UISpec, accept: boolean) {

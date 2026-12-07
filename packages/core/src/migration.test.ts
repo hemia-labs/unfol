@@ -1,5 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
-import { migrateSpec, type SpecMigration } from "./index";
+import { migrateSpec, type DiagnosticCode, type SpecMigration } from "./index";
+
+// Migration diagnostics must not widen validation or mount error unions.
+// @ts-expect-error "MIGRATION_FAILED" belongs to MigrationDiagnosticCode.
+const validationOnly: DiagnosticCode = "MIGRATION_FAILED";
+void validationOnly;
+
+// TypeScript rejects an async migration before it can reach the runtime guard.
+// @ts-expect-error Migration steps must return a spec synchronously.
+const asynchronousType: SpecMigration["migrate"] = async spec => spec;
+void asynchronousType;
 
 const saved = {
   schemaVersion: "1.1",
@@ -85,7 +95,7 @@ describe("migrateSpec", () => {
   ])("reports a migration that %s", (_, migrate, message) => {
     const result = migrateSpec(saved, {
       to: "1.2",
-      migrations: [{ from: "1.1", to: "1.2", migrate: migrate as (spec: never) => unknown }],
+      migrations: [{ from: "1.1", to: "1.2", migrate: migrate as unknown as SpecMigration["migrate"] }],
     });
 
     expect(result).toMatchObject({
@@ -104,6 +114,62 @@ describe("migrateSpec", () => {
 
     expect(result).toMatchObject({
       ok: false, diagnostic: { code: "MIGRATION_FAILED", message: expect.stringContaining("circular") },
+    });
+  });
+
+  it("isolates each migration with a deep copy of the saved version", () => {
+    const shared = { draft: { note: "saved" } };
+    const older = { ...saved, state: shared };
+    const previous = { ...saved, state: shared };
+    const mutateAndFail: SpecMigration = {
+      from: "1.1",
+      to: "1.2",
+      migrate(spec) {
+        (spec.state!.draft as { note: string }).note = "mutated";
+        throw new Error("Migration failed after editing state");
+      },
+    };
+
+    expect(migrateSpec(older, { to: "1.2", migrations: [mutateAndFail] })).toMatchObject({ ok: false });
+    expect(migrateSpec(previous, { to: "1.2", migrations: [mutateAndFail] })).toMatchObject({ ok: false });
+    expect(shared).toEqual({ draft: { note: "saved" } });
+  });
+
+  it("rejects asynchronous migrations without an unhandled rejection", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      const result = migrateSpec(saved, {
+        to: "1.2",
+        migrations: [{
+          from: "1.1",
+          to: "1.2",
+          migrate: (() => Promise.reject(new Error("late failure"))) as unknown as SpecMigration["migrate"],
+        }],
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        diagnostic: { code: "MIGRATION_FAILED", message: expect.stringContaining("synchronously") },
+      });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("reports an unreadable migration result instead of throwing", () => {
+    const { proxy, revoke } = Proxy.revocable({ schemaVersion: "1.2" }, {});
+    revoke();
+    expect(migrateSpec(saved, {
+      to: "1.2",
+      migrations: [{
+        from: "1.1",
+        to: "1.2",
+        migrate: (() => proxy) as unknown as SpecMigration["migrate"],
+      }],
+    })).toMatchObject({
+      ok: false, diagnostic: { code: "MIGRATION_FAILED", message: expect.stringContaining("no schemaVersion") },
     });
   });
 

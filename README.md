@@ -200,26 +200,33 @@ as its initial state.
   1.2 specs record it as `catalogVersion`. Supply the runtime registry or
   React view with `catalog: { version: "forms/2", compatibleVersions: ["forms/1"] }`
   to accept older tools explicitly. Use
-  `validateSavedView(spec, { catalog, dataShape })` from `@unfol/generator`
-  to revalidate a saved tool against today's catalog and actions before
-  mounting. This API runs without a model. The host migrates breaking changes.
+  `validateSavedView(spec, { catalog, dataShape, state })` from
+  `@unfol/generator` to revalidate a saved tool against today's catalog and
+  actions before mounting; pass the same `state` you will mount so a restored
+  draft is checked too. This API runs without a model. The host migrates
+  breaking changes.
 - **Saved tool migrations.** Store saved versions newest first and call
-  `openSavedTool(versions, { catalog, dataShape, migrations })` before
-  mounting. Each explicit migration declares `from`, `to`, and a synchronous
-  `migrate(spec)` that returns the upgraded spec, so drafts and other state
-  in the saved document can be preserved. The helper applies schema
-  migrations, then validates the catalog version, components, events, and
-  actions. If the newest version is incompatible, it recovers the first older
-  version that opens and reports `version`, `recovered`, `applied`, and the
-  skipped `attempts`. It never dispatches an action or repeats host business
-  work; mounting and recovery are separate host decisions. When every version
-  is incompatible, the same `attempts` list explains each diagnostic.
+  `openSavedTool(versions, { catalog, dataShape, state, migrations })` before
+  mounting. Pass the same `state` you will pass to the Runtime mount so a
+  restored draft is validated against the revision that will actually render.
+  Each explicit migration declares `from`, `to`, and a synchronous
+  `migrate(spec)` that returns the upgraded spec. The migration receives a
+  deep copy, so a failed step cannot alter the stored tool or a sibling
+  version that shared nested values. The helper applies schema migrations,
+  then validates the catalog version, components, events, and actions. If the
+  newest version is incompatible, it recovers the first older version that
+  opens and reports `version`, `recovered`, `applied`, and the skipped
+  `attempts`. It never dispatches an action or repeats host business work;
+  mounting and recovery are separate host decisions. When every version is
+  incompatible, the same `attempts` list explains each diagnostic.
   `migrateSpec` from `@unfol/core` exposes the schema step on its own.
 
   ```ts
+  const restoredDraft = { note: "Draft saved before the upgrade" };
   const opened = openSavedTool(storedVersions, {
     catalog,
     dataShape,
+    state: restoredDraft,
     migrations: [{
       from: "1.1",
       to: "1.2",
@@ -233,7 +240,7 @@ as its initial state.
       },
     }],
   });
-  if (opened.ok) runtime.mount("#app", opened.spec, { data });
+  if (opened.ok) runtime.mount("#app", opened.spec, { data, state: restoredDraft });
   ```
 
   Opening an older tool does not change the in-progress revision rules.

@@ -1,6 +1,19 @@
 import { expect, test } from "@playwright/test";
 
 for (const renderer of ["dom", "react"]) {
+  test(`${renderer} opens the current version with the restored draft`, async ({ page }) => {
+    await page.goto(`/tests/saved-tools.html?${renderer}&restored`);
+
+    await expect(page.locator("#opened")).toHaveText("0:current:none");
+    await expect(page.locator("#without-state")).toHaveText("1:recovered:1.1->1.2");
+    await expect(page.getByLabel("Inspection note")).toHaveValue("restored draft");
+    await expect(page.locator("#calls")).toHaveText("0");
+
+    await page.getByRole("button", { name: "Save inspection" }).click();
+    await expect(page.locator("#calls")).toHaveText("1");
+    await expect(page.locator("#receipt")).toHaveText("restored draft");
+  });
+
   test(`${renderer} recovers an archived tool and keeps its draft without repeating business operations`, async ({ page }) => {
     await page.goto(`/tests/saved-tools.html?${renderer}`);
 

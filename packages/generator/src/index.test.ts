@@ -296,6 +296,30 @@ describe("openSavedTool", () => {
     });
   });
 
+  it("uses the restored host state that mounting will apply", () => {
+    const invalidDefault: UISpec = { ...structuredClone(saved), state: { note: 42 } };
+
+    expect(openSavedTool([invalidDefault], { ...request, state: { note: "restored draft" } })).toMatchObject({
+      ok: true,
+      version: 0,
+      recovered: false,
+      attempts: [],
+      applied: ["1.1->1.2"],
+      spec: { state: { note: 42 } },
+    });
+  });
+
+  it("falls back only when the saved state is invalid without a restored draft", () => {
+    const invalidDefault: UISpec = { ...structuredClone(saved), state: { note: 42 } };
+
+    expect(openSavedTool([invalidDefault, saved], request)).toMatchObject({
+      ok: true,
+      version: 1,
+      recovered: true,
+      attempts: [{ version: 0, code: "INVALID_SPEC", message: expect.stringContaining("state.note") }],
+    });
+  });
+
   it("recovers the newest version compatible with the current catalog", () => {
     const result = openSavedTool([
       { schemaVersion: "1.2", catalogVersion: "maintenance/3", root: { type: "Panel" } },
