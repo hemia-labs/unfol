@@ -411,9 +411,13 @@ async function commit(args: Record<string, unknown>, context?: ActionContext) {
     });
   }
   if (mode.has("lateReject")) {
-    return new Promise<void>((_, reject) => {
+    const pending = new Promise<void>((_, reject) => {
       (window as unknown as { rejectSave?: (error: Error) => void }).rejectSave = error => reject(error);
     });
+    void pending.catch(() => {
+      (window as unknown as { rejectProcessed?: boolean }).rejectProcessed = true;
+    });
+    return pending;
   }
   const body = JSON.stringify(args, (_key, value) => value instanceof Map ? Object.fromEntries(value) : value);
   if (mode.has("network")) {
@@ -534,7 +538,8 @@ if (mode.has("native")) {
     ? target.appendChild(document.createElement("div")).attachShadow({ mode: "open" }) : undefined;
   const readOnlyList = mode.has("readonly") || mode.has("switchStatic") || mode.has("collapsed")
     ? target.appendChild(document.createElement("ul")) : undefined;
-  const rootTarget = frame?.contentDocument?.body ?? shadowRoot ?? readOnlyList ?? target;
+  const templateRoot = mode.has("templateRoot") ? document.createElement("template").content : undefined;
+  const rootTarget = frame?.contentDocument?.body ?? shadowRoot ?? readOnlyList ?? templateRoot ?? target;
   const root = createRoot(rootTarget);
   if (mode.has("manyRows")) {
     const fixture = window as unknown as { markerSetStateCalls?: number };
@@ -741,6 +746,20 @@ if (mode.has("native")) {
     next.root.props = { ...(next.root.props ?? {}), wrapper: "article" };
     current = next;
     render();
+  };
+  (window as unknown as { moveRootContainerToIframe: () => void }).moveRootContainerToIframe = () => {
+    const frame = document.createElement("iframe");
+    frame.id = "portal-iframe";
+    document.body.append(frame);
+    frame.contentDocument!.body.append(target);
+  };
+  (window as unknown as { moveRootContainerToAux: () => void }).moveRootContainerToAux = () => {
+    const aux = window.open("", "_blank");
+    (window as unknown as { __auxWindow?: Window | null }).__auxWindow = aux;
+    aux?.document.body.append(target);
+  };
+  (window as unknown as { closeAuxWindow: () => void }).closeAuxWindow = () => {
+    (window as unknown as { __auxWindow?: Window | null }).__auxWindow?.close();
   };
   (window as unknown as { removeViewContainer: () => void }).removeViewContainer = () => {
     // Remove the nearest container React rendered, without unmounting the root.

@@ -2269,7 +2269,9 @@ for (const exit of ["removed", "navigated"] as const) {
     }, exit);
     if (exit === "navigated") await expect(page.frameLocator("iframe").locator("p")).toHaveText("navigated");
     await page.evaluate(() => (window as unknown as { rejectSave(error: Error): void }).rejectSave(new Error("late out-of-frame error")));
-    await page.waitForTimeout(100);
+    await expect.poll(() => page.evaluate(() =>
+      (window as unknown as { rejectProcessed?: boolean }).rejectProcessed ?? false)).toBe(true);
+    await page.waitForTimeout(50);
     expect(await page.evaluate(() => (window as unknown as { onErrorCalls?: number }).onErrorCalls ?? 0)).toBe(0);
     await expect(page.getByRole("alert")).toBeEmpty();
   });
@@ -2396,7 +2398,9 @@ for (const exit of ["removed", "navigated"] as const) {
     }, exit);
     if (exit === "navigated") await expect(page.frameLocator("#portal-iframe").locator("p")).toHaveText("navigated");
     await page.evaluate(() => (window as unknown as { rejectSave(error: Error): void }).rejectSave(new Error("moved-portal late error")));
-    await page.waitForTimeout(100);
+    await expect.poll(() => page.evaluate(() =>
+      (window as unknown as { rejectProcessed?: boolean }).rejectProcessed ?? false)).toBe(true);
+    await page.waitForTimeout(50);
     expect(await page.evaluate(() => (window as unknown as { onErrorCalls?: number }).onErrorCalls ?? 0)).toBe(0);
     await expect(page.getByRole("alert")).toBeEmpty();
   });
@@ -2438,11 +2442,90 @@ for (const exit of ["removed", "navigated"] as const) {
     }, exit);
     if (exit === "navigated") await expect(page.frameLocator("#portal-iframe").locator("p")).toHaveText("navigated");
     await page.evaluate(() => (window as unknown as { rejectSave(error: Error): void }).rejectSave(new Error("moved-during-action late error")));
-    await page.waitForTimeout(100);
+    await expect.poll(() => page.evaluate(() =>
+      (window as unknown as { rejectProcessed?: boolean }).rejectProcessed ?? false)).toBe(true);
+    await page.waitForTimeout(50);
     expect(await page.evaluate(() => (window as unknown as { onErrorCalls?: number }).onErrorCalls ?? 0)).toBe(0);
     await expect(page.getByRole("alert")).toBeEmpty();
   });
 }
+
+test("React cancels when the root container moves into an iframe during a save and that iframe navigates", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portal");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { moveRootContainerToIframe(): void }).moveRootContainerToIframe());
+  await page.waitForTimeout(100);
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+  await page.evaluate(() => (window as unknown as { navigatePortalIframe(): void }).navigatePortalIframe());
+  await expect(page.frameLocator("#portal-iframe").locator("p")).toHaveText("navigated");
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
+test("React cancels when a normal root container moves into an iframe during a save and that iframe navigates", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { moveRootContainerToIframe(): void }).moveRootContainerToIframe());
+  await page.waitForTimeout(100);
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+  await page.evaluate(() => (window as unknown as { navigatePortalIframe(): void }).navigatePortalIframe());
+  await expect(page.frameLocator("#portal-iframe").locator("p")).toHaveText("navigated");
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
+test("React cancels when the auxiliary window hosting the root is closed", async ({ page }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/fixture/change", async route => {
+    await held;
+    await route.fulfill({ status: 200, body: "{}" });
+  });
+  await page.goto("/tests/collections.html?react&network&suspense&portal");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { moveRootContainerToAux(): void }).moveRootContainerToAux());
+  await page.waitForTimeout(100);
+  expect(await page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(false);
+  await page.evaluate(() => (window as unknown as { closeAuxWindow(): void }).closeAuxWindow());
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { __auxWindow?: Window | null }).__auxWindow?.closed ?? false)).toBe(true);
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { suspenseAborted?: boolean }).suspenseAborted ?? false)).toBe(true);
+  release();
+});
+
+test("React reports an error when the root lives in an inert template fragment", async ({ page }) => {
+  await page.goto("/tests/collections.html?react&suspense&portal&uncancellable&lateReject&templateRoot");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => (window as unknown as { rejectSave(error: Error): void }).rejectSave(new Error("fragment failure")));
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { rejectProcessed?: boolean }).rejectProcessed ?? false)).toBe(true);
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("error");
+  await expect(page.getByRole("alert")).toContainText("fragment failure");
+  expect(await page.evaluate(() => (window as unknown as { onErrorCalls?: number }).onErrorCalls ?? 0)).toBe(1);
+});
 
 for (const mode of ["textSwap", "nullSwap"] as const) {
   test(`React keeps a save alive when the root renders ${mode === "textSwap" ? "text" : "null"} while pending`, async ({ page }) => {

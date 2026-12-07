@@ -173,6 +173,8 @@ function watchPortalDestination(boundary: Node, watch: PortalWatch): () => void 
 // hosting element while the frame is still connected.
 const documentFrames = new WeakMap<Document, Element>();
 const accessibleDocuments = new WeakSet<Document>();
+const liveDocuments = new WeakSet<Document>();
+const inertDocuments = new WeakSet<Document>();
 
 function frameElementOf(doc: Document): Element | null {
   const frame = doc.defaultView?.frameElement ?? null;
@@ -182,6 +184,11 @@ function frameElementOf(doc: Document): Element | null {
       if ((frame as HTMLIFrameElement).contentDocument === doc) accessibleDocuments.add(doc);
     } catch { /* cross-origin frames stay unmarked */ }
   }
+  // Documents born without a browsing context (DOMParser, template
+  // fragments) are inert from the start; documents observed with one that
+  // later loses it were discarded.
+  if (doc.defaultView) liveDocuments.add(doc);
+  else if (!liveDocuments.has(doc)) inertDocuments.add(doc);
   return frame ?? documentFrames.get(doc) ?? null;
 }
 
@@ -192,6 +199,8 @@ function frameElementOf(doc: Document): Element | null {
 function documentReplaced(doc: Document): boolean {
   const frame = documentFrames.get(doc) ?? doc.defaultView?.frameElement ?? null;
   if (!frame) {
+    if (inertDocuments.has(doc)) return false;
+    if (liveDocuments.has(doc)) return doc.defaultView === null;
     // A non-top-level document without a browsing context was discarded
     // (e.g. its iframe navigated away before we ever cached the frame).
     return doc !== document && doc.defaultView === null;
@@ -920,10 +929,18 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       // Removing a parent inside the observed host subtree disconnects the
       // marker while the boundary stays connected. Mutations inside a moved
       // boundary leave it detached and must not cancel work.
+      this.refreshPortalChain();
       if (this.removedFromMountedParent()) this.activate(undefined);
     });
     this.watched = observer;
-    observer.observe(this.portalTop ?? this.boundary ?? marker.getRootNode(), { childList: true, subtree: true });
+    // When the boundary is the createRoot container itself, observe its
+    // parent instead so moving the container to another document mid-action
+    // triggers the refresh above without a second observer.
+    const observeTarget = this.portalTop ??
+      (this.rootContainer && this.rootContainer === this.boundary && this.rootContainer.parentNode
+        ? this.rootContainer.parentNode as Node
+        : this.boundary) ?? marker.getRootNode();
+    observer.observe(observeTarget, { childList: true, subtree: true });
     this.ensureDestinationWatch();
   }
   private ensureDestinationWatch(knownLinks?: Array<[Node, Node]>) {
@@ -1016,6 +1033,9 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
         hostingDocs.add(child as Document);
       }
     }
+    // The container that received createRoot may live in a top-level
+    // auxiliary window with no iframe link; register its exit anyway.
+    if (this.rootContainer?.ownerDocument) hostingDocs.add(this.rootContainer.ownerDocument);
     for (const frame of frames) {
       const onLoad = () => {
         if (!this.active) return;
@@ -1076,6 +1096,21 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
           links.push([child, parent]);
         }
         if (parent === this.boundary) break;
+      }
+    }
+    // Always watch the createRoot container's own parent link: moving the
+    // container into an iframe mid-action fires it, and the refresh then
+    // subscribes to the new hosting document before it can exit. When the
+    // container is the boundary itself, the main observer already watches
+    // its parent (see ensureWatched), so no extra destination is needed.
+    if (this.rootContainer && this.rootContainer !== this.boundary && this.rootContainer.parentNode) {
+      const child = this.rootContainer;
+      const parent = child.parentNode as Node;
+      let children = byParent.get(parent);
+      if (!children) byParent.set(parent, children = new Set());
+      if (!children.has(child)) {
+        children.add(child);
+        links.push([child, parent]);
       }
     }
     return links;
