@@ -1,4 +1,18 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+
+async function rejectAndWaitForErrorDispatch(page: Page, message: string) {
+  await page.evaluate(async message => {
+    const fixture = window as unknown as {
+      holdErrorTimers(): Promise<void>;
+      rejectSave(error: Error): void;
+      releaseErrorTimers(): Promise<void>;
+    };
+    const queued = fixture.holdErrorTimers();
+    fixture.rejectSave(new Error(message));
+    await queued;
+    await fixture.releaseErrorTimers();
+  }, message);
+}
 
 test("React callbacks captured at mount use the latest data and spec of a retained row", async ({ page }) => {
   await page.goto("/tests/collections.html?react&object&stableCallbacks");
@@ -1470,37 +1484,30 @@ test("React suppresses an error after a portal is unmounted", async ({ page }) =
   await expect(page.getByRole("alert")).toBeEmpty();
 });
 
-test("React does not observe unrelated document mutations while a save is pending", async ({ page }) => {
-  await page.addInitScript(() => {
-    const Native = window.MutationObserver;
-    (window as unknown as { mutationCallbacks?: number }).mutationCallbacks = 0;
-    window.MutationObserver = class extends Native {
-      constructor(callback: MutationCallback) {
-        super((records, observer) => {
-          const fixture = window as unknown as { mutationCallbacks?: number };
-          fixture.mutationCallbacks = (fixture.mutationCallbacks ?? 0) + 1;
-          callback(records, observer);
-        });
+for (const layout of ["normal", "portalMany"]) {
+  test(`React skips ancestor traversal for unrelated mutations in a ${layout} view`, async ({ page }) => {
+    await page.goto(`/tests/collections.html?react&suspense&lateReject&${layout}`);
+    await page.getByRole("textbox", { name: "First" }).first().fill("approved");
+    await page.getByRole("button", { name: "Save" }).first().click();
+    await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+    const reads = await page.evaluate(async () => {
+      const descriptor = Object.getOwnPropertyDescriptor(Node.prototype, "parentNode")!;
+      let count = 0;
+      Object.defineProperty(Node.prototype, "parentNode", {
+        ...descriptor, get() { count++; return descriptor.get!.call(this); },
+      });
+      try {
+        document.body.append(document.createElement("aside"));
+        document.querySelector("main > output")!.append(document.createElement("i"));
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        return count;
+      } finally {
+        Object.defineProperty(Node.prototype, "parentNode", descriptor);
       }
-    } as unknown as typeof MutationObserver;
+    });
+    expect(reads).toBe(0);
   });
-  let release!: () => void;
-  const held = new Promise<void>(resolve => { release = resolve; });
-  await page.route("**/fixture/change", async route => {
-    await held;
-    await route.fulfill({ status: 200, body: "{}" });
-  });
-  await page.goto("/tests/collections.html?react&network&suspense");
-  await page.getByRole("textbox", { name: "First" }).fill("approved");
-  await page.getByRole("button", { name: "Save" }).first().click();
-  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
-  const before = await page.evaluate(() => (window as unknown as { mutationCallbacks?: number }).mutationCallbacks ?? 0);
-  await page.evaluate(() => document.body.append(document.createElement("aside")));
-  await page.waitForTimeout(50);
-  const after = await page.evaluate(() => (window as unknown as { mutationCallbacks?: number }).mutationCallbacks ?? 0);
-  expect(after).toBe(before);
-  release();
-});
+}
 
 test("React keeps read-only views free of the action marker", async ({ page }) => {
   await page.goto("/tests/collections.html?react&readonly");
@@ -2268,10 +2275,7 @@ for (const exit of ["removed", "navigated"] as const) {
       else frame.remove();
     }, exit);
     if (exit === "navigated") await expect(page.frameLocator("iframe").locator("p")).toHaveText("navigated");
-    await page.evaluate(() => (window as unknown as { rejectSave(error: Error): void }).rejectSave(new Error("late out-of-frame error")));
-    await expect.poll(() => page.evaluate(() =>
-      (window as unknown as { rejectProcessed?: boolean }).rejectProcessed ?? false)).toBe(true);
-    await page.waitForTimeout(50);
+    await rejectAndWaitForErrorDispatch(page, "late out-of-frame error");
     expect(await page.evaluate(() => (window as unknown as { onErrorCalls?: number }).onErrorCalls ?? 0)).toBe(0);
     await expect(page.getByRole("alert")).toBeEmpty();
   });
@@ -2397,10 +2401,7 @@ for (const exit of ["removed", "navigated"] as const) {
       else frame.remove();
     }, exit);
     if (exit === "navigated") await expect(page.frameLocator("#portal-iframe").locator("p")).toHaveText("navigated");
-    await page.evaluate(() => (window as unknown as { rejectSave(error: Error): void }).rejectSave(new Error("moved-portal late error")));
-    await expect.poll(() => page.evaluate(() =>
-      (window as unknown as { rejectProcessed?: boolean }).rejectProcessed ?? false)).toBe(true);
-    await page.waitForTimeout(50);
+    await rejectAndWaitForErrorDispatch(page, "moved-portal late error");
     expect(await page.evaluate(() => (window as unknown as { onErrorCalls?: number }).onErrorCalls ?? 0)).toBe(0);
     await expect(page.getByRole("alert")).toBeEmpty();
   });
@@ -2441,10 +2442,7 @@ for (const exit of ["removed", "navigated"] as const) {
       else frame.remove();
     }, exit);
     if (exit === "navigated") await expect(page.frameLocator("#portal-iframe").locator("p")).toHaveText("navigated");
-    await page.evaluate(() => (window as unknown as { rejectSave(error: Error): void }).rejectSave(new Error("moved-during-action late error")));
-    await expect.poll(() => page.evaluate(() =>
-      (window as unknown as { rejectProcessed?: boolean }).rejectProcessed ?? false)).toBe(true);
-    await page.waitForTimeout(50);
+    await rejectAndWaitForErrorDispatch(page, "moved-during-action late error");
     expect(await page.evaluate(() => (window as unknown as { onErrorCalls?: number }).onErrorCalls ?? 0)).toBe(0);
     await expect(page.getByRole("alert")).toBeEmpty();
   });
@@ -2514,14 +2512,55 @@ test("React cancels when the auxiliary window hosting the root is closed", async
   release();
 });
 
+test("React still observes the form after its root moves to another parent", async ({ page }) => {
+  await page.goto("/tests/collections.html?react&suspense&lateReject&nested");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  const status = page.getByRole("status", { name: "Save status" }).first();
+  await expect(status).toHaveText("pending");
+  await page.evaluate(() => document.body.append(document.querySelector("main > section")!));
+  await expect(status).toHaveText("pending");
+  expect(await page.evaluate(() => !!(window as unknown as { suspenseAborted?: boolean }).suspenseAborted)).toBe(false);
+  await page.evaluate(() => (window as unknown as { removeViewContainer(): void }).removeViewContainer());
+  await expect.poll(() => page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted)).toBe(true);
+});
+
+test("React follows a root ancestor adopted into an iframe during a save", async ({ page }) => {
+  await page.goto("/tests/collections.html?react&suspense&lateReject&portal");
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await page.evaluate(() => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    frame.contentDocument!.body.append(document.querySelector("main")!);
+  });
+  await expect(page.frameLocator("iframe").locator("main > section")).toBeAttached();
+  expect(await page.evaluate(() => !!(window as unknown as { suspenseAborted?: boolean }).suspenseAborted)).toBe(false);
+  await page.evaluate(() => { document.querySelector("iframe")!.srcdoc = "<p>replacement</p>"; });
+  await expect(page.frameLocator("iframe").locator("p")).toHaveText("replacement");
+  await expect.poll(() => page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted)).toBe(true);
+});
+
+test("React cancels when an auxiliary Document used as the root closes", async ({ page }) => {
+  const popup = page.waitForEvent("popup");
+  await page.goto("/tests/collections.html?react&suspense&lateReject&portal&auxDocument");
+  const aux = await popup;
+  await page.getByRole("textbox", { name: "First" }).fill("approved");
+  await page.getByRole("button", { name: "Save" }).first().click();
+  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
+  await Promise.all([
+    aux.waitForEvent("close"),
+    page.evaluate(() => (window as unknown as { closeAuxWindow(): void }).closeAuxWindow()),
+  ]);
+  await expect.poll(() => page.evaluate(() => (window as unknown as { suspenseAborted?: boolean }).suspenseAborted)).toBe(true);
+});
+
 test("React reports an error when the root lives in an inert template fragment", async ({ page }) => {
   await page.goto("/tests/collections.html?react&suspense&portal&uncancellable&lateReject&templateRoot");
   await page.getByRole("textbox", { name: "First" }).fill("approved");
   await page.getByRole("button", { name: "Save" }).first().click();
   await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
-  await page.evaluate(() => (window as unknown as { rejectSave(error: Error): void }).rejectSave(new Error("fragment failure")));
-  await expect.poll(() => page.evaluate(() =>
-    (window as unknown as { rejectProcessed?: boolean }).rejectProcessed ?? false)).toBe(true);
+  await rejectAndWaitForErrorDispatch(page, "fragment failure");
   await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("error");
   await expect(page.getByRole("alert")).toContainText("fragment failure");
   expect(await page.evaluate(() => (window as unknown as { onErrorCalls?: number }).onErrorCalls ?? 0)).toBe(1);
@@ -2614,21 +2653,22 @@ test("React does not traverse every row when one row is edited during a pending 
   await page.getByRole("textbox", { name: "Row 1", exact: true }).fill("approved");
   await page.getByRole("button", { name: "Save" }).first().click();
   await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
-  await page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
-  await page.evaluate(() => { (window as unknown as { elementReads?: number }).elementReads = 0; });
-  await page.evaluate(() => {
+  const after = await page.evaluate(async () => {
     const input = document.querySelectorAll("input")[249]!;
-    input.focus();
+    input.focus({ preventScroll: true });
+    const fixture = window as unknown as { elementReads: number };
+    fixture.elementReads = 0;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
     setter.call(input, "edited");
     input.dispatchEvent(new Event("input", { bubbles: true }));
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    return fixture.elementReads;
   });
-  const after = await page.evaluate(() => (window as unknown as { elementReads?: number }).elementReads ?? 0);
   expect(after).toBeLessThanOrEqual(10);
   release();
 });
 
-test("React reuses one observer for concurrent saves in a normal root", async ({ page }) => {
+test("React reuses the same observer registrations for concurrent saves in a normal root", async ({ page }) => {
   await page.addInitScript(() => {
     const Native = window.MutationObserver;
     const fixture = window as unknown as { observerCount?: number; observeCount?: number };
@@ -2657,17 +2697,22 @@ test("React reuses one observer for concurrent saves in a normal root", async ({
     fixture.observerCount = 0;
     fixture.observeCount = 0;
   });
-  for (let index = 0; index < 10; index++) {
+  const counts = () => page.evaluate(() => {
+    const { observerCount, observeCount } = window as unknown as { observerCount: number; observeCount: number };
+    return { observerCount, observeCount };
+  });
+  const saveRow = async (index: number) => {
     await page.getByRole("textbox", { name: `Row ${index + 1}`, exact: true }).fill("approved");
     await page.getByRole("button", { name: "Save" }).nth(index).click();
-  }
-  await expect(page.getByRole("status", { name: "Save status" }).first()).toHaveText("pending");
-  const counts = await page.evaluate(() => {
-    const fixture = window as unknown as { observerCount?: number; observeCount?: number };
-    return { observerCount: fixture.observerCount ?? 0, observeCount: fixture.observeCount ?? 0 };
-  });
-  expect(counts.observerCount ?? 0).toBeLessThanOrEqual(2);
-  expect(counts.observeCount ?? 0).toBeLessThanOrEqual(2);
+  };
+  await saveRow(0);
+  const first = await counts();
+  // The fixture watches one subtree plus at most one shallow registration
+  // per distinct parent from the root through the document.
+  expect(first.observerCount).toBeGreaterThan(0);
+  expect(first.observeCount).toBeLessThanOrEqual(6);
+  for (let index = 1; index < 10; index++) await saveRow(index);
+  expect(await counts()).toEqual(first);
   release();
 });
 

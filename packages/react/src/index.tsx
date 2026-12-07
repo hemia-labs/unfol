@@ -222,8 +222,12 @@ function rootContainerFor(node: Node): Node | undefined {
   return undefined;
 }
 
+function documentOf(node?: Node): Document | null {
+  return node?.nodeType === 9 ? node as Document : node?.ownerDocument ?? null;
+}
+
 function nodeInReplacedDocument(node: Node): boolean {
-  const doc = node.nodeType === 9 ? node as Document : node.ownerDocument;
+  const doc = documentOf(node);
   return !!doc && documentReplaced(doc);
 }
 
@@ -764,7 +768,8 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   private rememberRootDocuments() {
     const docs = new Set<Document>();
     if (this.marker?.ownerDocument) docs.add(this.marker.ownerDocument);
-    if (this.rootContainer?.ownerDocument) docs.add(this.rootContainer.ownerDocument);
+    const rootDoc = documentOf(this.rootContainer);
+    if (rootDoc) docs.add(rootDoc);
     for (const node of this.rootNodes) if (node.ownerDocument) docs.add(node.ownerDocument);
     for (const node of this.portalContainers) if (node.ownerDocument) docs.add(node.ownerDocument);
     for (const doc of docs) frameElementOf(doc);
@@ -785,9 +790,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     return current.some(node => node.ownerDocument !== doc && hostConnected(node));
   }
   private inDocument(doc: Document): boolean {
-    const inDoc = (node?: Node) =>
-      !!node && (node.nodeType === 9 ? node as Document : node.ownerDocument) === doc;
-    return inDoc(this.marker) || inDoc(this.boundary) || inDoc(this.rootContainer);
+    return documentOf(this.marker) === doc || documentOf(this.boundary) === doc || documentOf(this.rootContainer) === doc;
   }
   private resolveBoundary(node: Node) {
     if (this.boundary) return;
@@ -929,18 +932,11 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
       // Removing a parent inside the observed host subtree disconnects the
       // marker while the boundary stays connected. Mutations inside a moved
       // boundary leave it detached and must not cancel work.
-      this.refreshPortalChain();
       if (this.removedFromMountedParent()) this.activate(undefined);
     });
     this.watched = observer;
-    // When the boundary is the createRoot container itself, observe its
-    // parent instead so moving the container to another document mid-action
-    // triggers the refresh above without a second observer.
-    const observeTarget = this.portalTop ??
-      (this.rootContainer && this.rootContainer === this.boundary && this.rootContainer.parentNode
-        ? this.rootContainer.parentNode as Node
-        : this.boundary) ?? marker.getRootNode();
-    observer.observe(observeTarget, { childList: true, subtree: true });
+    const target = this.portalTop ?? this.boundary ?? marker.getRootNode();
+    observer.observe(target, { childList: true, subtree: true });
     this.ensureDestinationWatch();
   }
   private ensureDestinationWatch(knownLinks?: Array<[Node, Node]>) {
@@ -1035,7 +1031,8 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     }
     // The container that received createRoot may live in a top-level
     // auxiliary window with no iframe link; register its exit anyway.
-    if (this.rootContainer?.ownerDocument) hostingDocs.add(this.rootContainer.ownerDocument);
+    const rootDoc = documentOf(this.rootContainer);
+    if (rootDoc) hostingDocs.add(rootDoc);
     for (const frame of frames) {
       const onLoad = () => {
         if (!this.active) return;
@@ -1048,8 +1045,9 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     for (const doc of hostingDocs) {
       const win = doc.defaultView;
       if (!win) continue;
-      const onPageHide = () => {
-        if (!this.active) return;
+      const onPageHide = (event: PageTransitionEvent) => {
+        // A cached page resumes with the same React tree and pending actions.
+        if (event.persisted || !this.active) return;
         // The exit of the logical root's own document always cancels, even
         // when a portal root stays visible outside it. A secondary iframe
         // document only cancels when no root outside it remains; otherwise
@@ -1064,53 +1062,19 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     this.watchedLinks = links;
     this.destinationInstalled = true;
   }
-  private crossesFrame(start: Node): boolean {
-    let current: Node | null = start;
-    while (current) {
-      if (current.nodeType === 9) return frameElementOf(current as Document) !== null;
-      current = parentThroughHosts(current);
-    }
-    return false;
-  }
   private portalChain(): Array<[Node, Node]> {
     const links: Array<[Node, Node]> = [];
     const seen = new Set<Node>();
-    const byParent = new Map<Node, Set<Node>>();
-    // A view whose boundary itself lives in an iframe must also observe the
-    // hosting element, even when it has no portals of its own. The same
-    // applies to the container that received createRoot when the whole
-    // view is projected into a portal in another document.
-    const starts = [...this.portalContainers];
-    if (this.boundary && this.crossesFrame(this.boundary)) starts.push(this.boundary);
-    if (this.rootContainer && this.crossesFrame(this.rootContainer)) starts.push(this.rootContainer);
-    for (const [index, container] of starts.entries()) {
-      const isBoundaryStart = index >= this.portalContainers.length;
-      if ((!isBoundaryStart && container === this.boundary) || seen.has(container)) continue;
-      seen.add(container);
-      let child: Node = container;
-      for (let parent: Node | null = parentThroughHosts(child); parent; child = parent, parent = parentThroughHosts(child)) {
-        let children = byParent.get(parent);
-        if (!children) byParent.set(parent, children = new Set());
-        if (!children.has(child)) {
-          children.add(child);
-          links.push([child, parent]);
-        }
-        if (parent === this.boundary) break;
-      }
-    }
-    // Always watch the createRoot container's own parent link: moving the
-    // container into an iframe mid-action fires it, and the refresh then
-    // subscribes to the new hosting document before it can exit. When the
-    // container is the boundary itself, the main observer already watches
-    // its parent (see ensureWatched), so no extra destination is needed.
-    if (this.rootContainer && this.rootContainer !== this.boundary && this.rootContainer.parentNode) {
-      const child = this.rootContainer;
-      const parent = child.parentNode as Node;
-      let children = byParent.get(parent);
-      if (!children) byParent.set(parent, children = new Set());
-      if (!children.has(child)) {
-        children.add(child);
+    // Every node has one physical parent, including shadow and frame hosts.
+    // Once paths meet, the remaining links are already indexed for this view.
+    for (const start of [this.rootContainer, this.boundary, ...this.portalContainers]) {
+      let child = start;
+      while (child && !seen.has(child)) {
+        seen.add(child);
+        const parent = parentThroughHosts(child);
+        if (!parent) break;
         links.push([child, parent]);
+        child = parent;
       }
     }
     return links;

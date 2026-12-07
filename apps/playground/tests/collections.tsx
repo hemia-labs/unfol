@@ -411,13 +411,9 @@ async function commit(args: Record<string, unknown>, context?: ActionContext) {
     });
   }
   if (mode.has("lateReject")) {
-    const pending = new Promise<void>((_, reject) => {
+    return new Promise<void>((_, reject) => {
       (window as unknown as { rejectSave?: (error: Error) => void }).rejectSave = error => reject(error);
     });
-    void pending.catch(() => {
-      (window as unknown as { rejectProcessed?: boolean }).rejectProcessed = true;
-    });
-    return pending;
   }
   const body = JSON.stringify(args, (_key, value) => value instanceof Map ? Object.fromEntries(value) : value);
   if (mode.has("network")) {
@@ -452,9 +448,12 @@ const holdErrorTimers = () => {
   const real = window.setTimeout;
   const invoke = real as unknown as (handler: TimerHandler, timeout?: number, ...args: unknown[]) => number;
   const held: Array<() => void> = [];
+  let queued!: () => void;
+  const ready = new Promise<void>(resolve => { queued = resolve; });
   window.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
     if (timeout === 0) {
       held.push(() => invoke(handler, timeout, ...args));
+      queued();
       return 0;
     }
     return invoke(handler, timeout, ...args);
@@ -463,7 +462,9 @@ const holdErrorTimers = () => {
     window.setTimeout = real;
     fixture.releaseErrorTimers = undefined;
     for (const run of held.splice(0)) run();
+    return new Promise<void>(resolve => invoke(resolve, 0));
   };
+  return ready;
 };
 document.addEventListener("keydown", event => {
   const next = structuredClone(spec);
@@ -539,7 +540,8 @@ if (mode.has("native")) {
   const readOnlyList = mode.has("readonly") || mode.has("switchStatic") || mode.has("collapsed")
     ? target.appendChild(document.createElement("ul")) : undefined;
   const templateRoot = mode.has("templateRoot") ? document.createElement("template").content : undefined;
-  const rootTarget = frame?.contentDocument?.body ?? shadowRoot ?? readOnlyList ?? templateRoot ?? target;
+  const aux = mode.has("auxDocument") ? window.open("", "_blank") : null;
+  const rootTarget = aux?.document ?? frame?.contentDocument?.body ?? shadowRoot ?? readOnlyList ?? templateRoot ?? target;
   const root = createRoot(rootTarget);
   if (mode.has("manyRows")) {
     const fixture = window as unknown as { markerSetStateCalls?: number };
@@ -759,7 +761,7 @@ if (mode.has("native")) {
     aux?.document.body.append(target);
   };
   (window as unknown as { closeAuxWindow: () => void }).closeAuxWindow = () => {
-    (window as unknown as { __auxWindow?: Window | null }).__auxWindow?.close();
+    (aux ?? (window as unknown as { __auxWindow?: Window | null }).__auxWindow)?.close();
   };
   (window as unknown as { removeViewContainer: () => void }).removeViewContainer = () => {
     // Remove the nearest container React rendered, without unmounting the root.
