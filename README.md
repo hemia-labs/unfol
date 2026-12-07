@@ -203,6 +203,43 @@ as its initial state.
   `validateSavedView(spec, { catalog, dataShape })` from `@unfol/generator`
   to revalidate a saved tool against today's catalog and actions before
   mounting. This API runs without a model. The host migrates breaking changes.
+- **Saved tool migrations.** Store saved versions newest first and call
+  `openSavedTool(versions, { catalog, dataShape, migrations })` before
+  mounting. Each explicit migration declares `from`, `to`, and a synchronous
+  `migrate(spec)` that returns the upgraded spec, so drafts and other state
+  in the saved document can be preserved. The helper applies schema
+  migrations, then validates the catalog version, components, events, and
+  actions. If the newest version is incompatible, it recovers the first older
+  version that opens and reports `version`, `recovered`, `applied`, and the
+  skipped `attempts`. It never dispatches an action or repeats host business
+  work; mounting and recovery are separate host decisions. When every version
+  is incompatible, the same `attempts` list explains each diagnostic.
+  `migrateSpec` from `@unfol/core` exposes the schema step on its own.
+
+  ```ts
+  const opened = openSavedTool(storedVersions, {
+    catalog,
+    dataShape,
+    migrations: [{
+      from: "1.1",
+      to: "1.2",
+      migrate(spec) {
+        return {
+          ...spec,
+          schemaVersion: "1.2",
+          id: "orders-review",
+          catalogVersion: "forms/1",
+        };
+      },
+    }],
+  });
+  if (opened.ok) runtime.mount("#app", opened.spec, { data });
+  ```
+
+  Opening an older tool does not change the in-progress revision rules.
+  Mount the migrated 1.2 spec first; later `updateSpec` calls with the same
+  view ID preserve focus, selection, and drafts, and a rejected revision
+  keeps the last accepted view usable.
 - **Catalog constraints.** A Generator component can declare
   `constraints: [{ fields: "metrics", records: "readings" }]`. Each entry
   in the string array bound to `metrics` must name a field in the declared

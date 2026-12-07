@@ -53,7 +53,7 @@ export type UISpec = {
   root: UINode;
 };
 
-export type DiagnosticCode = "UNSUPPORTED_SCHEMA_VERSION" | "INVALID_SPEC";
+export type DiagnosticCode = "UNSUPPORTED_SCHEMA_VERSION" | "INVALID_SPEC" | "MIGRATION_REQUIRED" | "MIGRATION_FAILED";
 
 export type Diagnostic = {
   code: DiagnosticCode;
@@ -64,6 +64,18 @@ export type Diagnostic = {
 
 export type ValidateResult =
   | { ok: true; spec: UISpec }
+  | { ok: false; diagnostic: Diagnostic };
+
+/** One explicit, host-owned upgrade step between saved schema versions. */
+export type SpecMigration = {
+  from: string;
+  to: string;
+  /** Return the migrated spec. The result must declare `to` as its `schemaVersion`. */
+  migrate(spec: UISpec): unknown;
+};
+
+export type MigrationResult =
+  | { ok: true; spec: UISpec; applied: readonly string[] }
   | { ok: false; diagnostic: Diagnostic };
 
 export function missingRequiredProp(node: UINode, declared?: Readonly<Record<string, { required?: boolean }>>): string | undefined {
@@ -160,6 +172,78 @@ function validateDocument(input: object): ValidateResult {
     if (duplicate) return fail(duplicate, undefined, "Sibling node IDs must be unique.");
   }
   return { ok: true, spec: result.output };
+}
+
+/**
+ * Applies explicit host migrations until the saved spec reaches `to`.
+ * Migrations run synchronously and are selected by their declared `from`.
+ */
+export function migrateSpec(input: unknown, options: {
+  to: string;
+  migrations?: readonly SpecMigration[];
+}): MigrationResult {
+  const saved = validateSpec(input);
+  if (!saved.ok) return saved;
+  if (options.to !== "1.0" && options.to !== "1.1" && options.to !== SUPPORTED_SCHEMA_VERSION) {
+    return migrationFailure("UNSUPPORTED_SCHEMA_VERSION", "schemaVersion", options.to,
+      `Unsupported target schemaVersion "${options.to}".`);
+  }
+
+  let spec = saved.spec;
+  const applied: string[] = [];
+  // Each supported version can appear once, so a migration loop is a host error.
+  const visited = new Set([spec.schemaVersion]);
+  while (spec.schemaVersion !== options.to) {
+    const from = spec.schemaVersion;
+    const step = options.migrations?.find(migration => migration.from === from);
+    if (!step) {
+      return migrationFailure("MIGRATION_REQUIRED", "schemaVersion", from,
+        `No migration from schemaVersion "${from}" to "${options.to}".`);
+    }
+    if (step.to === from || visited.has(step.to)) {
+      return migrationFailure("MIGRATION_FAILED", "schemaVersion", `${from}->${step.to}`,
+        `Migration from schemaVersion "${from}" to "${step.to}" is circular.`);
+    }
+
+    const reference = `${from}->${step.to}`;
+    let output: unknown;
+    try {
+      output = step.migrate(spec);
+    } catch (error) {
+      return migrationFailure("MIGRATION_FAILED", "schemaVersion", reference,
+        `Migration ${reference} failed: ${errorText(error)}.`);
+    }
+    const version = typeof output === "object" && output !== null
+      ? Object.getOwnPropertyDescriptor(output, "schemaVersion")?.value
+      : undefined;
+    if (version !== step.to) {
+      return migrationFailure("MIGRATION_FAILED", "schemaVersion", reference,
+        `Migration ${reference} returned ${version === undefined ? "no schemaVersion" : typeof version === "string" ? `schemaVersion "${version}"` : "a non-string schemaVersion"} instead of "${step.to}".`);
+    }
+
+    const next = validateSpec(output);
+    if (!next.ok) {
+      const location = next.diagnostic.path ? `${next.diagnostic.path}: ` : "";
+      return migrationFailure("MIGRATION_FAILED", next.diagnostic.path, reference,
+        `Migration ${reference} produced an invalid spec: ${location}${next.diagnostic.message}`);
+    }
+    visited.add(step.to);
+    applied.push(reference);
+    spec = next.spec;
+  }
+  return { ok: true, spec, applied };
+}
+
+function migrationFailure(code: DiagnosticCode, path: string, reference: string, message: string): MigrationResult {
+  return { ok: false, diagnostic: { code, path, reference, message } };
+}
+
+function errorText(error: unknown): string {
+  try {
+    return error instanceof Error ? error.message : String(error);
+  } catch {
+    return "unknown error";
+  }
 }
 
 function duplicateNodeId(node: UINode, path: string): string | undefined {

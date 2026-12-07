@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import type { UISpec } from "@unfol/core";
-import { createGenerator, validateSavedView, type GenerateRequest } from "./index";
+import type { Catalog, SpecMigration, UISpec } from "@unfol/core";
+import { createGenerator, openSavedTool, validateSavedView, type GenerateRequest } from "./index";
 
 const request: GenerateRequest = {
   prompt: "Search orders by number and show their status",
@@ -237,5 +237,107 @@ it("validates derived boolean props and tracked actions before returning a propo
   });
   expect(await run({ ...node, on: { press: { ...node.on.press, status: "absent" } } })).toMatchObject({
     ok: false, message: expect.stringContaining("root.on.press.status"),
+  });
+});
+
+describe("openSavedTool", () => {
+  const catalog: Catalog = {
+    version: "maintenance/2",
+    compatibleVersions: ["maintenance/1"],
+    components: {
+      Panel: { acceptsChildren: true },
+      NoteEditor: { props: { note: { type: "string", editable: true } } },
+      Inspector: { props: { revision: { type: "string" } }, events: ["save"] },
+    },
+    actions: { "maintenance.saveInspection": {
+      description: "Save an inspection.",
+      args: { note: { type: "string" } },
+    } },
+  };
+  const saved = {
+    schemaVersion: "1.1",
+    state: { note: "draft from v1" },
+    root: {
+      type: "Panel",
+      children: [
+        { type: "NoteEditor", bind: { note: "state.note" } },
+        { type: "Inspector", props: { revision: "1" },
+          on: { save: { action: "maintenance.recordInspection", args: { note: { from: "state.note" } } } } },
+      ],
+    },
+  };
+  const migration: SpecMigration = {
+    from: "1.1",
+    to: "1.2",
+    migrate(spec) {
+      const next = structuredClone(spec);
+      next.schemaVersion = "1.2";
+      next.id = "inspection";
+      next.catalogVersion = "maintenance/1";
+      next.root.children![1]!.on!.save!.action = "maintenance.saveInspection";
+      return next;
+    },
+  };
+  const request = { catalog, dataShape: {}, migrations: [migration] };
+
+  it("opens an older saved tool through an explicit migration", () => {
+    expect(openSavedTool([saved], request)).toMatchObject({
+      ok: true,
+      version: 0,
+      recovered: false,
+      applied: ["1.1->1.2"],
+      attempts: [],
+      spec: {
+        schemaVersion: "1.2",
+        id: "inspection",
+        catalogVersion: "maintenance/1",
+        state: { note: "draft from v1" },
+      },
+    });
+  });
+
+  it("recovers the newest version compatible with the current catalog", () => {
+    const result = openSavedTool([
+      { schemaVersion: "1.2", catalogVersion: "maintenance/3", root: { type: "Panel" } },
+      { schemaVersion: "1.2", catalogVersion: "maintenance/2", root: { type: "MissingInspector" } },
+      saved,
+    ], request);
+
+    expect(result).toMatchObject({
+      ok: true, version: 2, recovered: true, applied: ["1.1->1.2"],
+      attempts: [
+        { version: 0, code: "MISSING_CAPABILITY" },
+        { version: 1, code: "INVALID_SPEC", message: "root.type: unknown component MissingInspector." },
+      ],
+      spec: { state: { note: "draft from v1" } },
+    });
+  });
+
+  it("reports every incompatible version without running host business work", () => {
+    const result = openSavedTool([
+      { schemaVersion: "1.2", catalogVersion: "maintenance/3", root: { type: "Panel" } },
+      { schemaVersion: "1.2", catalogVersion: "maintenance/2", root: { type: "MissingInspector" } },
+      saved,
+    ], { catalog, dataShape: {} });
+
+    expect(result).toEqual({
+      ok: false,
+      code: "INCOMPATIBLE_SAVED_TOOL",
+      message: "No saved version is compatible with the current catalog (3 checked).",
+      attempts: [
+        { version: 0, code: "MISSING_CAPABILITY", message: "Unsupported catalog version maintenance/3." },
+        { version: 1, code: "INVALID_SPEC", message: "root.type: unknown component MissingInspector." },
+        { version: 2, code: "MIGRATION_REQUIRED", message: 'schemaVersion: No migration from schemaVersion "1.1" to "1.2".' },
+      ],
+    });
+  });
+
+  it("requires at least one stored version", () => {
+    expect(openSavedTool([], request)).toEqual({
+      ok: false,
+      code: "INCOMPATIBLE_SAVED_TOOL",
+      message: "A saved tool needs at least one stored version.",
+      attempts: [],
+    });
   });
 });

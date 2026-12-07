@@ -1,9 +1,10 @@
 import {
-  acceptsCatalog, allowsEventAction, bindingPath, catalogEntry as own, fieldValue, matchesShape,
-  missingRequiredProp, recordsHaveFields, validateSpec, type BindingPath, type Catalog, type FieldConstraint, type Shape, type UINode, type UISpec,
+  acceptsCatalog, allowsEventAction, bindingPath, catalogEntry as own, fieldValue, matchesShape, migrateSpec,
+  missingRequiredProp, recordsHaveFields, SUPPORTED_SCHEMA_VERSION, validateSpec,
+  type BindingPath, type Catalog, type DiagnosticCode, type FieldConstraint, type Shape, type SpecMigration, type UINode, type UISpec,
 } from "@unfol/core";
 
-export type { ActionContract, Catalog, ComponentContract, PropContract, Shape } from "@unfol/core";
+export type { ActionContract, Catalog, ComponentContract, PropContract, Shape, SpecMigration } from "@unfol/core";
 
 export type GenerateRequest = {
   prompt: string;
@@ -181,6 +182,72 @@ export function validateSavedView(input: unknown, request: Pick<GenerateRequest,
   }
   const problem = checkSpec(result.spec, request);
   return problem ? { ok: false, code: "INVALID_SPEC", message: problem } : result;
+}
+
+export type OpenSavedToolRequest = Pick<GenerateRequest, "catalog" | "dataShape"> & {
+  /** Explicit upgrades applied before validating each stored version. */
+  migrations?: readonly SpecMigration[];
+};
+
+export type SavedToolAttempt = {
+  /** Zero-based position in the supplied list, newest first. */
+  version: number;
+  code: DiagnosticCode | "MISSING_CAPABILITY";
+  message: string;
+};
+
+export type OpenSavedToolResult =
+  | {
+    ok: true;
+    spec: UISpec;
+    /** Position of the accepted version in the supplied list. */
+    version: number;
+    /** True when a version older than the newest one was needed. */
+    recovered: boolean;
+    /** Schema upgrades applied to the accepted version. */
+    applied: readonly string[];
+    /** Newer versions skipped before this one, with their diagnostics. */
+    attempts: readonly SavedToolAttempt[];
+  }
+  | { ok: false; code: "INCOMPATIBLE_SAVED_TOOL"; message: string; attempts: readonly SavedToolAttempt[] };
+
+/**
+ * Finds the newest stored version that can open with today's catalog.
+ * `versions` is ordered newest first. This is a pure host operation: it never
+ * dispatches an action or replays business work.
+ */
+export function openSavedTool(versions: readonly unknown[], request: OpenSavedToolRequest): OpenSavedToolResult {
+  if (!Array.isArray(versions) || versions.length === 0) {
+    return {
+      ok: false, code: "INCOMPATIBLE_SAVED_TOOL",
+      message: "A saved tool needs at least one stored version.", attempts: [],
+    };
+  }
+
+  const attempts: SavedToolAttempt[] = [];
+  for (let version = 0; version < versions.length; version += 1) {
+    const migrated = migrateSpec(versions[version], { to: SUPPORTED_SCHEMA_VERSION, migrations: request.migrations });
+    if (!migrated.ok) {
+      const { path, message, code } = migrated.diagnostic;
+      attempts.push({ version, code, message: path ? `${path}: ${message}` : message });
+      continue;
+    }
+    const result = validateSavedView(migrated.spec, request);
+    if (!result.ok) {
+      const code = result.code === "MISSING_CAPABILITY" ? "MISSING_CAPABILITY" : "INVALID_SPEC";
+      attempts.push({ version, code, message: result.message });
+      continue;
+    }
+    return {
+      ok: true, spec: result.spec, version, recovered: version > 0, applied: migrated.applied, attempts,
+    };
+  }
+
+  return {
+    ok: false, code: "INCOMPATIBLE_SAVED_TOOL",
+    message: `No saved version is compatible with the current catalog (${versions.length} checked).`,
+    attempts,
+  };
 }
 
 /** A provider adapter supplies the model output; all model output is validated here. */

@@ -1,0 +1,115 @@
+import { describe, expect, it, vi } from "vitest";
+import { migrateSpec, type SpecMigration } from "./index";
+
+const saved = {
+  schemaVersion: "1.1",
+  state: { draft: "unsaved note" },
+  root: {
+    type: "Panel",
+    children: [
+      { type: "Editor", bind: { value: "state.draft" } },
+      { type: "Button", on: { press: { action: "orders.oldSave", args: { note: { from: "state.draft" } } } } },
+    ],
+  },
+};
+
+const upgrade: SpecMigration = {
+  from: "1.1",
+  to: "1.2",
+  migrate(spec) {
+    const next = structuredClone(spec);
+    next.schemaVersion = "1.2";
+    next.id = "orders";
+    next.catalogVersion = "orders/2";
+    next.root.children![1]!.on!.press!.action = "orders.save";
+    return next;
+  },
+};
+
+describe("migrateSpec", () => {
+  it("applies explicit upgrades and preserves saved state", () => {
+    const result = migrateSpec(saved, { to: "1.2", migrations: [upgrade] });
+
+    expect(result).toMatchObject({
+      ok: true,
+      applied: ["1.1->1.2"],
+      spec: {
+        schemaVersion: "1.2",
+        id: "orders",
+        catalogVersion: "orders/2",
+        state: { draft: "unsaved note" },
+        root: { children: [{}, { on: { press: { action: "orders.save" } } }] },
+      },
+    });
+  });
+
+  it("chains migrations and leaves an already current spec untouched", () => {
+    const first: SpecMigration = {
+      from: "1.0", to: "1.1",
+      migrate: spec => ({ ...spec, schemaVersion: "1.1" }),
+    };
+    const current = migrateSpec({ ...saved, schemaVersion: "1.0" }, {
+      to: "1.2", migrations: [first, upgrade],
+    });
+    expect(current).toMatchObject({ ok: true, applied: ["1.0->1.1", "1.1->1.2"] });
+
+    const migrate = vi.fn(upgrade.migrate);
+    expect(migrateSpec(saved, { to: "1.1", migrations: [{ ...upgrade, migrate }] })).toMatchObject({
+      ok: true, applied: [],
+    });
+    expect(migrate).not.toHaveBeenCalled();
+  });
+
+  it("requires an explicit migration for every hop", () => {
+    expect(migrateSpec(saved, { to: "1.2" })).toEqual({
+      ok: false,
+      diagnostic: {
+        code: "MIGRATION_REQUIRED",
+        path: "schemaVersion",
+        reference: "1.1",
+        message: 'No migration from schemaVersion "1.1" to "1.2".',
+      },
+    });
+  });
+
+  it("reports the target version as unsupported", () => {
+    expect(migrateSpec(saved, { to: "9.9" })).toMatchObject({
+      ok: false, diagnostic: { code: "UNSUPPORTED_SCHEMA_VERSION", reference: "9.9" },
+    });
+  });
+
+  it.each([
+    ["returns the wrong version", () => saved, "returned schemaVersion"],
+    ["returns an invalid spec", (spec: typeof saved) => ({ ...spec, schemaVersion: "1.2", root: { props: {} } }), "produced an invalid spec"],
+    ["throws", () => { throw new Error("Provider not configured"); }, "Provider not configured"],
+  ])("reports a migration that %s", (_, migrate, message) => {
+    const result = migrateSpec(saved, {
+      to: "1.2",
+      migrations: [{ from: "1.1", to: "1.2", migrate: migrate as (spec: never) => unknown }],
+    });
+
+    expect(result).toMatchObject({
+      ok: false, diagnostic: { code: "MIGRATION_FAILED", reference: "1.1->1.2", message: expect.stringContaining(message) },
+    });
+  });
+
+  it("rejects a circular migration chain", () => {
+    const result = migrateSpec(saved, {
+      to: "1.2",
+      migrations: [
+        { from: "1.1", to: "1.0", migrate: spec => ({ ...spec, schemaVersion: "1.0" }) },
+        { from: "1.0", to: "1.1", migrate: spec => ({ ...spec, schemaVersion: "1.1" }) },
+      ],
+    });
+
+    expect(result).toMatchObject({
+      ok: false, diagnostic: { code: "MIGRATION_FAILED", message: expect.stringContaining("circular") },
+    });
+  });
+
+  it("validates the saved spec before running host code", () => {
+    expect(migrateSpec({ ...saved, schemaVersion: "9.9" }, { to: "1.2", migrations: [upgrade] })).toMatchObject({
+      ok: false, diagnostic: { code: "UNSUPPORTED_SCHEMA_VERSION" },
+    });
+  });
+});

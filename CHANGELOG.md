@@ -7,6 +7,7 @@ This file records user-facing changes to Unfol. The project is in development an
 ### Added
 
 - Schema 1.2 adds nested bindings, conditional boolean props and opt-in action status with idempotency keys.
+- `openSavedTool` recovers the newest saved version compatible with the current catalog after explicit schema migrations, without dispatching actions. Rejected revisions keep the last accepted view and its drafts.
 - Action registrations can declare `cancellable` and `retryable` policy. Cancellable handlers receive an abort signal tied to view or keyed-row disposal, and non-retryable handlers start a fresh submission after an uncertain failure.
 - DOM and React support incremental revisions with stable sibling IDs. Catalog authors can version saved tools and declare field constraints.
 - The Chromium benchmark covers a single-row edit and data patch across two independent 1,000-input views.
