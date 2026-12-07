@@ -865,3 +865,235 @@ it("keeps the 64 most recently retired keys while retrying a lost response", asy
   expect(submitA).toHaveBeenCalledTimes(3);
   expect(submitA.mock.calls[2]).not.toEqual(submitA.mock.calls[0]);
 });
+
+it("confirms one backend write when a tracked button is clicked twice", async () => {
+  const tracker = new ActionTracker();
+  const writes = new Map<string, unknown>();
+  let finish!: () => void;
+  const submit = vi.fn(async ({ idempotencyKey }: ActionContext) => {
+    if (!writes.has(idempotencyKey)) writes.set(idempotencyKey, { id: 1, quantity: 2 });
+    await new Promise<void>(resolve => { finish = resolve; });
+  });
+  const publish = vi.fn();
+  const first = tracker.run("saving", "orders.update", { id: 1, quantity: 2 }, submit, publish, undefined, { retryable: true });
+  await tracker.run("saving", "orders.update", { id: 1, quantity: 2 }, submit, publish, undefined, { retryable: true });
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(writes.size).toBe(1);
+  finish();
+  await first;
+  expect(writes.size).toBe(1);
+  expect(publish).toHaveBeenLastCalledWith("success", "saving");
+});
+
+it("applies out-of-order responses to their own slots and confirms one write per action", async () => {
+  const tracker = new ActionTracker();
+  const writes = new Map<string, string>();
+  const publish = vi.fn();
+  let finishA!: () => void;
+  let finishB!: () => void;
+  const send = (slot: string, value: string, finish: (resolve: () => void) => void) =>
+    tracker.run(slot, "save", { value }, async ({ idempotencyKey }) => {
+      writes.set(idempotencyKey, value);
+      await new Promise<void>(resolve => finish(resolve));
+    }, publish, undefined, { retryable: true });
+  const a = send("saving-a", "A", resolve => { finishA = resolve; });
+  const b = send("saving-b", "B", resolve => { finishB = resolve; });
+
+  finishB();
+  await b;
+  expect(publish).toHaveBeenLastCalledWith("success", "saving-b");
+  expect(publish.mock.calls.filter(([status]) => status === "success")).toHaveLength(1);
+  finishA();
+  await a;
+  expect(publish).toHaveBeenLastCalledWith("success", "saving-a");
+  expect(writes.size).toBe(2);
+  expect(new Set(writes.values())).toEqual(new Set(["A", "B"]));
+});
+
+it("retries a lost response with the same key and confirms one backend write", async () => {
+  const tracker = new ActionTracker();
+  const writes = new Map<string, unknown>();
+  const keys: string[] = [];
+  const submit = vi.fn(async ({ idempotencyKey }: ActionContext) => {
+    keys.push(idempotencyKey);
+    if (!writes.has(idempotencyKey)) writes.set(idempotencyKey, { id: 1, revision: 3 });
+    if (keys.length === 1) throw new Error("Lost response");
+  });
+  const send = () => tracker.run("saving", "orders.update", { id: 1 }, submit, vi.fn(), undefined, { retryable: true });
+
+  await expect(send()).rejects.toThrow("Lost response");
+  await send();
+  expect(keys).toEqual([keys[0], keys[0]]);
+  expect(writes.size).toBe(1);
+  expect([...writes.values()]).toEqual([{ id: 1, revision: 3 }]);
+});
+
+it("uses a fresh key after an uncertain failure when the host disables retries", async () => {
+  const tracker = new ActionTracker();
+  const keys: string[] = [];
+  const submit = vi.fn(({ idempotencyKey }: ActionContext) => {
+    keys.push(idempotencyKey);
+    throw new Error("Uncertain write");
+  });
+  const send = () => tracker.run("saving", "save", { id: 1 }, submit, vi.fn(), undefined, { retryable: false });
+
+  await expect(send()).rejects.toThrow("Uncertain write");
+  await expect(send()).rejects.toThrow("Uncertain write");
+  expect(keys).toHaveLength(2);
+  expect(keys[0]).not.toBe(keys[1]);
+});
+
+it("aborts only cancellable pending actions when its view is disposed", async () => {
+  const tracker = new ActionTracker();
+  let cancellableSignal!: AbortSignal;
+  let ordinaryContext!: ActionContext;
+  let finishCancellable!: () => void;
+  let finishOrdinary!: () => void;
+  const cancellable = tracker.run("cancellable", "save", {},
+    context => { cancellableSignal = context.signal!; return new Promise<void>(resolve => { finishCancellable = resolve; }); },
+    vi.fn(), undefined, { cancellable: true });
+  const ordinary = tracker.run("ordinary", "save", {},
+    context => { ordinaryContext = context; return new Promise<void>(resolve => { finishOrdinary = resolve; }); },
+    vi.fn());
+
+  tracker.abort();
+  expect(cancellableSignal.aborted).toBe(true);
+  expect(ordinaryContext.signal).toBeUndefined();
+  finishCancellable();
+  finishOrdinary();
+  await Promise.all([cancellable, ordinary]);
+});
+
+it("does not resubmit a confirmed write when the host disables retries", async () => {
+  const tracker = new ActionTracker();
+  const submit = vi.fn();
+  const send = () => tracker.run("saving", "save", { id: 1 }, submit, vi.fn(), undefined, { retryable: false });
+  await send();
+  await send();
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+
+it("keeps event associations when a non-retryable replacement reuses the signature", async () => {
+  const tracker = new ActionTracker();
+  const keys: string[] = [];
+  const submit = vi.fn(async ({ idempotencyKey }: ActionContext) => {
+    keys.push(idempotencyKey);
+    if (keys.length === 1) throw new Error("Lost response");
+  });
+  const publish = vi.fn();
+  const send = (slot: string, event: string) =>
+    tracker.run(slot, "save", { id: 1 }, submit, publish, event, { retryable: false });
+
+  await expect(send("saving", "editor.retry.press")).rejects.toThrow("Lost response");
+  await send("saving", "editor.save.press");
+  expect(keys).toHaveLength(2);
+  expect(keys[0]).not.toBe(keys[1]);
+
+  await send("alternate", "editor.retry.press");
+  expect(submit).toHaveBeenCalledTimes(2);
+  expect(keys).toHaveLength(2);
+  expect(publish).toHaveBeenLastCalledWith("success", "alternate");
+});
+
+it("does not resurrect an event association retired during a non-retryable submission", async () => {
+  const tracker = new ActionTracker();
+  const publish = vi.fn();
+  const recent = Array.from({ length: 64 }, (_, index) => `recent-${index}`);
+  const recentSlots = new Map(recent.map((event, index) => [event, `saving-${index}`] as const));
+  const state = { savingA: "idle", ...Object.fromEntries(recent.map((_, index) => [`saving-${index}`, "idle"])) };
+  const revise = (nextState: Record<string, unknown>, nextSlots: ReadonlyMap<string, string>) => {
+    const revision = tracker.prepareRevision(nextState, () => nextSlots);
+    revision.commit(revision.state);
+  };
+  revise(state, new Map([["A", "savingA"], ["B", "savingA"], ...recentSlots]));
+
+  let finish!: () => void;
+  const submit = vi.fn<(context: ActionContext) => Promise<void>>()
+    .mockRejectedValueOnce(new Error("Lost response"))
+    .mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+  const send = (event: string) => tracker.run("savingA", "save", { id: 1 }, submit, publish, event, { retryable: false });
+
+  await expect(send("A")).rejects.toThrow("Lost response");
+  const pending = send("B");
+  revise(state, new Map([["B", "savingA"], ...recentSlots]));
+  for (const [index, event] of recent.entries()) {
+    await tracker.run(`saving-${index}`, "save", { id: event }, vi.fn(), publish, event);
+  }
+  revise({ savingA: "idle" }, new Map([["B", "savingA"]]));
+  finish();
+  await pending;
+
+  const internals = tracker as unknown as {
+    attempts: Map<string, { receipt?: { events: Set<string> } }>;
+    displaced: Map<string, { receipt?: { events: Set<string> } }>;
+  };
+  const events = new Set<string>();
+  for (const attempt of [...internals.attempts.values(), ...internals.displaced.values()]) {
+    for (const event of attempt.receipt?.events ?? []) events.add(event);
+  }
+  expect(events.has("B")).toBe(true);
+  expect(events.has("A")).toBe(false);
+});
+
+it("merges a split association when a non-retryable replacement settles", async () => {
+  const tracker = new ActionTracker();
+  const publish = vi.fn();
+  const revision = tracker.prepareRevision({ saving: "idle" },
+    () => new Map([["A", "saving"], ["B", "saving"]]));
+  revision.commit(revision.state);
+
+  let finish!: () => void;
+  const submit = vi.fn<(context: ActionContext) => Promise<void>>()
+    .mockRejectedValueOnce(new Error("Lost response"))
+    .mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+  const send = (event: string) => tracker.run("saving", "save", { id: 1 }, submit, publish, event, { retryable: false });
+
+  await expect(send("A")).rejects.toThrow("Lost response");
+  const pending = send("B");
+  const moved = tracker.prepareRevision({ saving: "pending", alternate: "idle" },
+    () => new Map([["B", "saving"], ["A", "alternate"]]));
+  moved.commit(moved.state);
+  finish();
+  await pending;
+
+  const internals = tracker as unknown as {
+    attempts: Map<string, { receipt?: { submission: { outcome: string }; events: Set<string> } }>;
+    displaced: Map<string, { receipt?: { submission: { outcome: string }; events: Set<string> } }>;
+  };
+  const receipts = [...internals.attempts.values(), ...internals.displaced.values()]
+    .flatMap(attempt => attempt.receipt ? [attempt.receipt] : []);
+  const withA = receipts.filter(receipt => receipt.events.has("A"));
+  const withB = receipts.filter(receipt => receipt.events.has("B"));
+  expect(withA).toHaveLength(1);
+  expect(withB).toHaveLength(1);
+  expect(withA[0]!.submission).toBe(withB[0]!.submission);
+  expect(withA[0]!.submission.outcome).toBe("confirmed");
+});
+
+it("does not transfer an association that was already separated before a replacement", async () => {
+  const tracker = new ActionTracker();
+  const publish = vi.fn();
+  const initial = tracker.prepareRevision({ saving: "idle" },
+    () => new Map([["A", "saving"], ["B", "saving"]]));
+  initial.commit(initial.state);
+
+  const submit = vi.fn<(context: ActionContext) => Promise<void>>()
+    .mockRejectedValueOnce(new Error("Lost A"))
+    .mockRejectedValueOnce(new Error("Lost B"))
+    .mockResolvedValue(undefined);
+  const send = (slot: string, event: string) =>
+    tracker.run(slot, "save", { id: 1 }, submit, publish, event, { retryable: false });
+
+  await expect(send("saving", "A")).rejects.toThrow("Lost A");
+  await expect(send("saving", "B")).rejects.toThrow("Lost B");
+  const separated = tracker.prepareRevision({ saving: "error", alternate: "idle" },
+    () => new Map([["B", "saving"], ["A", "alternate"]]));
+  separated.commit(separated.state);
+
+  await send("saving", "B");
+  expect(submit).toHaveBeenCalledTimes(3);
+  await send("alternate", "A");
+  expect(submit).toHaveBeenCalledTimes(4);
+  const keys = submit.mock.calls.map(([context]) => context.idempotencyKey);
+  expect(new Set(keys).size).toBe(4);
+});

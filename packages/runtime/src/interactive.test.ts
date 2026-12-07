@@ -4,6 +4,7 @@ import {
   createUnfol,
   defineComponent,
   MountError,
+  type ActionContext,
   type ActionHandler,
   type PropType,
   type RuntimeOptions,
@@ -679,7 +680,7 @@ describe("declarative keyed collections", () => {
     const host = document.createElement("div");
     const rowA = { group: "left", items: [record("same")] };
     const rowB = { group: "right", items: [record("same")] };
-    const view = createUnfol({ components: { Stack, Input, Button }, actions: { save: vi.fn() } })
+    const view = createUnfol({ components: { Stack, Input, Button }, actions: { save: vi.fn<ActionHandler>() } })
       .mount(host, nested, { data: { groups: [rowA, rowB] } });
     typeQuery(host.querySelector("input")!, "left");
     view.updateData({ groups: [rowB, rowA] });
@@ -2063,3 +2064,76 @@ it.each(["typed arrays", "tracking DataView", "fixed DataView"])(
     expect(original.byteLength).toBe(4);
   },
 );
+
+it("aborts a cancellable host action when its view unmounts", () => {
+  let signal: AbortSignal | undefined;
+  let finish!: () => void;
+  const save = vi.fn((_args: Record<string, unknown>, _view: View, context?: ActionContext) => {
+    signal = context?.signal;
+    return new Promise<void>(resolve => { finish = resolve; });
+  });
+  const host = document.body.appendChild(document.createElement("div"));
+  const view = createUnfol({
+    components: { Stack, Button },
+    actions: { save: { run: save, cancellable: true } },
+  }).mount(host, { schemaVersion: "1.2", root: { type: "Stack", children: [
+    { id: "save", type: "Button", props: { text: "Save" }, on: { press: { action: "save", status: "saving" } } },
+  ] }, state: { saving: "idle" } });
+  host.querySelector("button")!.click();
+  expect(signal).toBeDefined();
+  expect(signal!.aborted).toBe(false);
+  view.unmount();
+  expect(signal!.aborted).toBe(true);
+  finish();
+});
+
+it("uses a fresh key for a non-retryable host action after an uncertain failure", async () => {
+  const keys: string[] = [];
+  const errors: unknown[] = [];
+  const Status = defineComponent({ props: { text: { type: "string" } }, mount({ props }) {
+    const element = document.createElement("output");
+    const update = (next: Record<string, unknown>) => { element.textContent = String(next.text); };
+    update(props);
+    return { element, update };
+  } });
+  const save = vi.fn((_args: Record<string, unknown>, _view: View, context?: ActionContext) => {
+    keys.push(context!.idempotencyKey);
+    throw new Error("Uncertain write");
+  });
+  const host = document.body.appendChild(document.createElement("div"));
+  createUnfol({
+    components: { Stack, Button, Status },
+    actions: { save: { run: save, retryable: false } },
+  }, { onError: error => errors.push(error) }).mount(host, { schemaVersion: "1.2", root: { type: "Stack", children: [
+    { id: "status", type: "Status", bind: { text: "state.saving" } },
+    { id: "save", type: "Button", props: { text: "Save" }, on: { press: { action: "save", status: "saving" } } },
+  ] }, state: { saving: "idle" } });
+  const button = host.querySelector("button")!;
+  button.click();
+  await vi.waitFor(() => expect(host.querySelector("output")!.textContent).toBe("error"));
+  button.click();
+  await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+  expect(errors).toHaveLength(2);
+  expect(keys).toHaveLength(2);
+  expect(keys[0]).not.toBe(keys[1]);
+});
+
+it("calls an action method with its registration as the receiver", () => {
+  class HostAction {
+    #owner = "host";
+    calls = 0;
+    run(_args: Record<string, unknown>, _view: View, _context?: ActionContext) {
+      this.calls++;
+      if (this.#owner !== "host") throw new Error("Missing receiver");
+    }
+  }
+  const action = new HostAction();
+  const host = document.body.appendChild(document.createElement("div"));
+  createUnfol({ components: { Stack, Button }, actions: { save: action } }).mount(host, {
+    schemaVersion: "1.2", state: { saving: "idle" }, root: { type: "Stack", children: [
+      { id: "save", type: "Button", props: { text: "Save" }, on: { press: { action: "save", status: "saving" } } },
+    ] },
+  });
+  host.querySelector("button")!.click();
+  expect(action.calls).toBe(1);
+});

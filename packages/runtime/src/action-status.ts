@@ -1,10 +1,17 @@
-export type ActionContext = { idempotencyKey: string };
+export type ActionContext = { idempotencyKey: string; signal?: AbortSignal };
 export type ActionStatus = "idle" | "pending" | "success" | "conflict" | "error";
+/** Host policy for one registered action. */
+export type ActionPolicy = {
+  /** Abort `context.signal` when the view or keyed row that dispatched a tracked action is disposed. */
+  cancellable?: boolean;
+  /** Reuse the idempotency key after an uncertain failure. Defaults to true. */
+  retryable?: boolean;
+};
 type StatusPublisher = (status: ActionStatus, slot: string) => void;
 
 type Submission = {
   signature: string;
-  context: ActionContext;
+  context: Pick<ActionContext, "idempotencyKey">;
   order: number;
   outcome: "uncertain" | "confirmed" | "conflict";
 };
@@ -16,6 +23,8 @@ type Attempt = {
   receipt?: Receipt;
   status: ActionStatus;
   statusRemoved?: boolean;
+  controller?: AbortController;
+  cancellable?: boolean;
 };
 
 // Encode the payload the handler receives. Tags keep collections distinct from ordinary
@@ -160,6 +169,13 @@ export class ActionTracker {
       } else this.attempts.delete(slot);
     }
     this.trimRetired();
+  }
+
+  /** Signal host cancellation when the view or row that dispatched pending actions is disposed. */
+  abort(): void {
+    for (const attempt of new Set([...this.attempts.values(), ...this.displaced.values()])) {
+      if (attempt.status === "pending" && attempt.cancellable) attempt.controller?.abort();
+    }
   }
 
   private recordRetirements(previous: ReadonlyMap<string, string> | undefined, next: ReadonlyMap<string, string>): void {
@@ -417,7 +433,10 @@ export class ActionTracker {
     invoke: (context: ActionContext) => void | Promise<void>,
     publish: StatusPublisher,
     event?: string,
+    policy?: ActionPolicy,
   ): Promise<void> {
+    const retryable = policy?.retryable !== false;
+    const cancellable = policy?.cancellable === true;
     this.version++;
     const old = this.selectAttempt(slot, event, publish);
     if (old?.status === "pending") {
@@ -436,26 +455,34 @@ export class ActionTracker {
       publish("error", slot);
       throw error;
     }
-    const matching = receipt?.submission.signature === signature ? receipt : undefined;
-    if (old && matching?.submission.outcome === "confirmed") {
+    const signatureMatch = receipt?.submission.signature === signature ? receipt : undefined;
+    if (old && signatureMatch?.submission.outcome === "confirmed") {
       if (old.status !== "success" || old.statusRemoved) publish("success", slot);
-      if (event !== undefined) matching.events.add(event);
+      if (event !== undefined) signatureMatch.events.add(event);
       old.status = "success";
       old.statusRemoved = false;
       return;
     }
+    // A host that forbids retries accepts a new write after an uncertain one,
+    // but only associations already in this field at the start follow it.
+    const matching = retryable ? signatureMatch : undefined;
+    const inherited = !retryable && signatureMatch ? new Set(signatureMatch.events) : undefined;
     const submission: Submission = matching?.submission ?? {
       signature, context: { idempotencyKey: idempotencyKey() }, order: this.version, outcome: "uncertain",
     };
-    const events = new Set(matching?.events);
+    const events = new Set((matching ?? signatureMatch)?.events);
     if (event !== undefined) events.add(event);
-    const attempt: Attempt = { slot, event, receipt: matching ? { submission, events } : receipt, status: "pending" };
+    const controller = new AbortController();
+    const attempt: Attempt = {
+      slot, event, receipt: matching ? { submission, events } : receipt, status: "pending",
+      controller, cancellable,
+    };
     this.placeAttempt(attempt);
     let invoked = false;
     try {
       publish("pending", slot);
       invoked = true;
-      await invoke(submission.context);
+      await invoke(cancellable ? { ...submission.context, signal: controller.signal } : submission.context);
       submission.outcome = "confirmed";
       attempt.status = "success";
     } catch (error) {
@@ -466,9 +493,32 @@ export class ActionTracker {
       }
       throw error;
     } finally {
+      attempt.controller = undefined;
       // Only the latest write that may have committed can reuse its receipt.
+      // Re-read the retained associations now: trimming during the await must
+      // not resurrect an event that already left the retirement budget.
       if (invoked && attempt.status !== "conflict" && attempt.receipt?.submission !== submission) {
-        attempt.receipt = { submission, events: new Set(event === undefined ? [] : [event]) };
+        const retained = new Set<string>();
+        if (signatureMatch && !matching) {
+          // A revision can split the previous uncertain receipt while this
+          // replacement waits. Claim its associations only when they were part
+          // of this field when the replacement started; never steal a field
+          // that was already separated, and never restore a trimmed event.
+          for (const candidate of new Set([...this.attempts.values(), ...this.displaced.values()])) {
+            const receipt = candidate.receipt;
+            if (!receipt || receipt.submission !== signatureMatch.submission) continue;
+            for (const event of receipt.events) {
+              if (!inherited?.has(event)) continue;
+              retained.add(event);
+              receipt.events.delete(event);
+            }
+            if (!receipt.events.size && candidate !== attempt && candidate.status !== "pending") this.forget(candidate);
+          }
+        } else if (signatureMatch) {
+          for (const event of attempt.receipt?.events ?? []) retained.add(event);
+        }
+        if (event !== undefined) retained.add(event);
+        attempt.receipt = { submission, events: retained };
       }
       if (attempt.receipt) attempt.event = attempt.receipt.events.values().next().value;
       this.version++;

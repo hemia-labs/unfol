@@ -4,10 +4,10 @@ import { fieldTarget, type BindingPath, type CatalogVersion, type UISpec } from 
 import {
   ActionTracker, actionArgumentValue, assertDataBindingValue, captureFocus, createSources, editableBinding, keyedRecords,
   nodeIdentity, parseViewSpec, planTree, readSource, resolveAction, resolveProps, resolveRows, revisionState, sameView, snapshotValues, trackedActionSlots, validateRecord, validateStateBindings,
-  type ActionArgument, type ActionContext, type Binding, type ComponentContract, type NodePlan as ViewNodePlan, type RepeatPlan, type Sources, type ViewSourcesOptions,
+  type ActionArgument, type ActionContext, type ActionPolicy, type Binding, type ComponentContract, type NodePlan as ViewNodePlan, type RepeatPlan, type Sources, type ViewSourcesOptions,
 } from "./view-model";
 
-export { type ActionContext, type ActionStatus, MountError, type MountErrorCode, type PropContract, type PropType } from "./view-model";
+export { type ActionContext, type ActionPolicy, type ActionStatus, MountError, type MountErrorCode, type PropContract, type PropType } from "./view-model";
 
 export type { Diagnostic, UIAction, UINode, UIRepeat, UISpec } from "@unfol/core";
 
@@ -34,11 +34,24 @@ export type ActionHandler = (
   context?: ActionContext,
 ) => void | Promise<void>;
 
+/** Host policy for a registered action. Plain function registrations are not cancellable and stay retryable. */
+export type ActionDefinition = ActionPolicy & { run: ActionHandler };
+export type ActionRegistration = ActionHandler | ActionDefinition;
+
 export type Registry = {
   catalog?: CatalogVersion;
   components: Record<string, ComponentDefinition>;
-  actions?: Record<string, ActionHandler>;
+  actions?: Record<string, ActionRegistration>;
 };
+
+function actionDefinition(entry: ActionRegistration): { run: ActionHandler; policy: ActionPolicy } {
+  if (typeof entry === "function") return { run: entry, policy: { cancellable: false, retryable: true } };
+  return {
+    // Preserve the host object as the receiver of its own method.
+    run: entry.run.bind(entry),
+    policy: { cancellable: entry.cancellable === true, retryable: entry.retryable !== false },
+  };
+}
 
 export type MountOptions = ViewSourcesOptions;
 
@@ -282,6 +295,7 @@ function createScope(sources: Sources, host: ViewHost, parent?: MountRuntime): M
 
 function deactivate(runtime: MountRuntime): void {
   runtime.active = false;
+  runtime.tracker?.abort();
   runtime.tracker = undefined;
   runtime.pendingUpdates.clear();
   runtime.collections.clear();
@@ -760,10 +774,11 @@ function dispatch(plan: NodePlan, event: string, runtime: MountRuntime): void {
   try {
     const args = runtime.host.copyValues(invocation.args);
     const slot = invocation.status;
+    const { run, policy } = actionDefinition(action);
     const result = slot ? (runtime.tracker ??= new ActionTracker()).run(slot, name, args,
-      context => action(args, view, context),
-      (status, slot) => { if (view.active) writeActionStatus(runtime, status, slot); }, invocation.identity,
-    ) : action(args, view);
+      context => run(args, view, context),
+      (status, slot) => { if (view.active) writeActionStatus(runtime, status, slot); }, invocation.identity, policy,
+    ) : run(args, view);
     if (result) {
       void Promise.resolve(result).catch((error) => reportActionError(runtime, view, name, error));
     }

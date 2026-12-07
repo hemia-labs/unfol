@@ -176,9 +176,16 @@ as its initial state.
   event retained across a revision carries its history when it switches
   status fields. For a tracked action the DOM handler receives `(args, view, context)` and
   the React handler receives `(args, context)`. Pass
-  `context.idempotencyKey` to the server. A retry after an uncertain error
-  reuses the key while that submission is the latest one in its slot that
-  may have committed. Tracked arguments support primitives
+  `context.idempotencyKey` to the server. Register an action as
+  `{ run, cancellable, retryable }` to declare its asynchronous policy. A
+  tracked cancellable action receives `context.signal`, which aborts when the
+  view or keyed row that dispatched it is disposed. A retryable action reuses its key
+  after an uncertain error while that submission is the latest one in its slot
+  that may have committed. Set `retryable: false` to start a new submission
+  instead. The registered object is the receiver of its `run` method. React
+  keeps cancellable work alive while Suspense or Activity only hides the tree,
+  and aborts it once the tree is removed. Plain function registrations are not
+  cancellable and remain retryable. Tracked arguments support primitives
   (except symbols), plain records, arrays, dates, maps and sets. Record field
   order is ignored. Map and set iteration order is significant. Other
   structured-cloneable types, such as typed arrays, set the slot to `error`

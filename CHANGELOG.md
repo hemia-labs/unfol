@@ -7,6 +7,7 @@ This file records user-facing changes to Unfol. The project is in development an
 ### Added
 
 - Schema 1.2 adds nested bindings, conditional boolean props and opt-in action status with idempotency keys.
+- Action registrations can declare `cancellable` and `retryable` policy. Cancellable handlers receive an abort signal tied to view or keyed-row disposal, and non-retryable handlers start a fresh submission after an uncertain failure.
 - DOM and React support incremental revisions with stable sibling IDs. Catalog authors can version saved tools and declare field constraints.
 - The Chromium benchmark covers a single-row edit and data patch across two independent 1,000-input views.
 
@@ -22,6 +23,23 @@ This file records user-facing changes to Unfol. The project is in development an
 
 ### Fixed
 
+- Kept cancellable work alive while React Suspense or Activity hides a view, and canceled it only after the tree is detached, including when a hidden view is unmounted.
+- Observed removal inside documents and Shadow DOM only for views with cancellable work, while ignoring temporary container moves.
+- Added the React removal marker after hydration only for actions that actually mount; read-only views and collapsed children keep their DOM even when a shared action registry is passed, action views install the marker before the first interaction, a revision that removes the actions or rows drops it again, and queued host errors keep the mount check until they dispatch.
+- Reported host errors while Activity hides a view and suppressed only callbacks from removed views.
+- Preserved the action registration object as the receiver of its `run` method.
+- Kept confirmed event associations when a non-retryable action starts a fresh submission, so moving a button to another status field cannot repeat the write.
+- Avoided restoring an event association retired from the budget while a non-retryable replacement was in flight.
+- Merged associations split by a revision while a non-retryable replacement was pending, without taking over fields already separated before it began.
+- Kept a pending save alive when a hidden Activity container is moved without unmounting React, including ShadowRoot hosts, and ignored internal mutations while the host was detached.
+- Detected real React unmounts through the component lifecycle and the logical host boundary, including removing every visible root that belongs to the view, so parent containers, portals, portal destinations inside another root, hidden portals and ShadowRoot roots cancel pending signals. Deferred errors from non-cancellable actions are suppressed after the view is removed.
+- Kept React actions and error reporting active across back/forward cache restores, root replacements, temporary empty renders, and moves between documents. Pending saves follow the view subtree and its portal and root-container ancestors, including shadow hosts, iframes, and auxiliary windows. Losing the last visible root or leaving the document that owns the React root cancels the save. A surviving exterior root keeps the save active when a secondary frame leaves.
+- Shared ancestor subscriptions across pending saves and filtered unrelated sibling mutations before checking a view. Deferred errors are suppressed when the hosting document disappears, including after a portal moves during the action. Roots in inert template fragments continue to report errors.
+
+- Installed React cancellation before the first action so an immediate unmount aborts its signal.
+- Scoped deferred host errors to active row lifetimes, preserving them across state-schema revisions and dropped rows.
+- Caught exceptions thrown by the host onError callback.
+- Counted pending cancellable actions in constant time and stopped React removal observers once none remain.
 - Reset a state draft when a revision changes its record ID, so a save cannot pair a new record with the previous draft.
 - Rolled back a DOM edit whose render failed before a later save could publish it.
 - Preserved pending and completed action results for reused React rows, including nested rows and action argument alias identity.
