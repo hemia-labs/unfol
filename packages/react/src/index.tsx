@@ -2,9 +2,9 @@
 
 import { Component, createContext, memo, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
-  ActionTracker, sharedStateKeys, replaceField, assertCatalogVersion, captureFocus, createSources, editableBinding, keyedRecords, nodeIdentity, parseViewSpec,
-  planTree, readSource, resolveAction, resolveProps, revisionState, sameView, snapshotValues, trackedActionSlots, validateRecord, validateStateBindings,
-  type ActionContext, type ActionPolicy, type Binding, type CatalogVersion, type ComponentContract, type NodePlan,
+  ActionTracker, sharedStateKeys, replaceField, assertCatalogVersion, captureFocus, checkActionResult, createSources, editableBinding, keyedRecords, nodeIdentity, parseViewSpec,
+  planTree, readSource, resolveAction, resolveProps, revisionState, sameView, snapshotValues, trackedActionSlots, validateRecord, validateScopeConstraints, validateStateBindings,
+  type ActionContext, type ActionPolicy, type Binding, type ComponentContract, type NodePlan, type RuntimeCatalog,
 } from "@unfol/runtime/view-model";
 
 type Values = Record<string, unknown>;
@@ -20,14 +20,14 @@ export type ReactComponentDefinition = ComponentContract & {
   render(context: ReactComponentContext): ReactNode;
 };
 
-export type ReactActionHandler = (args: Values, context?: ActionContext) => void | Promise<void>;
+export type ReactActionHandler<Result = void | Promise<void>> = (args: Values, context?: ActionContext) => Result;
 
 /** Host policy for a registered React action. Plain function registrations are not cancellable and stay retryable. */
-export type ReactActionDefinition = ActionPolicy & { run: ReactActionHandler };
-export type ReactActionRegistration = ReactActionHandler | ReactActionDefinition;
+export type ReactActionDefinition<Result = void | Promise<void>> = ActionPolicy & { run: ReactActionHandler<Result> };
+export type ReactActionRegistration = ReactActionHandler<unknown> | ReactActionDefinition<unknown>;
 
 export type UnfolViewProps = {
-  catalog?: CatalogVersion;
+  catalog?: RuntimeCatalog;
   spec: unknown;
   components: Readonly<Record<string, ReactComponentDefinition>>;
   actions?: Readonly<Record<string, ReactActionRegistration>>;
@@ -41,7 +41,7 @@ export function defineReactComponent(definition: ReactComponentDefinition): Reac
   return definition;
 }
 
-function createView(input: unknown, initialState: Values | undefined, generation: number, catalog?: CatalogVersion) {
+function createView(input: unknown, initialState: Values | undefined, generation: number, catalog?: RuntimeCatalog) {
   const spec = parseViewSpec(input, catalog);
   const { state: initial } = createSources(spec, { state: initialState });
   const copyValues = spec.schemaVersion === "1.2" ? snapshotValues : (values: Values) => values;
@@ -280,19 +280,21 @@ function createState(initial: Values, lifetime: ActionLifetime = { tracker: new 
     writeStatus(key: string, value: string) {
       if (!Object.is(state[key], value)) publish({ ...state, [key]: value });
     },
-    edit(plan: Plan, source: Binding["source"], value: unknown) {
+    edit(plan: Plan, data: Values, source: Binding["source"], value: unknown) {
       const { key, fields } = source;
       if (!fields.length && Object.is(state[key], value)) return;
       let next: Values;
+      let paths: [string, readonly string[]][] = [[key, fields]];
       if (fields.length && (shared ??= sharedStateKeys(state)).has(key)) {
         // Clone across state keys when other routes can reach the same edited object.
         next = replaceField(state, [key, ...fields], value) as Values;
-        for (const name of shared) validateStateBindings(plan, name, next[name]);
+        paths = Array.from(shared, name => [name, []]);
       } else {
         const branch = replaceField(state[key], fields, value);
-        validateStateBindings(plan, key, branch, fields);
         next = { ...state, [key]: branch };
       }
+      for (const [name, path] of paths) validateStateBindings(plan, name, next[name], path);
+      validateScopeConstraints(plan, { state: next, data }, { kind: "state", paths });
       if (typeof value === "object") shared = undefined;
       publish(next);
     },
@@ -404,6 +406,7 @@ function prepareNode(plan: Plan, data: Values, scopes: PreparedScope[], stores: 
     else if (prior.state !== repeat.state) store = reviseStore(store, prior.state, structuredClone(repeat.state));
     if (old) validateRecord(repeat.template, "state", { state: store.getState(), data: item }, `${repeat.path}[${id}]`);
     store = prepareScope(store, repeat.template, scopes);
+    validateScopeConstraints(repeat.template, { state: store.getState(), data: item });
     stores.push(store);
     rows.set(id, { store, data: item, tree: prepareNode(repeat.template, item, scopes, stores, old?.tree) });
   }
@@ -416,6 +419,7 @@ type Frame = {
   data: Values;
   inputData: Values;
   components: UnfolViewProps["components"];
+  catalog: UnfolViewProps["catalog"];
   actions: UnfolViewProps["actions"];
   scopes: PreparedScope[];
   stores: Store[];
@@ -433,12 +437,12 @@ function prepareView(props: UnfolViewProps, previous?: Frame): Frame {
   } else {
     assertCatalogVersion(view.spec, props.catalog);
   }
-  const { data: inputData = emptyData, components, actions } = props;
+  const { data: inputData = emptyData, components, actions, catalog } = props;
   const data = previous?.inputData === inputData && previous.view.spec.schemaVersion === view.spec.schemaVersion
     ? previous.data : view.copyValues(inputData);
-  const validated = planTree(view.spec.root, { state: view.store.getState(), data }, { components, actions });
+  const validated = planTree(view.spec.root, { state: view.store.getState(), data }, { components, actions, catalog });
   const reusable = !!previous && previous.view.input === props.spec
-    && sameRecord(previous.components, components) && sameRecord(previous.actions, actions);
+    && previous.catalog === catalog && sameRecord(previous.components, components) && sameRecord(previous.actions, actions);
   const plan = reusable ? previous.tree.plan : validated;
   const priorTree = previous?.view.generation === view.generation &&
     nodeIdentity(previous.tree.plan.node, 0) === nodeIdentity(plan.node, 0) ? previous.tree : undefined;
@@ -447,8 +451,9 @@ function prepareView(props: UnfolViewProps, previous?: Frame): Frame {
   const store = prepareScope(view.store, plan, scopes);
   if (store !== view.store) view = { ...view, store };
   stores.push(store);
+  validateScopeConstraints(plan, { state: store.getState(), data });
   const tree = prepareNode(plan, data, scopes, stores, priorTree);
-  return { view, tree, actions, components, inputData, data, scopes, stores };
+  return { view, tree, actions, components, catalog, inputData, data, scopes, stores };
 }
 
 type Rejection = { error: unknown };
@@ -1217,7 +1222,7 @@ function RenderNode({ tree, state, scopePlan, store, data, actions, copyValues }
       if (!current) return;
       const input = value !== null && typeof value === "object" ? current.copyValues({ value }).value : value;
       const source = editableBinding(current.plan, prop, input);
-      current.store.edit(current.scopePlan, source, input);
+      current.store.edit(current.scopePlan, current.data, source, input);
     },
     emit(event) {
       const current = committed.current;
@@ -1237,8 +1242,9 @@ function RenderNode({ tree, state, scopePlan, store, data, actions, copyValues }
         store.lifetime.begin?.();
         if (cancellable) store.lifetime.start?.();
         else store.lifetime.arm?.();
-        const result = slot ? store.lifetime.tracker.run(slot, name, args, context => definition.run(args, context),
-          (status, slot) => store.lifetime.current?.writeStatus(slot, status), invocation.identity, definition.policy) : definition.run(args);
+        const invoke = (...context: [] | [ActionContext]) => checkActionResult(definition.run(args, ...context), invocation.resultShape, invocation.path);
+        const result = slot ? store.lifetime.tracker.run(slot, name, args, invoke,
+          (status, slot) => store.lifetime.current?.writeStatus(slot, status), invocation.identity, definition.policy) : invoke();
         if (result) {
           const settled = Promise.resolve(result).catch(error => reportError(store, error, name));
           void settled.finally(() => {

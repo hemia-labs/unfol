@@ -1,15 +1,15 @@
 import { BindingIndex } from "./binding-index";
 import { sharedStateKeys } from "./state-graph";
-import { fieldTarget, type BindingPath, type CatalogVersion, type UISpec } from "@unfol/core";
+import { fieldTarget, type BindingPath, type UISpec } from "@unfol/core";
 import {
-  ActionTracker, actionArgumentValue, assertDataBindingValue, captureFocus, createSources, editableBinding, keyedRecords,
-  nodeIdentity, parseViewSpec, planTree, readSource, resolveAction, resolveProps, resolveRows, revisionState, sameView, snapshotValues, trackedActionSlots, validateRecord, validateStateBindings,
-  type ActionArgument, type ActionContext, type ActionPolicy, type Binding, type ComponentContract, type NodePlan as ViewNodePlan, type RepeatPlan, type Sources, type ViewSourcesOptions,
+  ActionTracker, actionArgumentValue, assertDataBindingValue, checkActionResult, captureFocus, createSources, editableBinding, keyedRecords,
+  nodeIdentity, parseViewSpec, planTree, readSource, resolveAction, resolveProps, resolveRows, revisionState, sameView, snapshotValues, trackedActionSlots, validateRecord, validateScopeConstraints, validateStateBindings,
+  type ActionArgument, type ActionContext, type ActionPolicy, type Binding, type ComponentContract, type NodePlan as ViewNodePlan, type RepeatPlan, type RuntimeCatalog, type Sources, type ViewSourcesOptions,
 } from "./view-model";
 
-export { type ActionContext, type ActionPolicy, type ActionStatus, MountError, type MountErrorCode, type PropContract, type PropType } from "./view-model";
+export { type ActionContext, type ActionPolicy, type ActionStatus, MountError, type MountErrorCode, type PropContract, type PropType, type RuntimeCatalog } from "./view-model";
 
-export type { Diagnostic, UIAction, UINode, UIRepeat, UISpec } from "@unfol/core";
+export type { ActionContract, Catalog, ComponentContract, Shape, Diagnostic, UIAction, UINode, UIRepeat, UISpec } from "@unfol/core";
 
 export type MountedComponent = {
   element: Element;
@@ -28,23 +28,23 @@ export type ComponentDefinition = ComponentContract & {
   mount(context: MountContext): MountedComponent;
 };
 
-export type ActionHandler = (
+export type ActionHandler<Result = void | Promise<void>> = (
   args: Record<string, unknown>,
   view: View,
   context?: ActionContext,
-) => void | Promise<void>;
+) => Result;
 
 /** Host policy for a registered action. Plain function registrations are not cancellable and stay retryable. */
-export type ActionDefinition = ActionPolicy & { run: ActionHandler };
-export type ActionRegistration = ActionHandler | ActionDefinition;
+export type ActionDefinition<Result = void | Promise<void>> = ActionPolicy & { run: ActionHandler<Result> };
+export type ActionRegistration = ActionHandler<unknown> | ActionDefinition<unknown>;
 
 export type Registry = {
-  catalog?: CatalogVersion;
+  catalog?: RuntimeCatalog;
   components: Record<string, ComponentDefinition>;
   actions?: Record<string, ActionRegistration>;
 };
 
-function actionDefinition(entry: ActionRegistration): { run: ActionHandler; policy: ActionPolicy } {
+function actionDefinition(entry: ActionRegistration): { run: ActionHandler<unknown>; policy: ActionPolicy } {
   if (typeof entry === "function") return { run: entry, policy: { cancellable: false, retryable: true } };
   return {
     // Preserve the host object as the receiver of its own method.
@@ -109,12 +109,13 @@ type ViewHost = {
 
 type MountRuntime = Sources & {
   mountingPlan?: NodePlan;
+  plan?: NodePlan;
   revisionMount?: { state?: Sources["state"]; changes: Map<string, Set<readonly string[]>>; affected: Set<() => void> };
   sharedState?: Set<string>;
   tracker?: ActionTracker;
   host: ViewHost;
   dependents: Record<keyof Sources, BindingIndex<SourceUse>>;
-  collections: Set<{ plan: RepeatPlan<ComponentDefinition>; update(): void }>;
+  collections: Set<{ plan: RepeatPlan<ComponentDefinition>; validate(items: unknown): void; update(): void }>;
   pendingUpdates: Set<() => void>;
   parent?: MountRuntime;
   view?: View;
@@ -309,6 +310,7 @@ function reviseScope(runtime: MountRuntime, plan: NodePlan, revision: Revision, 
     runtime.state = status.state;
     revision.onCommit.unshift(() => status.commit(runtime.state));
   }
+  validateScopeConstraints(plan, runtime);
   runtime.mountingPlan = plan;
   const stage = runtime.revisionMount = { changes: new Map<string, Set<readonly string[]>>(), affected: new Set<() => void>() };
   runtime.sharedState = undefined;
@@ -332,6 +334,9 @@ function reviseScope(runtime: MountRuntime, plan: NodePlan, revision: Revision, 
       stage.changes.clear();
       tree.revise(plan, revision);
     }
+    const previousPlan = runtime.plan;
+    revision.undo.push(() => { runtime.plan = previousPlan; });
+    runtime.plan = plan;
     return tree;
   } finally {
     runtime.mountingPlan = undefined;
@@ -344,7 +349,9 @@ function mountScope(plan: NodePlan, runtime: MountRuntime, discardOnFailure?: ((
   runtime.mountingPlan = plan;
   let tree: MountedTree | undefined;
   try {
+    validateScopeConstraints(plan, runtime);
     tree = mountPlan(plan, runtime, discardOnFailure);
+    runtime.plan = plan;
     refresh(runtime);
     return tree;
   } catch (error) {
@@ -588,6 +595,15 @@ function createCollection(parent: () => Element, plan: RepeatPlan<ComponentDefin
   const collection = {
     get plan() { return plan; },
     placeRows,
+    validate(items: unknown) {
+      const records = resolveRows(plan, items);
+      if (!plan.template.hasConstraints) return;
+      for (const [id, record] of records) {
+        const current = rows.get(id)?.scope;
+        if (current) validateDataConstraints(current, record);
+        else validateRecord(plan.template, "data", { state: plan.state, data: record }, `${plan.path}[${id}]`, true);
+      }
+    },
     revise(next: RepeatPlan<ComponentDefinition>, revision: Revision) {
       const previous = plan;
       revision.undo.push(() => { plan = previous; });
@@ -705,12 +721,14 @@ function applyStateWrite(runtime: MountRuntime, source: BindingPath, value: unkn
   const routes: [string, readonly string[]][] = [];
   target.owner[target.key] = value;
   try {
+    const plan = runtime.mountingPlan ?? runtime.plan;
     visitStateChange(runtime, source, (key, fields) => {
       if (runtime.mountingPlan) validateStateBindings(runtime.mountingPlan, key, state[key], fields);
       // Record aliases while this write can still reach them, before later edits detach them.
-      if (stage) routes.push([key, fields]);
-      else collectUpdates(runtime, "state", key, state[key], affected, fields);
+      if (stage || plan?.hasConstraints) routes.push([key, fields]);
+      if (!stage) collectUpdates(runtime, "state", key, state[key], affected, fields);
     });
+    if (plan?.hasConstraints) validateScopeConstraints(plan, { state, data: runtime.data }, { kind: "state", paths: routes });
   } catch (error) {
     target.owner[target.key] = oldValue;
     throw error;
@@ -775,10 +793,11 @@ function dispatch(plan: NodePlan, event: string, runtime: MountRuntime): void {
     const args = runtime.host.copyValues(invocation.args);
     const slot = invocation.status;
     const { run, policy } = actionDefinition(action);
+    const invoke = (...context: [] | [ActionContext]) => checkActionResult(run(args, view, ...context), invocation.resultShape, invocation.path);
     const result = slot ? (runtime.tracker ??= new ActionTracker()).run(slot, name, args,
-      context => run(args, view, context),
+      invoke,
       (status, slot) => { if (view.active) writeActionStatus(runtime, status, slot); }, invocation.identity, policy,
-    ) : run(args, view);
+    ) : invoke();
     if (result) {
       void Promise.resolve(result).catch((error) => reportActionError(runtime, view, name, error));
     }
@@ -802,6 +821,17 @@ function reportActionError(runtime: MountRuntime, view: View, action: string, er
   console.error(`Unfol: action "${action}" failed.`, error);
 }
 
+function validateDataConstraints(runtime: MountRuntime, patch: Sources["data"], affected?: Set<() => void>) {
+  if (runtime.plan?.hasConstraints) validateScopeConstraints(runtime.plan, {
+    state: runtime.state, data: runtime.parent ? patch : { ...runtime.data, ...patch },
+  }, runtime.parent ? undefined : { kind: "data", paths: Object.keys(patch).map(key => [key, []]) });
+  for (const collection of runtime.collections) {
+    if (!Object.hasOwn(patch, collection.plan.source.key)) continue;
+    collection.validate(readSource(collection.plan.source, { data: patch, state: {} }).value);
+    affected?.add(collection.update);
+  }
+}
+
 function updateViewData(runtime: MountRuntime, patch: Record<string, unknown>): void {
   const entries = Object.entries(patch);
   const affected = new Set<() => void>();
@@ -809,12 +839,7 @@ function updateViewData(runtime: MountRuntime, patch: Record<string, unknown>): 
     if (runtime.parent && (value === null || typeof value !== "object") && Object.is(value, runtime.data[key])) continue;
     collectUpdates(runtime, "data", key, value, affected);
   }
-  for (const collection of runtime.collections) {
-    if (Object.hasOwn(patch, collection.plan.source.key)) {
-      resolveRows(collection.plan, readSource(collection.plan.source, { data: patch, state: {} }).value);
-      affected.add(collection.update);
-    }
-  }
+  validateDataConstraints(runtime, patch, affected);
   // Collection updates supply a complete record for each retained key.
   if (runtime.parent) runtime.data = Object.create(null);
   for (const [key, value] of entries) runtime.data[key] = value;

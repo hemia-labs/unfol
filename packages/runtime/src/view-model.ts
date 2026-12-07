@@ -4,15 +4,20 @@ import { BindingIndex } from "./binding-index";
 import { snapshot } from "./host-values";
 export { snapshotValues } from "./host-values";
 import {
-  acceptsCatalog, bindingPath, fieldValue, isPlainObject, missingRequiredProp, validateSpec,
+  acceptsCatalog, allowsEventAction, bindingPath, catalogEntry, fieldValue, isPlainObject, matchesShape, missingRequiredProp, recordsHaveFields, validateSpec,
+  type Catalog, type ComponentContract, type FieldConstraint, type PropContract, type Shape,
   type BindingPath, type CatalogVersion, type Condition, type Diagnostic, type UINode, type UISpec,
 } from "@unfol/core";
 
 export { ActionTracker, type ActionContext, type ActionPolicy, type ActionStatus } from "./action-status";
 
-export { replaceField, type CatalogVersion } from "@unfol/core";
+export { replaceField, type Catalog, type CatalogVersion, type ComponentContract, type PropContract } from "@unfol/core";
 
-export type PropType = "string" | "number" | "boolean" | "array" | "object";
+export type RuntimeCatalog = CatalogVersion & (
+  { components?: never; actions?: never } | Pick<Catalog, "components" | "actions">
+);
+
+export type PropType = Shape["type"];
 
 export type MountErrorCode =
   | Diagnostic["code"]
@@ -21,6 +26,8 @@ export type MountErrorCode =
   | "UNKNOWN_PROP"
   | "MISSING_PROP"
   | "INVALID_PROP"
+  | "INVALID_ARGUMENT"
+  | "INVALID_ACTION_RESULT"
   | "UNEXPECTED_CHILDREN"
   | "UNKNOWN_EVENT"
   | "UNKNOWN_ACTION"
@@ -41,18 +48,6 @@ export class MountError extends Error {
   }
 }
 
-export type PropContract = {
-  type: PropType;
-  editable?: boolean;
-  required?: boolean;
-};
-
-export type ComponentContract = {
-  props?: Record<string, PropContract>;
-  events?: readonly string[];
-  acceptsChildren?: boolean;
-};
-
 export type ViewSourcesOptions = {
   state?: Record<string, unknown>;
   data?: Record<string, unknown>;
@@ -65,6 +60,10 @@ export type Sources = {
 
 export type NodePlan<T extends ComponentContract> = {
   identity: readonly string[];
+  path: string;
+  contract: ComponentContract;
+  hasConstraints: boolean;
+  actionContracts?: Catalog["actions"];
   node: UINode;
   component: T;
   bindings: ReadonlyMap<string, Binding>;
@@ -83,18 +82,22 @@ export type RepeatPlan<T extends ComponentContract> = {
 };
 
 type Source = BindingPath;
-export type ActionArgument = { source: BindingPath; route: string; name: string; event: string; action: string };
+export type ActionArgument = { source: BindingPath; route: string; name: string; event: string; action: string; shape?: Shape; path: string };
 
-export type Binding = { condition?: Condition; source: Source; route: string; contract: PropContract };
+export type Binding = { condition?: Condition; source: Source; route: string; contract: PropContract; strict: boolean };
 
-export function parseViewSpec(input: unknown, catalog?: CatalogVersion): UISpec {
+export function parseViewSpec(input: unknown, catalog?: RuntimeCatalog): UISpec {
   const result = validateSpec(input);
   if (!result.ok) throw new MountError(result.diagnostic);
   assertCatalogVersion(result.spec, catalog);
   return result.spec;
 }
 
-export function assertCatalogVersion(spec: UISpec, catalog?: CatalogVersion): void {
+export function assertCatalogVersion(spec: UISpec, catalog?: RuntimeCatalog): void {
+  if (!!catalog?.components !== !!catalog?.actions) throw new MountError({
+    code: "INCOMPATIBLE_CATALOG", path: "catalog",
+    message: "A shared catalog requires both component and action contracts.",
+  });
   if (!acceptsCatalog(spec.catalogVersion, catalog)) throw new MountError({
     code: "INCOMPATIBLE_CATALOG", path: "catalogVersion", reference: spec.catalogVersion,
     message: `Unsupported catalog version "${spec.catalogVersion}".`,
@@ -441,14 +444,15 @@ export function nodeIdentity(node: UINode, index: number) {
 export function planTree<T extends ComponentContract>(
   node: UINode,
   sources: Sources,
-  registry: { components: Readonly<Record<string, T>>; actions?: Readonly<Record<string, unknown>> },
+  registry: { components: Readonly<Record<string, T>>; actions?: Readonly<Record<string, unknown>>; catalog?: RuntimeCatalog },
   path = "root",
   deferRecordData = false,
   identity: readonly string[] = [nodeIdentity(node, 0)],
 ): NodePlan<T> {
-  const { components, actions } = registry;
-  const component = Object.hasOwn(components, node.type) ? components[node.type] : undefined;
-  if (!component) {
+  const { components, actions, catalog } = registry;
+  const component = catalogEntry(components, node.type);
+  const contract = catalog?.components ? catalogEntry(catalog.components, node.type) : component;
+  if (!component || !contract) {
     throw new MountError({
       code: "UNKNOWN_COMPONENT",
       path: `${path}.type`,
@@ -457,12 +461,13 @@ export function planTree<T extends ComponentContract>(
     });
   }
 
-  assertProps(node, component, path);
-  const bindings = planBindings(node, component, sources, path, deferRecordData);
-  const args = planArguments(node, component, sources, actions, path, deferRecordData);
+  const strict = catalog?.components !== undefined;
+  assertProps(node, contract, path, strict);
+  const bindings = planBindings(node, contract, sources, path, deferRecordData, strict);
+  const args = planArguments(node, contract, sources, actions, catalog?.actions, path, deferRecordData);
 
   const children = node.children ?? [];
-  if ((children.length > 0 || node.repeat) && !component.acceptsChildren) {
+  if ((children.length > 0 || node.repeat) && !contract.acceptsChildren) {
     throw new MountError({
       code: "UNEXPECTED_CHILDREN",
       path: `${path}.children`,
@@ -482,19 +487,23 @@ export function planTree<T extends ComponentContract>(
     };
     if (!deferRecordData) resolveRows(repeat, readSource(repeat.source, sources).value);
   }
-  return {
-    identity,
+  const childPlans = children.map((child, index) => planTree(child, sources, registry, `${path}.children[${index}]`, deferRecordData,
+    [...identity, nodeIdentity(child, index)]));
+  const plan: NodePlan<T> = {
+    identity, path, contract, actionContracts: catalog?.actions,
+    hasConstraints: !!(contract.constraints?.length || repeat?.template.hasConstraints || childPlans.some(child => child.hasConstraints)),
     node,
     component,
     bindings,
     arguments: args,
     repeat,
-    children: children.map((child, index) => planTree(child, sources, registry, `${path}.children[${index}]`, deferRecordData,
-      [...identity, nodeIdentity(child, index)])),
+    children: childPlans,
   };
+  if (!deferRecordData) assertFieldConstraints(plan, sources);
+  return plan;
 }
 
-function assertProps(node: UINode, component: ComponentContract, path: string): void {
+function assertProps(node: UINode, component: ComponentContract, path: string, strict: boolean): void {
   const declared = component.props ?? {};
   const missing = missingRequiredProp(node, declared);
   if (missing !== undefined) {
@@ -517,13 +526,13 @@ function assertProps(node: UINode, component: ComponentContract, path: string): 
       });
     }
 
-    const actual = valueType(value);
-    if (actual !== contract.type) {
+    if (!matchesProp(value, contract, strict)) {
+      const actual = valueType(value);
       throw new MountError({
         code: "INVALID_PROP",
         path: `${path}.props.${name}`,
         reference: actual,
-        message: `Prop "${name}" of "${node.type}" expects ${contract.type}, received ${actual}.`,
+        message: propShapeMessage(name, node.type, contract.type, actual),
       });
     }
   }
@@ -535,6 +544,7 @@ function planBindings(
   sources: Sources,
   path: string,
   deferRecordData: boolean,
+  strict: boolean,
 ): ReadonlyMap<string, Binding> {
   const declared = component.props ?? {};
   const bindings = new Map<string, Binding>();
@@ -575,7 +585,7 @@ function planBindings(
     }
 
     if (deferRecordData && source.kind === "data") {
-      bindings.set(prop, { source, route, contract, condition });
+      bindings.set(prop, { source, route, contract, condition, strict });
       continue;
     }
 
@@ -589,17 +599,18 @@ function planBindings(
       });
     }
 
-    const actual = valueType(resolved.value);
-    const expected = condition ? typeof condition.equals : contract.type;
-    if (actual !== expected) {
+    const binding = { source, route, contract, condition, strict };
+    if (!matchesBinding(resolved.value, binding)) {
+      const actual = valueType(resolved.value);
+      const expected = bindingInputType(binding);
       throw new MountError({
         code: "INVALID_BINDING",
         path: location,
         reference: route,
-        message: `Prop "${prop}" of "${node.type}" expects ${expected} from "${route}", received ${actual}.`,
+        message: propShapeMessage(prop, node.type, expected, actual, route),
       });
     }
-    bindings.set(prop, { source, route, contract, condition });
+    bindings.set(prop, binding);
   }
   return bindings;
 }
@@ -615,6 +626,7 @@ function planArguments(
   component: ComponentContract,
   sources: Sources,
   actions: Readonly<Record<string, unknown>> | undefined,
+  contracts: Catalog["actions"] | undefined,
   path: string,
   deferRecordData: boolean,
 ): ActionArgument[] {
@@ -630,7 +642,8 @@ function planArguments(
       });
     }
 
-    if (!actions || !Object.hasOwn(actions, handler.action)) {
+    const contract = catalogEntry(contracts, handler.action);
+    if (!actions || !Object.hasOwn(actions, handler.action) || (contracts && !contract)) {
       throw new MountError({
         code: "UNKNOWN_ACTION",
         path: `${path}.on.${event}.action`,
@@ -639,9 +652,20 @@ function planArguments(
       });
     }
 
+    const location = `${path}.on.${event}`;
+    if (!allowsEventAction(component, event, handler.action)) {
+      throw new MountError({ code: "UNKNOWN_ACTION", path: `${location}.action`, reference: handler.action,
+        message: `Action "${handler.action}" is not allowed for "${event}".` });
+    }
+    if (contract && Object.keys(handler.args ?? {}).length !== Object.keys(contract.args).length) {
+      throw new MountError({ code: "INVALID_ARGUMENT", path: `${location}.args`, reference: handler.action,
+        message: `Invalid arguments for "${handler.action}".` });
+    }
     for (const [name, arg] of Object.entries(handler.args ?? {})) {
       const source = bindingPath(arg.from, deferRecordData);
-      if (!source || (!(deferRecordData && source.kind === "data") && !readSource(source, sources).found)) {
+      const deferred = deferRecordData && source?.kind === "data";
+      const resolved = deferred ? undefined : readSource(source, sources);
+      if (!source || (resolved && !resolved.found)) {
         throw new MountError({
           code: "UNKNOWN_SOURCE",
           path: `${path}.on.${event}.args.${name}`,
@@ -649,7 +673,11 @@ function planArguments(
           message: `Argument "${name}" of "${handler.action}" references missing route "${arg.from}".`,
         });
       }
-      args.push({ source, route: arg.from, name, event, action: handler.action });
+      const shape = catalogEntry(contract?.args, name);
+      const argument = { source, route: arg.from, name, event, action: handler.action, shape, path: `${location}.args.${name}` };
+      if (contract && !shape) throw invalidArgument(argument);
+      if (resolved) assertArgument(argument, resolved.value);
+      args.push(argument);
     }
   }
   return args;
@@ -675,40 +703,47 @@ export function keyedRecords(items: unknown, key: string, path = "collection"): 
   return records;
 }
 
-export function resolveRows<T extends ComponentContract>(repeat: RepeatPlan<T>, items: unknown) {
+export function resolveRows<T extends ComponentContract>(repeat: RepeatPlan<T>, items: unknown, checkConstraints = false) {
   const records = keyedRecords(items, repeat.key, repeat.path);
-  for (const [key, data] of records) validateRecord(repeat.template, "data", { data, state: repeat.state }, `${repeat.path}[${key}]`);
+  for (const [key, data] of records) validateRecord(repeat.template, "data", { data, state: repeat.state }, `${repeat.path}[${key}]`, checkConstraints);
   return records;
 }
 
 /** A nested repeat starts a separate state scope for each of its own records. */
-export function validateRecord(plan: NodePlan<ComponentContract>, kind: keyof Sources, sources: Sources, path: string) {
+export function validateRecord(plan: NodePlan<ComponentContract>, kind: keyof Sources, sources: Sources, path: string, checkConstraints = false) {
   for (const [prop, binding] of plan.bindings) {
     if (binding.source.kind !== kind) continue;
-    if (valueType(readSource(binding.source, sources).value) !== bindingInputType(binding)) {
+    if (!matchesBinding(readSource(binding.source, sources).value, binding)) {
       throw new MountError({ code: "INVALID_BINDING", path: `${path}.${binding.condition ? "conditions" : "bind"}.${prop}`, reference: binding.route,
         message: `Expected ${bindingInputType(binding)} at "${binding.route}" for "${plan.node.type}".` });
     }
   }
   for (const arg of plan.arguments) {
-    if (arg.source.kind === kind && !readSource(arg.source, sources).found) {
+    if (arg.source.kind !== kind) continue;
+    const resolved = readSource(arg.source, sources);
+    if (!resolved.found) {
       throw new MountError({ code: "UNKNOWN_SOURCE", path: `${path}.on.${arg.event}.args.${arg.name}`,
         reference: arg.route, message: `Missing action argument source "${arg.route}".` });
     }
+    assertArgument({ ...arg, path: `${path}.on.${arg.event}.args.${arg.name}` }, resolved.value);
   }
   if (kind === "state") {
     for (const [event, handler] of Object.entries(plan.node.on ?? {})) validateStatus(handler.status, sources.state, path, event);
   }
-  for (const [index, child] of plan.children.entries()) validateRecord(child, kind, sources, `${path}.children[${index}]`);
-  if (kind === "data" && plan.repeat) resolveRows(plan.repeat, readSource(plan.repeat.source, sources).value);
+  if (checkConstraints) assertFieldConstraints(plan, sources, path);
+  for (const [index, child] of plan.children.entries()) validateRecord(child, kind, sources, `${path}.children[${index}]`, checkConstraints);
+  if (kind === "data" && plan.repeat) resolveRows(plan.repeat, readSource(plan.repeat.source, sources).value, checkConstraints);
+}
+
+function resolveBinding(binding: Binding, sources: Sources): unknown {
+  const value = readSource(binding.source, sources).value;
+  const { condition } = binding;
+  return condition ? (value === condition.equals) !== !!condition.negate : value;
 }
 
 export function resolveProps(plan: NodePlan<ComponentContract>, sources: Sources): Record<string, unknown> {
   const props = { ...(plan.node.props ?? {}) };
-  for (const [prop, { source, condition }] of plan.bindings) {
-    const value = readSource(source, sources).value;
-    props[prop] = condition ? (value === condition.equals) !== !!condition.negate : value;
-  }
+  for (const [prop, binding] of plan.bindings) props[prop] = resolveBinding(binding, sources);
   return props;
 }
 
@@ -720,9 +755,9 @@ export function editableBindingKey(plan: NodePlan<ComponentContract>, prop: stri
     throw new Error(`Prop "${prop}" of "${node.type}" is not an editable state binding.`);
   }
 
-  const actual = valueType(value);
-  if (actual !== binding.contract.type) {
-    throw new Error(`Prop "${prop}" of "${node.type}" expects ${binding.contract.type}, received ${actual}.`);
+  if (!matchesProp(value, binding.contract, binding.strict)) {
+    const actual = valueType(value);
+    throw new Error(propShapeMessage(prop, node.type, binding.contract.type, actual));
   }
 
   return binding.source.key;
@@ -738,11 +773,10 @@ function bindingInputType(binding: Binding) {
 }
 
 export function assertDataBindingValue(plan: NodePlan<ComponentContract>, prop: string, binding: Binding, value: unknown): void {
-  const actual = valueType(fieldValue(value, binding.source.fields));
-  if (actual !== bindingInputType(binding)) {
-    throw new Error(
-      `Prop "${prop}" of "${plan.node.type}" expects ${bindingInputType(binding)} from "${binding.route}", received ${actual}.`,
-    );
+  const input = fieldValue(value, binding.source.fields);
+  if (!matchesBinding(input, binding)) {
+    const actual = valueType(input);
+    throw new Error(propShapeMessage(prop, plan.node.type, bindingInputType(binding), actual, binding.route));
   }
 }
 
@@ -818,13 +852,111 @@ export function resolveAction<T>(
   const action = actions && Object.hasOwn(actions, handler.action) ? actions[handler.action] : undefined;
   if (!action) throw new Error(`Action "${handler.action}" is not registered.`);
   return { name: handler.action, action, args, status: handler.status,
+    resultShape: catalogEntry(plan.actionContracts, handler.action)?.result, path: `${plan.path}.on.${event}.result`,
     identity: handler.status ? actionIdentity(plan, event) : undefined };
 }
 
 export function actionArgumentValue(arg: ActionArgument, value: unknown) {
   const result = fieldValue(value, arg.source.fields, missingSource);
   if (result === missingSource) throw new Error(`Argument "${arg.name}" of "${arg.action}" references missing route "${arg.route}".`);
+  assertArgument(arg, result);
   return result;
+}
+
+function invalidArgument(arg: ActionArgument) {
+  return new MountError({ code: "INVALID_ARGUMENT", path: arg.path, reference: arg.route,
+    message: `Argument "${arg.name}" of "${arg.action}" does not match its contract.` });
+}
+
+function assertArgument(arg: ActionArgument, value: unknown) {
+  if (arg.shape && !matchesShape(value, arg.shape)) throw invalidArgument(arg);
+}
+
+export function checkActionResult(value: unknown, shape: Shape | undefined, path: string): void | Promise<void> {
+  function check(result: unknown) {
+    if (shape && !matchesShape(result, shape)) {
+      throw new MountError({ code: "INVALID_ACTION_RESULT", path, message: "Action result does not match its contract." });
+    }
+  }
+  if (value && typeof (value as PromiseLike<unknown>).then === "function") {
+    const result = value as Promise<void>;
+    return shape ? Promise.resolve(result).then(check) : result;
+  }
+  check(value);
+}
+
+function propShapeMessage(prop: string, component: string, expected: string, actual: string, route?: string) {
+  const subject = `Prop "${prop}" of "${component}"`;
+  const source = route ? ` from "${route}"` : "";
+  return expected === actual ? `${subject} does not match the declared ${expected} shape${source}.`
+    : `${subject} expects ${expected}${source}, received ${actual}.`;
+}
+
+function matchesProp(value: unknown, contract: PropContract, strict: boolean) {
+  // Legacy renderer declarations check only the outer type.
+  return strict ? matchesShape(value, contract) : valueType(value) === contract.type;
+}
+
+function matchesBinding(value: unknown, binding: Binding) {
+  return binding.condition ? typeof value === typeof binding.condition.equals : matchesProp(value, binding.contract, binding.strict);
+}
+
+function assertFieldConstraint(
+  plan: NodePlan<ComponentContract>, { fields, records }: FieldConstraint, sources: Sources, path = plan.path,
+) {
+  const fieldsBinding = plan.bindings.get(fields);
+  const recordsBinding = plan.bindings.get(records);
+  const names = fieldsBinding ? resolveBinding(fieldsBinding, sources) : catalogEntry(plan.node.props, fields);
+  const rows = recordsBinding ? resolveBinding(recordsBinding, sources) : catalogEntry(plan.node.props, records);
+  if (names === undefined || rows === undefined) return;
+  if (!Array.isArray(names) || !names.every(name => typeof name === "string") || !recordsHaveFields(names, rows)) {
+    const source = fieldsBinding ? "bind" : "props";
+    throw new MountError({ code: "INVALID_PROP", path: `${path}.${source}.${fields}`, reference: records,
+      message: `${fields} must exist in the bound ${records}.` });
+  }
+}
+
+function assertFieldConstraints(plan: NodePlan<ComponentContract>, sources: Sources, path = plan.path) {
+  for (const rule of plan.contract.constraints ?? []) assertFieldConstraint(plan, rule, sources, path);
+}
+
+type ConstraintCheck = (sources: Sources) => void;
+type ConstraintChecks = {
+  all: ConstraintCheck[];
+  state: BindingIndex<ConstraintCheck>;
+  data: BindingIndex<ConstraintCheck>;
+};
+type ConstraintChanges = { kind: keyof Sources; paths: Iterable<readonly [string, readonly string[]]> };
+
+const constraintsByScope = new WeakMap<NodePlan<ComponentContract>, ConstraintChecks>();
+
+export function validateScopeConstraints(plan: NodePlan<ComponentContract>, sources: Sources, changes?: ConstraintChanges) {
+  if (!plan.hasConstraints) return;
+  let checks = constraintsByScope.get(plan);
+  if (!checks) {
+    const index: ConstraintChecks = { all: [], state: new BindingIndex(), data: new BindingIndex() };
+    function visit(node: NodePlan<ComponentContract>) {
+      for (const rule of node.contract.constraints ?? []) {
+        const check = (values: Sources) => assertFieldConstraint(node, rule, values);
+        index.all.push(check);
+        for (const prop of [rule.fields, rule.records]) {
+          const source = node.bindings.get(prop)?.source;
+          if (source) index[source.kind].add(source, check);
+        }
+      }
+      // Each keyed row owns its own state and validation index.
+      for (const child of node.children) if (child.hasConstraints) visit(child);
+    }
+    visit(plan);
+    constraintsByScope.set(plan, checks = index);
+  }
+  let affected: Iterable<ConstraintCheck> = checks.all;
+  if (changes) {
+    const selected = new Set<ConstraintCheck>();
+    for (const [key, fields] of changes.paths) checks[changes.kind].visit(key, fields, check => selected.add(check));
+    affected = selected;
+  }
+  for (const check of affected) check(sources);
 }
 
 function repeatSource(route: string, inRecord: boolean, path: string): Source {
