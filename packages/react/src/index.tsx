@@ -191,13 +191,26 @@ function frameElementOf(doc: Document): Element | null {
 // an opaque-origin replacement) has likewise been left behind.
 function documentReplaced(doc: Document): boolean {
   const frame = documentFrames.get(doc) ?? doc.defaultView?.frameElement ?? null;
-  if (!frame) return false;
+  if (!frame) {
+    // A non-top-level document without a browsing context was discarded
+    // (e.g. its iframe navigated away before we ever cached the frame).
+    return doc !== document && doc.defaultView === null;
+  }
   try {
     const current = (frame as HTMLIFrameElement).contentDocument;
     return accessibleDocuments.has(doc) ? current !== doc : !!current && current !== doc;
   } catch {
     return accessibleDocuments.has(doc);
   }
+}
+
+function rootContainerFor(node: Node): Node | undefined {
+  for (let fiber = fiberFor(node); fiber; fiber = fiber.return ?? undefined) {
+    if (fiber.tag !== 3) continue;
+    const container = fiber.stateNode?.containerInfo;
+    if (container && typeof (container as Node).nodeType === "number") return container as Node;
+  }
+  return undefined;
 }
 
 function nodeInReplacedDocument(node: Node): boolean {
@@ -499,6 +512,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   private portalContainers: Node[] = [];
   private watchedContainers?: Node[];
   private watchedLinks?: Array<[Node, Node]>;
+  private rootContainer?: Node;
   private destinationInstalled = false;
   private unmounting = false;
   private emptyExternalRender = false;
@@ -648,6 +662,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     // portal may have replaced its top node while the previous marker was out.
     this.boundary = undefined;
     this.portalTop = undefined;
+    this.rootContainer = rootContainerFor(element);
     this.resolveBoundary(element);
     this.refreshRoots();
     if (this.wantWatch) {
@@ -740,24 +755,30 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   private rememberRootDocuments() {
     const docs = new Set<Document>();
     if (this.marker?.ownerDocument) docs.add(this.marker.ownerDocument);
+    if (this.rootContainer?.ownerDocument) docs.add(this.rootContainer.ownerDocument);
     for (const node of this.rootNodes) if (node.ownerDocument) docs.add(node.ownerDocument);
     for (const node of this.portalContainers) if (node.ownerDocument) docs.add(node.ownerDocument);
     for (const doc of docs) frameElementOf(doc);
   }
   private hasVisibleRootOutside(doc: Document): boolean {
     // A root may have been replaced (section -> article) without refreshing
-    // the cache while another root stayed connected; decide on current roots.
+    // the cache while another root stayed connected; decide on current roots
+    // and re-watch them under their new identities.
     const current = this.intendedRoots();
+    const changed = current.length !== this.rootNodes.length ||
+      current.some((node, index) => node !== this.rootNodes[index]);
     this.rootNodes = current;
     this.hadRoots = current.length > 0;
+    if (changed) {
+      this.rememberRootDocuments();
+      if (this.watched) this.ensureDestinationWatch();
+    }
     return current.some(node => node.ownerDocument !== doc && hostConnected(node));
   }
   private inDocument(doc: Document): boolean {
-    const markerDoc = this.marker?.ownerDocument;
-    if (markerDoc === doc) return true;
-    const boundary = this.boundary;
-    if (!boundary) return false;
-    return (boundary.nodeType === 9 ? boundary as Document : boundary.ownerDocument) === doc;
+    const inDoc = (node?: Node) =>
+      !!node && (node.nodeType === 9 ? node as Document : node.ownerDocument) === doc;
+    return inDoc(this.marker) || inDoc(this.boundary) || inDoc(this.rootContainer);
   }
   private resolveBoundary(node: Node) {
     if (this.boundary) return;
@@ -809,6 +830,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     const marker = this.marker;
     if (!marker) return false;
     if (nodeInReplacedDocument(marker)) return true;
+    if (this.rootContainer && nodeInReplacedDocument(this.rootContainer)) return true;
     if (marker.isConnected) {
       if (!this.retainedActions && !this.pendingActionTotal) return false;
       // Fast path: the roots React last rendered are still present.
@@ -1035,10 +1057,12 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     const seen = new Set<Node>();
     const byParent = new Map<Node, Set<Node>>();
     // A view whose boundary itself lives in an iframe must also observe the
-    // hosting element, even when it has no portals of its own.
-    const starts = this.boundary && this.crossesFrame(this.boundary)
-      ? [...this.portalContainers, this.boundary]
-      : this.portalContainers;
+    // hosting element, even when it has no portals of its own. The same
+    // applies to the container that received createRoot when the whole
+    // view is projected into a portal in another document.
+    const starts = [...this.portalContainers];
+    if (this.boundary && this.crossesFrame(this.boundary)) starts.push(this.boundary);
+    if (this.rootContainer && this.crossesFrame(this.rootContainer)) starts.push(this.rootContainer);
     for (const [index, container] of starts.entries()) {
       const isBoundaryStart = index >= this.portalContainers.length;
       if ((!isBoundaryStart && container === this.boundary) || seen.has(container)) continue;

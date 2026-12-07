@@ -643,6 +643,10 @@ if (mode.has("native")) {
     const frame = document.getElementById("portal-iframe") as HTMLIFrameElement | null;
     if (frame) frame.srcdoc = '<img src="/held-image">';
   };
+  (window as unknown as { navigateDirectIframe: () => void }).navigateDirectIframe = () => {
+    const frame = document.querySelector("iframe") as HTMLIFrameElement | null;
+    if (frame) frame.srcdoc = "<p>navigated</p>";
+  };
   (window as unknown as { navigateDirectIframeHeld: () => void }).navigateDirectIframeHeld = () => {
     const frame = document.querySelector("iframe") as HTMLIFrameElement | null;
     if (frame) frame.srcdoc = '<img src="/held-image">';
