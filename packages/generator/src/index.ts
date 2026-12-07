@@ -66,21 +66,35 @@ function localProp(node: UINode, prop: string, state: UISpec["state"]): unknown 
   return source?.kind === "state" ? fieldValue(own(state, source.key), source.fields) : undefined;
 }
 
-function validFields(rule: FieldConstraint, node: UINode, state: UISpec["state"], dataShape: GenerateRequest["dataShape"]): boolean {
+function validFields(
+  rule: FieldConstraint,
+  node: UINode,
+  state: UISpec["state"],
+  data: GenerateRequest["dataShape"],
+  inRecord: boolean,
+  allowDataFields: boolean,
+): boolean {
   const columns = localProp(node, rule.fields, state);
   const rows = localProp(node, rule.records, state);
   if ((!node.bind?.[rule.fields] && columns === undefined) || (!node.bind?.[rule.records] && rows === undefined)) return true;
-  if (!Array.isArray(columns) || !columns.every((column) => typeof column === "string")) return false;
 
-  const rowBinding = node.bind?.[rule.records];
-  const source = rowBinding && bindingPath(rowBinding, true);
-  if (source && source.kind === "data") {
-    const shape = shapeAt(dataShape, source);
-    if (shape?.type !== "array" || shape.items?.type !== "object") return false;
-    const { properties } = shape.items;
+  const fieldsSource = bindingPath(node.bind?.[rule.fields] ?? "", inRecord);
+  const rowsSource = bindingPath(node.bind?.[rule.records] ?? "", inRecord);
+  const rowShape = shapeAt(data, rowsSource);
+  if (allowDataFields && fieldsSource?.kind === "data") {
+    const shape = shapeAt(data, fieldsSource);
+    // The Generator can validate the shape. Both renderers check the names against the actual rows.
+    return shape?.type === "array" && shape.items?.type === "string" &&
+      (rowsSource?.kind === "data"
+        ? rowShape?.type === "array" && rowShape.items?.type === "object"
+        : recordsHaveFields([], rows));
+  }
+  if (!Array.isArray(columns) || !columns.every((column) => typeof column === "string")) return false;
+  if (rowsSource?.kind === "data") {
+    if (rowShape?.type !== "array" || rowShape.items?.type !== "object") return false;
+    const { properties } = rowShape.items;
     return columns.every((column) => own(properties, column) !== undefined);
   }
-
   return recordsHaveFields(columns, rows);
 }
 
@@ -115,7 +129,7 @@ function checkSpec(spec: UISpec, { catalog, dataShape }: Pick<GenerateRequest, "
     }
     const rules = component.constraints ?? (spec.schemaVersion !== "1.2" && node.type === "Table" ? [{ fields: "columns", records: "rows" }] : []);
     for (const rule of rules) {
-      if (validFields(rule, node, state, data)) continue;
+      if (validFields(rule, node, state, data, inRecord, spec.schemaVersion === "1.2")) continue;
       const source = node.bind?.[rule.fields] ? "bind" : "props";
       return `${path}.${source}.${rule.fields}: ${rule.fields} must exist in the bound ${rule.records}.`;
     }
@@ -125,10 +139,10 @@ function checkSpec(spec: UISpec, { catalog, dataShape }: Pick<GenerateRequest, "
       if (!component.events?.includes(event) || !action) return `${path}.on.${event}: unknown event or action ${handler.action}.`;
       if (!allowsEventAction(component, event, handler.action)) return `${path}.on.${event}.action: action ${handler.action} is not allowed for this event.`;
       const args = handler.args ?? {};
-      if (Object.keys(args).length !== Object.keys(action.args).length) return `${path}.on.${event}: invalid arguments.`;
-      for (const [name, shape] of Object.entries(action.args)) {
-        const arg = own(args, name);
-        if (!arg || !sourceMatches(arg.from, shape, state, data, inRecord)) return `${path}.on.${event}.args.${name}: incompatible source.`;
+      if (Object.keys(args).length !== Object.keys(action.args).length) return `${path}.on.${event}.args: invalid arguments.`;
+      for (const [name, arg] of Object.entries(args)) {
+        const shape = own(action.args, name);
+        if (!shape || !sourceMatches(arg.from, shape, state, data, inRecord)) return `${path}.on.${event}.args.${name}: incompatible source.`;
       }
     }
     for (const [index, child] of (node.children ?? []).entries()) {

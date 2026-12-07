@@ -213,14 +213,17 @@ as its initial state.
 
 Define the serializable metadata as a `Catalog` from `@unfol/core`. Pass the
 same object to the Generator, to `createUnfol({ catalog, components, actions })`
-and to React's `<UnfolView catalog={catalog} ... />`. Register the same component
+and to React's `<UnfolView catalog={catalog} ... />`. Treat the catalog as
+immutable and pass a new catalog object when the contract changes. Register the same component
 and action names with each renderer. When the catalog includes component
 contracts, the registrations only need the renderer's implementation.
 
 A catalog can declare nested property shapes, field constraints, and
 `eventActions: { approve: ["maintenance.recordInspection"] }` on a component.
 Give the action an `args` shape and an optional `result` shape. The renderers
-validate the event wiring and inputs before dispatch. A result that fails
+validate the event wiring and inputs before dispatch. For a 1.2 field list
+linked to data, the Generator checks the list and record shapes and the
+renderers check the field names against the actual records. A result that fails
 validation reaches the host's `onError` and sets a tracked action's status to
 `error`. The handler still owns its side effects and how it applies results
 to the view. Existing integrations can continue to pass catalog version metadata

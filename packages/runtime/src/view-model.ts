@@ -13,7 +13,9 @@ export { ActionTracker, type ActionContext, type ActionPolicy, type ActionStatus
 
 export { replaceField, type Catalog, type CatalogVersion, type ComponentContract, type PropContract } from "@unfol/core";
 
-export type RuntimeCatalog = CatalogVersion & Partial<Pick<Catalog, "components" | "actions">>;
+export type RuntimeCatalog = CatalogVersion & (
+  { components?: never; actions?: never } | Pick<Catalog, "components" | "actions">
+);
 
 export type PropType = Shape["type"];
 
@@ -84,14 +86,18 @@ export type ActionArgument = { source: BindingPath; route: string; name: string;
 
 export type Binding = { condition?: Condition; source: Source; route: string; contract: PropContract; strict: boolean };
 
-export function parseViewSpec(input: unknown, catalog?: CatalogVersion): UISpec {
+export function parseViewSpec(input: unknown, catalog?: RuntimeCatalog): UISpec {
   const result = validateSpec(input);
   if (!result.ok) throw new MountError(result.diagnostic);
   assertCatalogVersion(result.spec, catalog);
   return result.spec;
 }
 
-export function assertCatalogVersion(spec: UISpec, catalog?: CatalogVersion): void {
+export function assertCatalogVersion(spec: UISpec, catalog?: RuntimeCatalog): void {
+  if (!!catalog?.components !== !!catalog?.actions) throw new MountError({
+    code: "INCOMPATIBLE_CATALOG", path: "catalog",
+    message: "A shared catalog requires both component and action contracts.",
+  });
   if (!acceptsCatalog(spec.catalogVersion, catalog)) throw new MountError({
     code: "INCOMPATIBLE_CATALOG", path: "catalogVersion", reference: spec.catalogVersion,
     message: `Unsupported catalog version "${spec.catalogVersion}".`,
@@ -526,7 +532,7 @@ function assertProps(node: UINode, component: ComponentContract, path: string, s
         code: "INVALID_PROP",
         path: `${path}.props.${name}`,
         reference: actual,
-        message: `Prop "${name}" of "${node.type}" expects ${contract.type}, received ${actual}.`,
+        message: propShapeMessage(name, node.type, contract.type, actual),
       });
     }
   }
@@ -601,7 +607,7 @@ function planBindings(
         code: "INVALID_BINDING",
         path: location,
         reference: route,
-        message: `Prop "${prop}" of "${node.type}" expects ${expected} from "${route}", received ${actual}.`,
+        message: propShapeMessage(prop, node.type, expected, actual, route),
       });
     }
     bindings.set(prop, binding);
@@ -748,7 +754,7 @@ export function editableBindingKey(plan: NodePlan<ComponentContract>, prop: stri
 
   if (!matchesProp(value, binding.contract, binding.strict)) {
     const actual = valueType(value);
-    throw new Error(`Prop "${prop}" of "${node.type}" expects ${binding.contract.type}, received ${actual}.`);
+    throw new Error(propShapeMessage(prop, node.type, binding.contract.type, actual));
   }
 
   return binding.source.key;
@@ -767,9 +773,7 @@ export function assertDataBindingValue(plan: NodePlan<ComponentContract>, prop: 
   const input = fieldValue(value, binding.source.fields);
   if (!matchesBinding(input, binding)) {
     const actual = valueType(input);
-    throw new Error(
-      `Prop "${prop}" of "${plan.node.type}" expects ${bindingInputType(binding)} from "${binding.route}", received ${actual}.`,
-    );
+    throw new Error(propShapeMessage(prop, plan.node.type, bindingInputType(binding), actual, binding.route));
   }
 }
 
@@ -878,13 +882,16 @@ export function checkActionResult(value: unknown, shape: Shape | undefined, path
   check(value);
 }
 
+function propShapeMessage(prop: string, component: string, expected: string, actual: string, route?: string) {
+  const subject = `Prop "${prop}" of "${component}"`;
+  const source = route ? ` from "${route}"` : "";
+  return expected === actual ? `${subject} does not match the declared ${expected} shape${source}.`
+    : `${subject} expects ${expected}${source}, received ${actual}.`;
+}
+
 function matchesProp(value: unknown, contract: PropContract, strict: boolean) {
   // Legacy renderer declarations check only the outer type.
-  const type = contract.type;
-  if (strict || (type === "array" && "items" in contract) || (type === "object" && "properties" in contract)) {
-    return matchesShape(value, contract);
-  }
-  return valueType(value) === type;
+  return strict ? matchesShape(value, contract) : valueType(value) === contract.type;
 }
 
 function matchesBinding(value: unknown, binding: Binding) {

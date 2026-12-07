@@ -4,7 +4,7 @@ import { Component, createContext, memo, useContext, useLayoutEffect, useRef, us
 import {
   ActionTracker, sharedStateKeys, replaceField, assertCatalogVersion, captureFocus, checkActionResult, createSources, editableBinding, keyedRecords, nodeIdentity, parseViewSpec,
   planTree, readSource, resolveAction, resolveProps, revisionState, sameView, snapshotValues, trackedActionSlots, validateRecord, validateScopeConstraints, validateStateBindings,
-  type ActionContext, type ActionPolicy, type Binding, type CatalogVersion, type ComponentContract, type NodePlan, type RuntimeCatalog,
+  type ActionContext, type ActionPolicy, type Binding, type ComponentContract, type NodePlan, type RuntimeCatalog,
 } from "@unfol/runtime/view-model";
 
 type Values = Record<string, unknown>;
@@ -41,7 +41,7 @@ export function defineReactComponent(definition: ReactComponentDefinition): Reac
   return definition;
 }
 
-function createView(input: unknown, initialState: Values | undefined, generation: number, catalog?: CatalogVersion) {
+function createView(input: unknown, initialState: Values | undefined, generation: number, catalog?: RuntimeCatalog) {
   const spec = parseViewSpec(input, catalog);
   const { state: initial } = createSources(spec, { state: initialState });
   const copyValues = spec.schemaVersion === "1.2" ? snapshotValues : (values: Values) => values;

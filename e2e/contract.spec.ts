@@ -38,6 +38,16 @@ for (const renderer of ["dom", "react"]) {
     await expect(page.locator("#view [role=status]")).toHaveText("success");
   });
 
+  test(`${renderer} checks data-bound field names that the Generator cannot know`, async ({ page }) => {
+    await page.goto(`${fixture}&dataFields`);
+    await expect(page.locator("#generator")).toHaveText("maintenance/1");
+    const readings = page.getByLabel("Inspection readings");
+    await expect(readings).toHaveText("pressure 18");
+    await page.getByRole("button", { name: "Patch readings" }).click();
+    await expect(page.getByRole("alert")).toHaveText("INVALID_PROP root.bind.fields");
+    await expect(readings).toHaveText("pressure 18");
+  });
+
   test(`${renderer} rejects an invalid row before updating its siblings`, async ({ page }) => {
     await page.goto(`${fixture}&repeat`);
     const readings = page.getByLabel("Inspection readings");

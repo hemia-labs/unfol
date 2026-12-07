@@ -48,12 +48,13 @@ const input: UISpec = {
 
 const inspectionShape = {
   equipment: { type: "string" },
+  fields: { type: "array", items: { type: "string" } },
   readings: { type: "array", items: { type: "object", properties: {
     pressure: { type: "number" }, temperature: { type: "number" },
   } } },
 } as const;
 function inspection(equipment: string, pressure: number) {
-  return { equipment, readings: [{ pressure, temperature: 23 }] };
+  return { equipment, fields: ["pressure"], readings: [{ pressure, temperature: 23 }] };
 }
 const inspectionData = inspection("pump-42", 18);
 const repeated = mode.has("repeat");
@@ -81,6 +82,10 @@ function report(error: unknown) {
 // A deterministic provider keeps the fixture independent of a model and still
 // exercises the Generator entry point used by hosts.
 const proposal = structuredClone(input);
+if (mode.has("dataFields")) {
+  delete proposal.root.props!.fields;
+  proposal.root.bind!.fields = "data.fields";
+}
 if (mode.has("badField")) proposal.root.props!.fields = ["speed"];
 if (mode.has("badEvent")) proposal.root.on!.approve!.action = "maintenance.discardInspection";
 if (mode.has("badArgument")) proposal.root.on!.approve!.args!.equipment!.from = "data.readings";
@@ -103,6 +108,7 @@ const actions = {
 };
 
 function patchedData() {
+  if (mode.has("dataFields")) return { ...inspectionData, fields: ["speed"] };
   if (repeated) return { inspections: [inspection("pump-42", 21), { equipment: "pump-43", readings: [{ temperature: 24 }] }] };
   return mode.has("badPatch") ? { equipment: "pump-42", readings: [{ temperature: 24 }] }
     : { equipment: "pump-43", readings: [{ pressure: 19, temperature: 24 }] };
