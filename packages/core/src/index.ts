@@ -282,11 +282,13 @@ function isPromise(value: unknown): value is Promise<unknown> {
   }
 }
 
-function suppressRejection(value: unknown): void {
+function suppressRejection(value: Promise<unknown>): void {
   try {
-    void Promise.resolve(value).catch(() => {});
+    // Subscribe with the native method. `Promise.resolve` can read an own
+    // `then` getter; if that access throws, the original rejection is lost.
+    void Promise.prototype.then.call(value, undefined, () => {});
   } catch {
-    // A thenable can also throw while its `then` method is read.
+    // A tag-only thenable has no promise slots and no pending rejection.
   }
 }
 

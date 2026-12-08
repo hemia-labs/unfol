@@ -186,6 +186,68 @@ describe("migrateSpec", () => {
     }
   });
 
+  it("consumes a rejected promise whose own then getter throws", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      let reads = 0;
+      const promise = Promise.reject(new Error("late local failure"));
+      Object.defineProperty(promise, "then", {
+        configurable: true,
+        get() { reads += 1; throw new Error("then getter"); },
+      });
+      const result = migrateSpec(saved, {
+        to: "1.2",
+        migrations: [{
+          from: "1.1", to: "1.2",
+          migrate: (() => promise) as unknown as SpecMigration["migrate"],
+        }],
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        diagnostic: { code: "MIGRATION_FAILED", message: expect.stringContaining("synchronously") },
+      });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(reads).toBe(0);
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("consumes a rejected cross-realm subclass whose then getter throws", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      const probe = runInNewContext(`
+        class LatePromise extends Promise {}
+        let reads = 0;
+        const promise = new LatePromise((resolve, reject) => reject(new Error("late external failure")));
+        Object.defineProperty(promise, "then", {
+          configurable: true,
+          get() { reads += 1; throw new Error("then getter"); },
+        });
+        ({ promise, reads: () => reads });
+      `);
+      const result = migrateSpec(saved, {
+        to: "1.2",
+        migrations: [{
+          from: "1.1", to: "1.2",
+          migrate: (() => probe.promise) as unknown as SpecMigration["migrate"],
+        }],
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        diagnostic: { code: "MIGRATION_FAILED", message: expect.stringContaining("synchronously") },
+      });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(probe.reads()).toBe(0);
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
   it("does not execute a then getter while rejecting an invalid migration result", () => {
     let reads = 0;
     const output = {
