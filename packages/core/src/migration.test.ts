@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { migrateSpec, type DiagnosticCode, type SpecMigration } from "./index";
 
@@ -145,6 +146,33 @@ describe("migrateSpec", () => {
           from: "1.1",
           to: "1.2",
           migrate: (() => Promise.reject(new Error("late failure"))) as unknown as SpecMigration["migrate"],
+        }],
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        diagnostic: { code: "MIGRATION_FAILED", message: expect.stringContaining("synchronously") },
+      });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
+  it("suppresses a rejected Promise subclass created in another realm", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      const crossRealm = runInNewContext(`
+        class LatePromise extends Promise {}
+        new LatePromise((resolve, reject) => reject(new Error("late cross-realm failure")));
+      `);
+      const result = migrateSpec(saved, {
+        to: "1.2",
+        migrations: [{
+          from: "1.1",
+          to: "1.2",
+          migrate: (() => crossRealm) as unknown as SpecMigration["migrate"],
         }],
       });
       expect(result).toMatchObject({

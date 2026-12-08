@@ -264,13 +264,19 @@ function declaredVersion(value: unknown): unknown {
 
 function isPromise(value: unknown): value is Promise<unknown> {
   // Avoid reading a host-provided `then` getter. Native promises expose the
-  // brand as a data descriptor, including promises from another realm.
+  // brand as a data descriptor on their prototype chain, including subclasses
+  // and promises created in another realm.
+  if (typeof value !== "object" || value === null) return false;
   try {
     if (value instanceof Promise) return true;
-    if (typeof value !== "object" || value === null) return false;
-    const prototype = Object.getPrototypeOf(value);
-    const tag = prototype && Object.getOwnPropertyDescriptor(prototype, Symbol.toStringTag);
-    return tag?.value === "Promise";
+    const seen = new Set<object>();
+    for (let prototype: object | null = Object.getPrototypeOf(value); prototype && !seen.has(prototype);
+      prototype = Object.getPrototypeOf(prototype)) {
+      seen.add(prototype);
+      const tag = Object.getOwnPropertyDescriptor(prototype, Symbol.toStringTag);
+      if (tag?.value === "Promise") return true;
+    }
+    return false;
   } catch {
     return false;
   }
