@@ -1,31 +1,10 @@
 import { mapChildren } from "./state-graph";
-import { isPlainObject } from "@unfol/core";
+import { isPlainObject, snapshotState } from "@unfol/core";
 
 type Values = Record<string, unknown>;
 
-// Inspect the clone, where collection types are local and accessors have already been resolved.
-function assertPrivateMemory(value: unknown, seen: WeakSet<object>): void {
-  if (value === null || typeof value !== "object" || seen.has(value)) return;
-  seen.add(value);
-  if (typeof WebAssembly !== "undefined" && value instanceof WebAssembly.Memory) return assertPrivateMemory(value.buffer, seen);
-  if (ArrayBuffer.isView(value)) return assertPrivateMemory(value.buffer, seen);
-  if (Object.prototype.toString.call(value) === "[object SharedArrayBuffer]") {
-    throw new TypeError("Unfol: shared memory cannot be used in a schema 1.2 snapshot.");
-  }
-  if (value instanceof Map) {
-    for (const [key, item] of value) { assertPrivateMemory(key, seen); assertPrivateMemory(item, seen); }
-  } else if (value instanceof Set) {
-    for (const item of value) assertPrivateMemory(item, seen);
-  } else {
-    if (value instanceof Error) assertPrivateMemory(value.cause, seen);
-    for (const item of Object.values(value)) assertPrivateMemory(item, seen);
-  }
-}
-
 export function snapshot<T>(value: T): T {
-  const copy = structuredClone(value);
-  assertPrivateMemory(copy, new WeakSet());
-  return copy;
+  return snapshotState(value);
 }
 
 type BinaryValue = {

@@ -1,9 +1,10 @@
 import {
-  acceptsCatalog, allowsEventAction, bindingPath, catalogEntry as own, fieldValue, matchesShape,
-  missingRequiredProp, recordsHaveFields, validateSpec, type BindingPath, type Catalog, type FieldConstraint, type Shape, type UINode, type UISpec,
+  acceptsCatalog, allowsEventAction, bindingPath, catalogEntry as own, fieldValue, matchesShape, migrateSpec,
+  missingRequiredProp, recordsHaveFields, snapshotState, SUPPORTED_SCHEMA_VERSION, validateSpec,
+  type BindingPath, type Catalog, type MigrationDiagnosticCode, type FieldConstraint, type Shape, type SpecMigration, type UINode, type UISpec,
 } from "@unfol/core";
 
-export type { ActionContract, Catalog, ComponentContract, PropContract, Shape } from "@unfol/core";
+export type { ActionContract, Catalog, ComponentContract, MigrationDiagnosticCode, PropContract, Shape, SpecMigration } from "@unfol/core";
 
 export type GenerateRequest = {
   prompt: string;
@@ -98,8 +99,24 @@ function validFields(
   return recordsHaveFields(columns, rows);
 }
 
-function checkSpec(spec: UISpec, { catalog, dataShape }: Pick<GenerateRequest, "catalog" | "dataShape">): string | undefined {
+export type SavedViewRequest = Pick<GenerateRequest, "catalog" | "dataShape"> & {
+  /** The same initial state the host will pass when mounting the view. */
+  state?: Record<string, unknown>;
+};
+
+function checkSpec(spec: UISpec, { catalog, dataShape, state: restored }: SavedViewRequest): string | undefined {
   const nodes: UINode[] = [];
+  // Runtime validation merges host state after parsing the saved spec, then
+  // snapshots it with the rules for that schema version.
+  let state = spec.state;
+  if (restored) {
+    try {
+      const merged = { ...spec.state, ...restored };
+      state = spec.schemaVersion === "1.2" ? snapshotState(merged) : structuredClone(merged);
+    } catch (error) {
+      return `state: ${error instanceof Error ? error.message : "the restored state cannot be cloned"}`;
+    }
+  }
 
   function checkNode(node: UINode, path: string, state: UISpec["state"], data: GenerateRequest["dataShape"], inRecord = false): string | undefined {
     const component = own(catalog.components, node.type);
@@ -162,7 +179,7 @@ function checkSpec(spec: UISpec, { catalog, dataShape }: Pick<GenerateRequest, "
     }
   }
 
-  const problem = checkNode(spec.root, "root", spec.state, dataShape);
+  const problem = checkNode(spec.root, "root", state, dataShape);
   if (problem) return problem;
   for (const required of catalog.required ?? []) {
     if (!nodes.some((node) => hasFields(node, required))) return `Missing required component or links: ${required.type}.`;
@@ -170,7 +187,7 @@ function checkSpec(spec: UISpec, { catalog, dataShape }: Pick<GenerateRequest, "
 }
 
 /** Revalidate a stored view against the host's current catalog without a provider. */
-export function validateSavedView(input: unknown, request: Pick<GenerateRequest, "catalog" | "dataShape">): GenerateResult {
+export function validateSavedView(input: unknown, request: SavedViewRequest): GenerateResult {
   const result = validateSpec(input);
   if (!result.ok) {
     const { path, message } = result.diagnostic;
@@ -181,6 +198,72 @@ export function validateSavedView(input: unknown, request: Pick<GenerateRequest,
   }
   const problem = checkSpec(result.spec, request);
   return problem ? { ok: false, code: "INVALID_SPEC", message: problem } : result;
+}
+
+export type OpenSavedToolRequest = SavedViewRequest & {
+  /** Explicit upgrades applied before validating each stored version. */
+  migrations?: readonly SpecMigration[];
+};
+
+export type SavedToolAttempt = {
+  /** Zero-based position in the supplied list, newest first. */
+  version: number;
+  code: MigrationDiagnosticCode | "MISSING_CAPABILITY";
+  message: string;
+};
+
+export type OpenSavedToolResult =
+  | {
+    ok: true;
+    spec: UISpec;
+    /** Position of the accepted version in the supplied list. */
+    version: number;
+    /** True when a version older than the newest one was needed. */
+    recovered: boolean;
+    /** Schema upgrades applied to the accepted version. */
+    applied: readonly string[];
+    /** Newer versions skipped before this one, with their diagnostics. */
+    attempts: readonly SavedToolAttempt[];
+  }
+  | { ok: false; code: "INCOMPATIBLE_SAVED_TOOL"; message: string; attempts: readonly SavedToolAttempt[] };
+
+/**
+ * Finds the newest stored version that can open with today's catalog.
+ * `versions` is ordered newest first. This is a pure host operation: it never
+ * dispatches an action or replays business work.
+ */
+export function openSavedTool(versions: readonly unknown[], request: OpenSavedToolRequest): OpenSavedToolResult {
+  if (!Array.isArray(versions) || versions.length === 0) {
+    return {
+      ok: false, code: "INCOMPATIBLE_SAVED_TOOL",
+      message: "A saved tool needs at least one stored version.", attempts: [],
+    };
+  }
+
+  const attempts: SavedToolAttempt[] = [];
+  for (let version = 0; version < versions.length; version += 1) {
+    const migrated = migrateSpec(versions[version], { to: SUPPORTED_SCHEMA_VERSION, migrations: request.migrations });
+    if (!migrated.ok) {
+      const { path, message, code } = migrated.diagnostic;
+      attempts.push({ version, code, message: path ? `${path}: ${message}` : message });
+      continue;
+    }
+    const result = validateSavedView(migrated.spec, request);
+    if (!result.ok) {
+      const code = result.code === "MISSING_CAPABILITY" ? "MISSING_CAPABILITY" : "INVALID_SPEC";
+      attempts.push({ version, code, message: result.message });
+      continue;
+    }
+    return {
+      ok: true, spec: result.spec, version, recovered: version > 0, applied: migrated.applied, attempts,
+    };
+  }
+
+  return {
+    ok: false, code: "INCOMPATIBLE_SAVED_TOOL",
+    message: `No saved version is compatible with the current catalog (${versions.length} checked).`,
+    attempts,
+  };
 }
 
 /** A provider adapter supplies the model output; all model output is validated here. */
@@ -226,7 +309,7 @@ export function createGenerator(complete: (request: GenerateRequest) => Promise<
       return { ok: false, code: "INVALID_SPEC", message: "The model response could not be read." };
     }
 
-    const result = validateSavedView(proposed, request);
+    const result = validateSavedView(proposed, { catalog: request.catalog, dataShape: request.dataShape });
     if (!result.ok) return result;
     if (result.spec.schemaVersion !== request.schemaVersion) {
       return { ok: false, code: "INVALID_SPEC", message: "The spec uses a different schema version." };

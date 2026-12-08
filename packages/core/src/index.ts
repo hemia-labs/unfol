@@ -6,6 +6,7 @@ export { allowsEventAction, catalogEntry, matchesShape, recordsHaveFields,
 } from "./catalog";
 
 export { bindingPath, fieldTarget, fieldValue, replaceField, type BindingPath } from "./bindings";
+export { snapshotState } from "./snapshot";
 
 export const SUPPORTED_SCHEMA_VERSION = "1.2";
 
@@ -62,9 +63,28 @@ export type Diagnostic = {
   message: string;
 };
 
+export type MigrationDiagnosticCode = DiagnosticCode | "MIGRATION_REQUIRED" | "MIGRATION_FAILED";
+
+export type MigrationDiagnostic = Omit<Diagnostic, "code"> & { code: MigrationDiagnosticCode };
+
 export type ValidateResult =
   | { ok: true; spec: UISpec }
   | { ok: false; diagnostic: Diagnostic };
+
+/** One explicit, host-owned upgrade step between saved schema versions. */
+export type SpecMigration = {
+  from: string;
+  to: string;
+  /**
+   * Return the migrated spec synchronously. The result must declare `to` as
+   * its `schemaVersion`. Each call receives a deep copy of the saved version.
+   */
+  migrate(spec: UISpec): UISpec;
+};
+
+export type MigrationResult =
+  | { ok: true; spec: UISpec; applied: readonly string[] }
+  | { ok: false; diagnostic: MigrationDiagnostic };
 
 export function missingRequiredProp(node: UINode, declared?: Readonly<Record<string, { required?: boolean }>>): string | undefined {
   for (const [name, contract] of Object.entries(declared ?? {})) {
@@ -160,6 +180,124 @@ function validateDocument(input: object): ValidateResult {
     if (duplicate) return fail(duplicate, undefined, "Sibling node IDs must be unique.");
   }
   return { ok: true, spec: result.output };
+}
+
+/**
+ * Applies explicit host migrations until the saved spec reaches `to`.
+ * Migrations run synchronously and are selected by their declared `from`.
+ */
+export function migrateSpec(input: unknown, options: {
+  to: string;
+  migrations?: readonly SpecMigration[];
+}): MigrationResult {
+  const saved = validateSpec(input);
+  if (!saved.ok) return saved;
+  if (options.to !== "1.0" && options.to !== "1.1" && options.to !== SUPPORTED_SCHEMA_VERSION) {
+    return migrationFailure("UNSUPPORTED_SCHEMA_VERSION", "schemaVersion", options.to,
+      `Unsupported target schemaVersion "${options.to}".`);
+  }
+
+  let spec = saved.spec;
+  const applied: string[] = [];
+  // Each supported version can appear once, so a migration loop is a host error.
+  const visited = new Set([spec.schemaVersion]);
+  while (spec.schemaVersion !== options.to) {
+    const from = spec.schemaVersion;
+    const step = options.migrations?.find(migration => migration.from === from);
+    if (!step) {
+      return migrationFailure("MIGRATION_REQUIRED", "schemaVersion", from,
+        `No migration from schemaVersion "${from}" to "${options.to}".`);
+    }
+    if (step.to === from || visited.has(step.to)) {
+      return migrationFailure("MIGRATION_FAILED", "schemaVersion", `${from}->${step.to}`,
+        `Migration from schemaVersion "${from}" to "${step.to}" is circular.`);
+    }
+
+    const reference = `${from}->${step.to}`;
+    let output: UISpec;
+    try {
+      // A failed migration must not leak edits into the stored version or a
+      // sibling version that shares nested values with it.
+      output = step.migrate(structuredClone(spec));
+    } catch (error) {
+      return migrationFailure("MIGRATION_FAILED", "schemaVersion", reference,
+        `Migration ${reference} failed: ${errorText(error)}.`);
+    }
+    if (isPromise(output)) {
+      // An async migration is a host error. Consume the rejection so it cannot
+      // terminate the process after the caller has already opened a fallback.
+      suppressRejection(output);
+      return migrationFailure("MIGRATION_FAILED", "schemaVersion", reference,
+        `Migration ${reference} must return the migrated spec synchronously.`);
+    }
+    const version = declaredVersion(output);
+    if (version !== step.to) {
+      return migrationFailure("MIGRATION_FAILED", "schemaVersion", reference,
+        `Migration ${reference} returned ${version === undefined ? "no schemaVersion" : typeof version === "string" ? `schemaVersion "${version}"` : "a non-string schemaVersion"} instead of "${step.to}".`);
+    }
+
+    const next = validateSpec(output);
+    if (!next.ok) {
+      const location = next.diagnostic.path ? `${next.diagnostic.path}: ` : "";
+      return migrationFailure("MIGRATION_FAILED", next.diagnostic.path, reference,
+        `Migration ${reference} produced an invalid spec: ${location}${next.diagnostic.message}`);
+    }
+    visited.add(step.to);
+    applied.push(reference);
+    spec = next.spec;
+  }
+  return { ok: true, spec, applied };
+}
+
+function migrationFailure(code: MigrationDiagnosticCode, path: string, reference: string, message: string): MigrationResult {
+  return { ok: false, diagnostic: { code, path, reference, message } };
+}
+
+function declaredVersion(value: unknown): unknown {
+  if (typeof value !== "object" || value === null) return undefined;
+  try {
+    return Object.getOwnPropertyDescriptor(value, "schemaVersion")?.value;
+  } catch {
+    return undefined;
+  }
+}
+
+function isPromise(value: unknown): value is Promise<unknown> {
+  // Avoid reading a host-provided `then` getter. Native promises expose the
+  // brand as a data descriptor on their prototype chain, including subclasses
+  // and promises created in another realm.
+  if (typeof value !== "object" || value === null) return false;
+  try {
+    if (value instanceof Promise) return true;
+    const seen = new Set<object>();
+    for (let prototype: object | null = Object.getPrototypeOf(value); prototype && !seen.has(prototype);
+      prototype = Object.getPrototypeOf(prototype)) {
+      seen.add(prototype);
+      const tag = Object.getOwnPropertyDescriptor(prototype, Symbol.toStringTag);
+      if (tag?.value === "Promise") return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function suppressRejection(value: Promise<unknown>): void {
+  try {
+    // Subscribe with the native method. `Promise.resolve` can read an own
+    // `then` getter; if that access throws, the original rejection is lost.
+    void Promise.prototype.then.call(value, undefined, () => {});
+  } catch {
+    // A tag-only thenable has no promise slots and no pending rejection.
+  }
+}
+
+function errorText(error: unknown): string {
+  try {
+    return error instanceof Error ? error.message : String(error);
+  } catch {
+    return "unknown error";
+  }
 }
 
 function duplicateNodeId(node: UINode, path: string): string | undefined {
