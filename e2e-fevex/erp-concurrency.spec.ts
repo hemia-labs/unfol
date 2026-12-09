@@ -226,7 +226,8 @@ test("resumes the remaining orders after permission is restored during confirmat
 
   const owner = JSON.stringify(["demo", "demo-user"]);
   const quotedOwner = owner.replaceAll("'", "''");
-  execErp(`CREATE TRIGGER block_after_first_write AFTER INSERT ON committed_requests
+  const trigger = `block_after_first_write_${crypto.randomUUID().replaceAll("-", "")}`;
+  execErp(`CREATE TRIGGER ${trigger} AFTER INSERT ON committed_requests
     BEGIN INSERT OR IGNORE INTO blocked_erp_operators(owner) VALUES ('${quotedOwner}'); END;`);
   try {
     const decisionUrl = `${reviews}/${reviewId}/decision`;
@@ -243,7 +244,7 @@ test("resumes the remaining orders after permission is restored during confirmat
     await expect(page.getByLabel(`Responsable de ${first.orderId}`, { exact: true }))
       .toHaveValue(choices.get(first.orderId)!);
 
-    execErp("DROP TRIGGER block_after_first_write");
+    execErp(`DROP TRIGGER ${trigger}`);
     execErp("DELETE FROM blocked_erp_operators WHERE owner = ?", owner);
     const retryDecision = page.waitForResponse((response) =>
       response.url() === decisionUrl && response.request().method() === "POST");
@@ -263,7 +264,7 @@ test("resumes the remaining orders after permission is restored during confirmat
       }));
     }
   } finally {
-    execErp("DROP TRIGGER IF EXISTS block_after_first_write");
+    execErp(`DROP TRIGGER IF EXISTS ${trigger}`);
     execErp("DELETE FROM blocked_erp_operators WHERE owner = ?", owner);
   }
 });
