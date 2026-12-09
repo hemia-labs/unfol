@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, cpus, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
@@ -8,23 +8,33 @@ import { chromium } from "@playwright/test";
 
 import { benchmarkKeyedForms } from "./keyed-forms.ts";
 
-const sizes = [100, 1_000];
+const flatBudgets = [
+  { nodes: 100, mount: 4, update: 1 },
+  { nodes: 1_000, mount: 24, update: 4 },
+];
 const warmups = 5;
 const samples = 30;
 const updatesPerSample = 11;
 const root = fileURLToPath(new URL("../", import.meta.url));
 const output = mkdtempSync(join(tmpdir(), "unfol-runtime-benchmark-"));
 
-function percentile95(values: number[]) {
-  return [...values].sort((a, b) => a - b)[Math.ceil(values.length * 0.95) - 1]!;
+const violations: string[] = [];
+
+function budget(label: string, value: number, limit: number, unit: string) {
+  const format = (amount: number) => unit === "ms" ? amount.toFixed(3) : String(amount);
+  if (!Number.isFinite(value) || value > limit) {
+    violations.push(`${label}: ${format(value)} ${unit} exceeds ${limit} ${unit}`);
+  }
+  return `${format(value)} | ${limit}`;
 }
 
-function timings(values: number[]) {
+function timing(label: string, values: number[], limit: number) {
+  if (!values.length) throw new Error(`No measurements for ${label}.`);
   const sorted = [...values].sort((a, b) => a - b);
   const middle = Math.floor(sorted.length / 2);
   const median = sorted.length % 2 === 0 ? (sorted[middle - 1]! + sorted[middle]!) / 2 : sorted[middle]!;
   const p95 = sorted[Math.ceil(sorted.length * 0.95) - 1]!;
-  return [median, p95].map((value) => value.toFixed(3)).join(" | ");
+  return `| ${label} | ${median.toFixed(3)} | ${budget(label, p95, limit, "ms")} |`;
 }
 
 try {
@@ -41,7 +51,8 @@ try {
     await page.setContent("<main></main>");
     const rows: string[] = [];
 
-    for (const nodes of sizes) {
+    for (const limits of flatBudgets) {
+      const { nodes } = limits;
       const result = await page.evaluate(async ({ source, nodes, warmups, samples, updatesPerSample }) => {
         const moduleUrl = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
         try {
@@ -101,7 +112,10 @@ try {
           URL.revokeObjectURL(moduleUrl);
         }
       }, { source: bundle.toString("utf8"), nodes, warmups, samples, updatesPerSample });
-      rows.push(`| ${nodes} | ${timings(result.mount)} | ${timings(result.update)} |`);
+      rows.push(
+        timing(`Mount ${nodes} flat nodes`, result.mount, limits.mount),
+        timing(`Update ${nodes} flat nodes`, result.update, limits.update),
+      );
     }
 
     const cdp = await page.context().newCDPSession(page);
@@ -109,37 +123,44 @@ try {
       await cdp.send("HeapProfiler.collectGarbage");
       return (await cdp.send("Runtime.getHeapUsage")).usedSize;
     }
-    const before = await heapBytes();
+    await page.exposeFunction("benchmarkHeapBytes", heapBytes);
     const forms = await page.evaluate(benchmarkKeyedForms, { source: bundle.toString("utf8"), warmups, samples });
-    const retained = (await heapBytes()) - before;
+    const { metrics, work, heap } = forms;
     const report = [
       "### Unfol runtime benchmark",
       "",
-      `Minified browser bundle with core and validation dependencies — **${gzipBytes} bytes gzip** (${bundle.length} bytes uncompressed).`,
+      `Chromium ${browser.version()}, Node ${process.version}, ${process.platform}/${process.arch}, ${cpus()[0]?.model ?? "unknown CPU"} (${availableParallelism()} available CPUs).`,
+      `${warmups} warmup cycles and ${samples} measured cycles per scenario. Flat updates use means of ${updatesPerSample} calls. Keyed draft edits use ${forms.editsPerCycle} individually measured input events per cycle.`,
       "",
-      `Chromium ${browser.version()} on ${process.platform}/${process.arch}. ${warmups} warmups and ${samples} samples per size. Update timings are per call, averaged over batches of ${updatesPerSample}.`,
+      `Each keyed cycle mounts two independent ${forms.rowsPerView}-row forms, edits and patches one row, reorders the list, saves the moved row, and unmounts both views.`,
       "",
-      "| Nodes | Mount median (ms) | Mount p95 (ms) | Update median (ms) | Update p95 (ms) |",
-      "| ---: | ---: | ---: | ---: | ---: |",
+      "| Operation | Median (ms) | p95 (ms) | p95 budget (ms) |",
+      "| --- | ---: | ---: | ---: |",
       ...rows,
-      "",
-      "Two independent views with 1,000 keyed inputs each. Draft edits are averaged over 50 input events per sample.",
-      "",
-      "| Operation | Median (ms) | p95 (ms) |",
-      "| --- | ---: | ---: |",
-      `| Edit one draft | ${timings(forms.edit)} |`,
-      `| Patch one record | ${timings(forms.patch)} |`,
+      timing("Mount two keyed forms", metrics.mount, 200),
+      timing("Edit one draft", metrics.edit, 4),
+      timing("Patch one record", metrics.patch, 16),
+      timing("Reverse the keyed list", metrics.reorder, 80),
+      timing("Save the edited row", metrics.save, 4),
+      timing("Unmount two keyed forms", metrics.unmount, 60),
       ...forms.mountDrafts.map(({ count, nested, times }) =>
-        `| Mount and restore ${count} ${nested ? "nested" : "top-level"} fields | ${timings(times)} |`),
+        timing(`Mount and restore ${count} ${nested ? "nested" : "top-level"} fields`, times, count === 1_000 ? 60 : 120)),
       "",
-      `JS heap change after unmount and garbage collection: ${retained} bytes.`,
+      "| Metric | Observed | Budget |",
+      "| --- | ---: | ---: |",
+      `| Minified runtime bundle with core (gzip bytes) | ${budget("Runtime gzip", gzipBytes, 20 * 1024, "bytes")} |`,
+      `| JS heap added by two mounted forms after GC (bytes) | ${budget("Mounted JS heap", heap.mounted, 40 * 1024 ** 2, "bytes")} |`,
+      `| JS heap retained after teardown and GC (bytes) | ${budget("Retained JS heap", heap.retained, 2 * 1024 ** 2, "bytes")} |`,
+      `| Max field updates per edit | ${budget("Edit field updates", work.edit, 1, "updates")} |`,
+      `| Max field updates per patch | ${budget("Patch field updates", work.patch, 1, "updates")} |`,
+      `| Max field updates per reorder | ${budget("Reorder field updates", work.reorder, 0, "updates")} |`,
+      `| Max field updates per save | ${budget("Save field updates", work.save, 0, "updates")} |`,
       "",
+      ...(violations.length ? ["**Runtime budgets exceeded**", ...violations.map(message => `- ${message}`), ""] : []),
     ].join("\n");
     console.log(report);
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, report + "\n");
-    if (gzipBytes > 20 * 1024 || percentile95(forms.edit) > 16 || percentile95(forms.patch) > 16) {
-      throw new Error("Runtime budget exceeded (20 KiB gzip or 16 ms p95 for a single-row edit or patch).");
-    }
+    if (violations.length) throw new Error(`Runtime budgets exceeded:\n${violations.join("\n")}`);
   } finally {
     await browser.close();
   }
