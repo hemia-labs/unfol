@@ -2,7 +2,7 @@ import { createGenerator, type Catalog } from "@unfol/generator";
 import { UnfolView, type ReactComponentDefinition } from "@unfol/react";
 import { createReactLayoutComponents } from "@unfol/react/layout";
 import { createUnfol, type ComponentDefinition, type UINode, type UISpec } from "@unfol/runtime";
-import { createLayoutComponents, inspectLayout, layoutContracts } from "@unfol/runtime/layout";
+import { createLayoutComponents, inspectLayout, layoutContracts, layoutGuidance } from "@unfol/runtime/layout";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 
@@ -35,6 +35,7 @@ const catalog = {
     },
   },
   actions: {},
+  composition: layoutGuidance,
 } as const satisfies Catalog;
 
 const picker: UINode = { type: "Picker", id: "picker", bind: { fields: "state.fields" } };
@@ -44,7 +45,7 @@ const metrics: UINode[] = ["Readings · 2", "Available fields · 3"].map((label,
 const comparison: UINode = { type: "Comparison", id: "comparison", bind: { fields: "state.fields", rows: "data.rows" } };
 const spec: UISpec = {
   schemaVersion: "1.2", id: "observations", state: { fields: ["alpha", "beta"] },
-  root: { type: "Stack", id: "stack", children: [
+  root: { type: "Section", id: "observations-section", props: { title: "Compare observations" }, children: [
     picker, { type: "Grid", id: "summary", children: metrics }, comparison,
   ] },
 };
@@ -165,11 +166,14 @@ const reactComponents = {
 function mount(proposal: UISpec) {
   if (mode.has("react")) {
     const root = createRoot(target);
-    flushSync(() => root.render(<UnfolView catalog={catalog} components={reactComponents} data={data} spec={proposal} />));
-    return () => root.unmount();
+    function update(next: UISpec) {
+      flushSync(() => root.render(<UnfolView catalog={catalog} components={reactComponents} data={data} spec={next} />));
+    }
+    update(proposal);
+    return { update, unmount: () => root.unmount() };
   }
   const view = createUnfol({ catalog, components: domComponents }).mount(target, proposal, { data });
-  return () => view.unmount();
+  return { update: view.updateSpec, unmount: () => view.unmount() };
 }
 
 const draft: UISpec = mode.has("repair") ? { ...spec, root: {
@@ -184,7 +188,7 @@ const generate = createGenerator(async (_, repair) => {
   return spec;
 }, {
   inspectLayout(proposal) {
-    const unmount = mount(proposal);
+    const { unmount } = mount(proposal);
     const element = target.querySelector<HTMLElement>(".comparison")!;
     try {
       return ["720px", "320px"].flatMap(inlineSize => {
@@ -199,5 +203,9 @@ const generate = createGenerator(async (_, repair) => {
 });
 const result = await generate({ prompt: "Compare the Alpha and Beta readings", schemaVersion: "1.2", catalog, dataShape });
 if (!result.ok) throw new Error(result.message);
-mount(result.spec);
+const { update } = mount(result.spec);
+document.addEventListener("retitle", () => update({
+  ...result.spec,
+  root: { ...result.spec.root, props: { title: "Selected observations" } },
+}));
 report.textContent = String(completions);

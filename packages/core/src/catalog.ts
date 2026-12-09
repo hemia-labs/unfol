@@ -36,6 +36,8 @@ export type ActionContract = {
 export type Catalog = CatalogVersion & {
   components: Record<string, ComponentContract>;
   actions: Record<string, ActionContract>;
+  /** Host guidance for arranging components. Provider adapters receive it with the catalog. */
+  composition?: readonly string[];
   /** Nodes or links the host requires when generating or revalidating a saved view. */
   required?: readonly UINode[];
 };

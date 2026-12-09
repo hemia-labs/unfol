@@ -1,7 +1,7 @@
 import { layoutContracts, type LayoutDiagnostic } from "@unfol/core";
 import type { ComponentDefinition } from "./index";
 
-export { layoutContracts } from "@unfol/core";
+export { layoutContracts, layoutGuidance } from "@unfol/core";
 
 export type LayoutOptions = {
   /** CSS length from the host design system. */
@@ -20,7 +20,7 @@ export function createLayoutStyles({ minItemWidth = "12rem", gap = "1rem" }: Lay
 
 export function createLayoutComponents(options?: LayoutOptions) {
   const styles = createLayoutStyles(options);
-  function component(name: keyof typeof layoutContracts): ComponentDefinition {
+  function component(name: keyof typeof styles): ComponentDefinition {
     return {
       ...layoutContracts[name],
       mount() {
@@ -30,7 +30,24 @@ export function createLayoutComponents(options?: LayoutOptions) {
       },
     };
   }
-  return { Stack: component("Stack"), Grid: component("Grid") };
+  const Section: ComponentDefinition = {
+    ...layoutContracts.Section,
+    mount({ props }) {
+      const element = document.createElement("section");
+      const heading = document.createElement("h2");
+      heading.style.margin = "0";
+      Object.assign(element.style, styles.Stack);
+      element.append(heading);
+      function update(next: Record<string, unknown>) {
+        const title = String(next.title);
+        heading.textContent = title;
+        element.setAttribute("aria-label", title);
+      }
+      update(props);
+      return { element, update };
+    },
+  };
+  return { Stack: component("Stack"), Grid: component("Grid"), Section };
 }
 
 export type LayoutTarget = {

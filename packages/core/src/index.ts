@@ -5,7 +5,7 @@ export { allowsEventAction, catalogEntry, matchesShape, recordsHaveFields,
   type ActionContract, type Catalog, type CatalogVersion, type ComponentContract, type FieldConstraint, type PropContract, type Shape,
 } from "./catalog";
 
-export { layoutContracts, type LayoutDiagnostic } from "./layout";
+export { layoutContracts, layoutGuidance, type LayoutDiagnostic } from "./layout";
 export { bindingPath, fieldTarget, fieldValue, replaceField, type BindingPath } from "./bindings";
 export { snapshotState } from "./snapshot";
 

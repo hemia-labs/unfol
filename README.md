@@ -287,17 +287,28 @@ Add `layoutContracts` from `@unfol/core` to `catalog.components` and register
 the matching implementations from `createLayoutComponents()` in
 `@unfol/runtime/layout` or `createReactLayoutComponents()` in `@unfol/react/layout`.
 Both factories accept the host's CSS lengths for `gap` and `minItemWidth`.
-Use `Stack` for full-width rows in reading order and nest a `Grid` for related
-compact items. The browser fits the columns to the container while the view
-keeps its component instances and state.
+Use `Section` with a short `title` to group the controls and content for one
+task. It renders a named region with a visible level-two heading and a
+full-width row for each child. Use `Stack` for reading order without a heading
+and `Grid` for compact peers. The browser fits the columns to the container
+while the view keeps its component instances and state.
 
-Component contracts can include `description` and `layout` guidance for the
-model. For example, declare a comparison component with
+### Guide the model with the catalog
+
+Pass the serialized catalog to your provider. Include `layoutGuidance` from
+`@unfol/core` in `catalog.composition` when you register the layout components,
+and append the host's own rules where needed. Use a component's `description`
+to explain when to choose it, which data it expects, and which controls or
+actions belong with it. Mark full-width content and describe only the
+variants the host implements. For example, a comparison can declare
 `layout: { preferredWidth: "full", variants: { compact: "Uses tighter spacing in narrow containers." } }`.
-The host's component implements its variants and can use CSS container queries
-to choose one. An array prop such as `fields` can bind to `state.fields` across a
-multi-select and its comparison. Use the existing field constraint when each
-selected field must exist in the bound records.
+The host can apply the compact variant with CSS container queries.
+
+| User task | Composition | Catalog and data to expose |
+| --- | --- | --- |
+| Compare | Put the controls and a single full-width comparison in one section. | A comparison of shared records and an array of selectable fields. Bind the array to the picker and comparison and use a field constraint where appropriate. |
+| Review exceptions | Give the exception list the main row and show the reason for each entry. | A collection scoped to exceptions, with the reason and only the actions the user is allowed to take. |
+| Edit a record | Group the editable fields and save action under the record's heading. | Editable state bindings and an action that receives the record identity and draft values. |
 
 For generation-time checks, call `createGenerator(complete, { inspectLayout })`.
 In the callback, render the validated

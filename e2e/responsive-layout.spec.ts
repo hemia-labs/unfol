@@ -50,4 +50,20 @@ for (const renderer of ["dom", "react"]) {
     }]);
     expect((await page.getByRole("table").boundingBox())!.width).toBe(720);
   });
+
+  test(`${renderer}: revises a named section without replacing its contents`, async ({ page }) => {
+    await page.goto(fixture);
+    const section = page.getByRole("region", { name: "Compare observations" });
+    await expect(section.locator(":scope > :first-child")).toHaveRole("heading");
+    await expect(section.getByRole("heading", { level: 2 })).toHaveText("Compare observations");
+    const beta = page.getByRole("checkbox", { name: "Beta" });
+    await beta.focus();
+    await beta.press("Space");
+    await page.evaluate(() => document.dispatchEvent(new Event("retitle")));
+    const revised = page.getByRole("region", { name: "Selected observations" });
+    await expect(revised.getByRole("heading", { level: 2 })).toHaveText("Selected observations");
+    await expect(revised.getByRole("columnheader")).toHaveText(["Reading", "Alpha"]);
+    await expect(beta).toBeFocused();
+    await expect(beta).not.toBeChecked();
+  });
 }
