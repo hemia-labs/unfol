@@ -15,6 +15,16 @@ function changeErp(sql: string, value: string) {
   }
 }
 
+function execErp(sql: string, ...values: string[]) {
+  const db = new DatabaseSync(join(process.env.UNFOL_E2E_DIR!, "mock-erp.sqlite"));
+  try {
+    if (values.length) db.prepare(sql).run(...values);
+    else db.exec(sql);
+  } finally {
+    db.close();
+  }
+}
+
 test("keeps successful approvals and reviews only the order that changed in the ERP", async ({ page, request }) => {
   const modelCalls = async () => (await (await request.get(`${api}/unfol/test`)).json()).erpModelCalls;
   const baseline = await modelCalls();
@@ -74,7 +84,7 @@ test("a shared saved tool isolates operators and preserves the draft after permi
     data: { status: "confirmed", revision: source.revision, selections: source.selections },
   });
   await expect(sourceApproval).toBeOK();
-  const name = "Review with active permission";
+  const name = `Review with active permission ${crypto.randomUUID()}`;
   const saved = await request.post(`${reviews}/${source.id}/save-as-tool`, { data: { name } });
   await expect(saved).toBeOK();
   const { id: toolId } = await saved.json();
@@ -121,6 +131,18 @@ test("a shared saved tool isolates operators and preserves the draft after permi
       }
       expect((await request.get(`${reviews}/${opened.id}`)).status()).toBe(404);
       expect((await operator.request.get(`${reviews}/${active.id}`)).status()).toBe(404);
+      expect((await request.patch(`${reviews}/${opened.id}`, {
+        data: { revision: opened.revision, selections: opened.selections },
+      })).status()).toBe(404);
+      expect((await request.post(`${reviews}/${opened.id}/decision`, {
+        data: { revision: opened.revision, status: "confirmed", selections: opened.selections },
+      })).status()).toBe(404);
+      expect((await operator.request.patch(`${reviews}/${active.id}`, {
+        data: { revision: active.revision, selections: active.selections },
+      })).status()).toBe(404);
+      expect((await operator.request.post(`${reviews}/${active.id}/decision`, {
+        data: { revision: active.revision, status: "confirmed", selections: active.selections },
+      })).status()).toBe(404);
       return { active, opened };
     });
 
@@ -183,5 +205,65 @@ test("a shared saved tool isolates operators and preserves the draft after permi
     expect(applied.erp.writes).toMatchObject([{ orderId, assigneeId: "ana" }]);
   } finally {
     await operator.close();
+  }
+});
+
+test("resumes the remaining orders after permission is restored during confirmation", async ({ page, request }) => {
+  await page.goto("/erp-review");
+  await page.getByRole("button", { name: "Revisar pedidos pendientes" }).click();
+  await expect(page.getByRole("combobox")).toHaveCount(3);
+  const reviewId = new URL(page.url()).searchParams.get("review")!;
+  const review = await (await request.get(`${reviews}/${reviewId}`)).json() as {
+    proposals: { orderId: string; proposedAssigneeId: string; eligibleAssigneeIds: string[] }[];
+  };
+  const choices = new Map<string, string>();
+  for (const proposal of review.proposals) {
+    const assignee = proposal.eligibleAssigneeIds.find((id) => id !== proposal.proposedAssigneeId)!;
+    choices.set(proposal.orderId, assignee);
+    await page.getByLabel(`Responsable de ${proposal.orderId}`, { exact: true }).selectOption(assignee);
+  }
+  await expect(page.getByRole("status")).toHaveText("Borrador guardado");
+
+  const owner = JSON.stringify(["demo", "demo-user"]);
+  const quotedOwner = owner.replaceAll("'", "''");
+  execErp(`CREATE TRIGGER block_after_first_write AFTER INSERT ON committed_requests
+    BEGIN INSERT OR IGNORE INTO blocked_erp_operators(owner) VALUES ('${quotedOwner}'); END;`);
+  try {
+    const decisionUrl = `${reviews}/${reviewId}/decision`;
+    const firstDecision = page.waitForResponse((response) =>
+      response.url() === decisionUrl && response.request().method() === "POST");
+    await page.getByRole("button", { name: "Confirmar reasignaciones" }).click();
+    const firstResponse = await firstDecision;
+    expect(firstResponse.ok()).toBe(true);
+    const reopened = await firstResponse.json();
+    expect(reopened).toMatchObject({ status: "pending", runStatus: "paused" });
+    expect(reopened.erp.writes).toHaveLength(1);
+    await expect(page.getByRole("button", { name: "Confirmar reasignaciones" })).toBeVisible();
+    const first = review.proposals[0]!;
+    await expect(page.getByLabel(`Responsable de ${first.orderId}`, { exact: true }))
+      .toHaveValue(choices.get(first.orderId)!);
+
+    execErp("DROP TRIGGER block_after_first_write");
+    execErp("DELETE FROM blocked_erp_operators WHERE owner = ?", owner);
+    const retryDecision = page.waitForResponse((response) =>
+      response.url() === decisionUrl && response.request().method() === "POST");
+    await page.getByRole("button", { name: "Confirmar reasignaciones" }).click();
+    expect((await retryDecision).ok()).toBe(true);
+
+    const final = await (await request.get(`${reviews}/${reviewId}`)).json();
+    expect(final).toMatchObject({ status: "confirmed", runStatus: "completed" });
+    expect(final.erp.writes).toHaveLength(review.proposals.length);
+    expect(final.erp.writes.map(({ orderId }: { orderId: string }) => orderId).sort())
+      .toEqual(review.proposals.map(({ orderId }) => orderId).sort());
+    for (const proposal of review.proposals) {
+      expect(final.outcome.assignments).toContainEqual(expect.objectContaining({
+        orderId: proposal.orderId,
+        assigneeId: choices.get(proposal.orderId),
+        status: "applied",
+      }));
+    }
+  } finally {
+    execErp("DROP TRIGGER IF EXISTS block_after_first_write");
+    execErp("DELETE FROM blocked_erp_operators WHERE owner = ?", owner);
   }
 });
