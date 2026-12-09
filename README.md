@@ -37,6 +37,7 @@ Open the [playground](http://localhost:5183/) to start with Orders.
 | Example | Route | Try it |
 | --- | --- | --- |
 | Orders | `/orders/` | Filter sample orders by status. |
+| Agent workspace | `/agent/` | Generate a sales view, inspect its data sources and edit blocks by ID. |
 | ERP Review with Fevex | `/erp-review/` | Start the [Fevex demo API](#review-erp-orders-with-fevex-and-zuno), review assignments, and save the review as a reusable tool. |
 
 ## Mount a view
@@ -69,6 +70,81 @@ Use `view.unmount()` when the host screen closes. The [interactive search exampl
 `createGenerator(complete)` in `@unfol/generator` accepts a model adapter that returns a JSON object or string. Call the returned `generate` function with `prompt`, `schemaVersion: "1.0"`, `catalog`, and `dataShape`. The result contains either a validated `spec` or a diagnostic with `MISSING_CAPABILITY`, `INVALID_SPEC`, or `MODEL_ERROR`. The catalog describes the host's registered components and actions. Current data stays with the host and is supplied when mounting the view or applying a patch.
 
 Set `required: true` on a prop contract in the Generator catalog and the host component registry when a component needs that prop to render. A literal in `props` or a valid entry in `bind` satisfies the requirement. The Generator also checks supplied table columns against literal rows, state rows, or the declared shape of host data.
+
+### Generate from catalogs and registered queries
+
+Open [Agent workspace](http://localhost:5183/agent/) after starting `pnpm dev`.
+The demo uses sample sales and a scripted provider. The same query supplies the
+chart and table, and selecting a branch refreshes them through a host action.
+
+- `createStarterCatalog({ components, actions })` starts with `Section`,
+  `Stack`, `Grid`, `Table`, `BarChart`, `Metric`, `Filter`, `TextField`
+  and `Button`. Supply a contract under the same name to override it.
+  `createStarterComponents()` from `@unfol/runtime/starter` provides native
+  DOM components. A host can register its own implementations for the same
+  contracts, including React components.
+- `prepareGeneration(request)` derives a prompt, a JSON Schema for the view
+  and argument schemas for the registered read queries. Register handlers on
+  the host and send its authorized `dataCatalog` in the generation request.
+  `fields` describes host data and nested fields. Each `queries` entry names
+  its arguments, result shape and distinct top-level `output` key.
+- The adapter receives the prepared request as its third argument when a
+  `dataCatalog` is present. Map provider tool calls to
+  `context.runQuery(name, args)`. Unfol checks the arguments and the result,
+  then gives the adapter a binding such as `data.sales`. The host handler
+  reads and aggregates the authorized records. Mount the generated spec
+  with the returned `data` merged into the host's existing data. Bindings
+  to declared query outputs become valid after the query succeeds.
+
+```ts
+const generate = createGenerator(async (request, repair, context) => {
+  // The host's adapter maps the prepared prompt, schema and query tools
+  // to its provider and sends registered tool calls to context.runQuery.
+  return model.complete(context ?? prepareGeneration(request), repair);
+}, { queries: { "sales.monthlyByBranch": readMonthlySales } });
+
+const result = await generate({ prompt, schemaVersion: "1.2", catalog, dataShape, dataCatalog });
+if (result.ok) {
+  runtime.mount("#view", result.spec, { data: { ...hostData, ...result.data } });
+}
+```
+
+For progressive generation, return an async iterable of complete, cumulative
+specs from the adapter and pass `onPreview` to `createGenerator`. Each frame
+passes the same validation before the callback receives it with its data.
+Display previews in an inert container and commit the returned result when
+generation finishes successfully. The playground renders the chart before
+the table and notes arrive.
+
+### Edit blocks by ID
+
+Use schema 1.2 with a document ID and unique IDs in its static tree.
+`prepareViewEdit({ ...request, spec, baseRevision })` prepares a prompt and
+schema for a model to propose `move`, `add` or `replace` operations. Capture
+the revision before contacting the model and submit its batch to the same
+editor used for mouse or keyboard edits.
+
+```ts
+const editor = createViewEditor(spec, next => view.updateSpec(next));
+const edit = editor.apply({
+  baseRevision: editor.revision,
+  operations: [{ op: "move", id: "note", parentId: "analysis" }],
+});
+if (edit.ok) editor.undo(edit.revision);
+```
+
+Pass `beforeId` on a move or add to insert before a sibling. An omitted
+anchor appends the block. Replacement keeps the ID. One successful batch
+advances the revision once, as does undo. The commit callback must run
+synchronously and throw if the host rejects the proposed spec. A stale
+batch or rejected commit leaves the accepted revision available.
+Edits address the static view tree. Bind form drafts to Unfol `state`
+to preserve their values when moving an editor across parents.
+
+`inspectView(editor.spec, result.sources)` lists each block's binding paths
+and the registered queries that populated them. Read `editor.lastRejection`
+to show a rejected edit's diagnostic. The playground inspector also accepts
+drag-and-drop and keyboard moves between sections.
 
 ## Render a view with React
 

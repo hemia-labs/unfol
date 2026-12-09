@@ -3,26 +3,45 @@ import {
   missingRequiredProp, recordsHaveFields, snapshotState, SUPPORTED_SCHEMA_VERSION, validateSpec,
   type BindingPath, type Catalog, type LayoutDiagnostic, type MigrationDiagnosticCode, type FieldConstraint, type Shape, type SpecMigration, type UINode, type UISpec,
 } from "@unfol/core";
+import { createQuerySession, type DataCatalog, type QueryHandlers, type QueryResult, type QuerySource } from "./data-catalog";
+import { prepareGeneration } from "./prompt";
 
 export type { ActionContract, Catalog, ComponentContract, LayoutDiagnostic, MigrationDiagnosticCode, PropContract, Shape, SpecMigration } from "@unfol/core";
+export { createStarterCatalog, createViewEditor, type EditResult, type ViewChange, type ViewEdit } from "@unfol/core";
+export type { DataCatalog, QueryContract, QueryHandlers, QueryResult, QuerySource } from "./data-catalog";
+export { prepareGeneration, prepareViewEdit } from "./prompt";
+export { inspectView } from "./inspect";
 
 export type GenerateRequest = {
   prompt: string;
   schemaVersion: "1.0" | "1.1" | "1.2";
   catalog: Catalog;
   dataShape: Record<string, Shape>;
+  dataCatalog?: DataCatalog;
+};
+
+export type GeneratedView = {
+  ok: true;
+  spec: UISpec;
+  data?: Record<string, unknown>;
+  sources?: readonly QuerySource[];
 };
 
 export type GenerateResult =
-  | { ok: true; spec: UISpec }
+  | GeneratedView
   | { ok: false; code: "MISSING_CAPABILITY" | "INVALID_SPEC" | "MODEL_ERROR"; message: string };
 
 export type LayoutRepair = { spec: UISpec; diagnostics: readonly LayoutDiagnostic[] };
 type LayoutFailure = { ok: false; code: "LAYOUT_ERROR"; message: string; diagnostics?: readonly LayoutDiagnostic[] };
 type GeneratorOptions = {
-  inspectLayout(spec: UISpec): readonly LayoutDiagnostic[] | Promise<readonly LayoutDiagnostic[]>;
+  inspectLayout?(spec: UISpec): readonly LayoutDiagnostic[] | Promise<readonly LayoutDiagnostic[]>;
+  queries?: QueryHandlers;
+  onPreview?(view: GeneratedView): void | Promise<void>;
 };
-type Complete = (request: GenerateRequest, repair?: LayoutRepair) => Promise<unknown>;
+export type GenerationContext = ReturnType<typeof prepareGeneration> & {
+  runQuery(name: string, args: Record<string, unknown>): Promise<QueryResult>;
+};
+type Complete = (request: GenerateRequest, repair?: LayoutRepair, context?: GenerationContext) => unknown;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -275,8 +294,8 @@ export function openSavedTool(versions: readonly unknown[], request: OpenSavedTo
 }
 
 /** A provider adapter supplies the model output; all model output is validated here. */
-export function createGenerator(complete: Complete): (request: GenerateRequest) => Promise<GenerateResult>;
-export function createGenerator(complete: Complete, options: GeneratorOptions): (request: GenerateRequest) => Promise<GenerateResult | LayoutFailure>;
+export function createGenerator(complete: Complete, options: GeneratorOptions & Required<Pick<GeneratorOptions, "inspectLayout">>): (request: GenerateRequest) => Promise<GenerateResult | LayoutFailure>;
+export function createGenerator(complete: Complete, options?: Omit<GeneratorOptions, "inspectLayout">): (request: GenerateRequest) => Promise<GenerateResult>;
 export function createGenerator(complete: Complete, options?: GeneratorOptions) {
   return async function generate(request: GenerateRequest): Promise<GenerateResult | LayoutFailure> {
     if (!request.prompt.trim()) return { ok: false, code: "INVALID_SPEC", message: "A prompt is required." };
@@ -294,30 +313,68 @@ export function createGenerator(complete: Complete, options?: GeneratorOptions) 
       }
     }
 
-    const initial = await propose(request);
-    if (!initial.ok || !options) return initial;
-    const first = await inspect(initial.spec, options);
+    let session: ReturnType<typeof createQuerySession> | undefined;
+    let context: GenerationContext | undefined;
+    try {
+      if (request.dataCatalog || options?.onPreview) {
+        session = createQuerySession(request.dataCatalog ?? { queries: {} }, options?.queries ?? {}, request.dataShape);
+        context = { ...prepareGeneration(request), runQuery: session.runQuery };
+      }
+    } catch (error) {
+      return { ok: false, code: "MISSING_CAPABILITY", message: error instanceof Error ? error.message : "Invalid data catalog." };
+    }
+    try {
+      return await generateView(request, session, context);
+    } finally {
+      session?.close();
+    }
+  };
+
+  async function generateView(
+    request: GenerateRequest,
+    session?: ReturnType<typeof createQuerySession>,
+    context?: GenerationContext,
+  ): Promise<GenerateResult | LayoutFailure> {
+    const initial = await propose(request, session, context);
+    if (!initial.ok || !options?.inspectLayout) return initial;
+    const first = await inspect(initial.spec, options.inspectLayout);
     if (!Array.isArray(first)) return first;
     if (!first.length) return initial;
 
-    const revised = await propose(request, { spec: initial.spec, diagnostics: first });
+    const revised = await propose(request, session, context, { spec: initial.spec, diagnostics: first });
     if (!revised.ok) return revised;
-    const remaining = await inspect(revised.spec, options);
+    const remaining = await inspect(revised.spec, options.inspectLayout);
     if (!Array.isArray(remaining)) return remaining;
     if (!remaining.length) return revised;
     return {
       ok: false, code: "LAYOUT_ERROR", message: "The revised view still has layout problems.",
       diagnostics: remaining,
     };
-  };
+  }
 
-  async function propose(request: GenerateRequest, repair?: LayoutRepair): Promise<GenerateResult> {
-    let output: unknown;
+  async function propose(
+    request: GenerateRequest,
+    session?: ReturnType<typeof createQuerySession>,
+    context?: GenerationContext,
+    repair?: LayoutRepair,
+  ): Promise<GenerateResult> {
     try {
-      output = await (repair ? complete(request, repair) : complete(request));
+      const output = await (context ? complete(request, repair, context) : repair ? complete(request, repair) : complete(request));
+      if (!isStream(output)) return validateOutput(output, request, session);
+      let last: GeneratedView | undefined;
+      for await (const frame of output) {
+        const checked = validateOutput(frame, request, session);
+        if (!checked.ok) return checked;
+        last = checked;
+        if (options?.onPreview) await options.onPreview(structuredClone(checked));
+      }
+      return last ?? { ok: false, code: "INVALID_SPEC", message: "The model returned an empty stream." };
     } catch (error) {
       return { ok: false, code: "MODEL_ERROR", message: error instanceof Error ? error.message : "Model request failed." };
     }
+  }
+
+  function validateOutput(output: unknown, request: GenerateRequest, session?: ReturnType<typeof createQuerySession>): GenerateResult {
     if (typeof output === "string") {
       try {
         output = JSON.parse(output);
@@ -337,7 +394,8 @@ export function createGenerator(complete: Complete, options?: GeneratorOptions) 
       return { ok: false, code: "INVALID_SPEC", message: "The model response could not be read." };
     }
 
-    const result = validateSavedView(proposed, { catalog: request.catalog, dataShape: request.dataShape });
+    const snapshot = session?.snapshot();
+    const result = validateSavedView(proposed, { catalog: request.catalog, dataShape: snapshot?.dataShape ?? request.dataShape });
     if (!result.ok) return result;
     if (result.spec.schemaVersion !== request.schemaVersion) {
       return { ok: false, code: "INVALID_SPEC", message: "The spec uses a different schema version." };
@@ -345,13 +403,17 @@ export function createGenerator(complete: Complete, options?: GeneratorOptions) 
     if (request.schemaVersion === "1.2" && request.catalog.version) {
       result.spec.catalogVersion = request.catalog.version;
     }
-    return result;
+    return request.dataCatalog && snapshot ? { ...result, data: snapshot.data, sources: snapshot.sources } : result;
   }
 }
 
-async function inspect(spec: UISpec, options: GeneratorOptions): Promise<LayoutDiagnostic[] | LayoutFailure> {
+function isStream(value: unknown): value is AsyncIterable<unknown> {
+  return !!value && typeof (value as Partial<AsyncIterable<unknown>>)[Symbol.asyncIterator] === "function";
+}
+
+async function inspect(spec: UISpec, inspectLayout: NonNullable<GeneratorOptions["inspectLayout"]>): Promise<LayoutDiagnostic[] | LayoutFailure> {
   try {
-    return [...await options.inspectLayout(structuredClone(spec))];
+    return [...await inspectLayout(structuredClone(spec))];
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown error.";
     return { ok: false, code: "LAYOUT_ERROR", message: `Could not inspect the view: ${message}` };

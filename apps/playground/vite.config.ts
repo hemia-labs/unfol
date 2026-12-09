@@ -13,6 +13,7 @@ export default defineConfig({
         "order-search/index.html",
         "two-views/index.html",
         "orders/index.html",
+        "agent/index.html",
         "react/index.html",
         "erp-review/index.html",
         // Keep bookmarked playground URLs usable on static hosts.

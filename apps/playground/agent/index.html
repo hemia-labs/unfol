@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Agent Workspace · Unfol Playground</title>
+    <link rel="stylesheet" href="/src/style.css" />
+    <link rel="stylesheet" href="/src/agent.css" />
+  </head>
+  <body>
+    <main>
+      <header class="playground-header">
+        <p class="eyebrow">Unfol Playground</p>
+        <nav aria-label="Playground examples">
+          <a href="/orders/">Orders</a>
+          <a href="/agent/" aria-current="page">Agent workspace</a>
+          <a href="/erp-review/">ERP Review with Fevex</a>
+        </nav>
+      </header>
+      <section class="agent-intro" aria-labelledby="page-title">
+        <h1 id="page-title">Agent workspace</h1>
+        <p>Generate and edit a view with the demo agent and sample sales data.</p>
+        <form id="agent-form">
+          <label for="prompt">Ask the agent</label>
+          <div class="agent-controls">
+            <input id="prompt" name="prompt" required value="Compare monthly sales by branch" />
+            <button type="submit" id="send">Generate view</button>
+          </div>
+          <p id="prompt-hint" hidden>Try “Move notes to analysis”, “Add a metric to analysis” or “Rename notes to Follow-up”.</p>
+        </form>
+        <p id="agent-status" role="status"></p>
+      </section>
+      <div class="agent-workspace">
+        <section aria-labelledby="view-title">
+          <h2 id="view-title">View</h2>
+          <p id="empty-view">Generate a view to get started.</p>
+          <div id="preview" inert hidden></div>
+          <div id="view"></div>
+        </section>
+        <aside id="inspector" aria-labelledby="inspector-title" hidden>
+          <div class="inspector-title">
+            <h2 id="inspector-title">Inspector</h2>
+            <button type="button" id="undo" disabled>Undo</button>
+          </div>
+          <p id="revision"></p>
+          <p id="rejection" role="alert" hidden></p>
+          <ul id="block-list" aria-label="Blocks"></ul>
+          <dl id="binding-list"></dl>
+          <div id="move-controls" hidden>
+            <label for="destination">Move selected block to</label>
+            <div class="agent-controls">
+              <select id="destination"></select>
+              <button type="button" id="move">Move</button>
+            </div>
+            <p>Drag a block onto a section to move it there.</p>
+          </div>
+        </aside>
+      </div>
+    </main>
+    <script type="module" src="/src/agent.ts"></script>
+  </body>
+</html>

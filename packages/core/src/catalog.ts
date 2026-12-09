@@ -3,11 +3,12 @@ import type { UINode } from "./index";
 export type CatalogVersion = { version?: string; compatibleVersions?: readonly string[] };
 export type FieldConstraint = { fields: string; records: string };
 
-export type Shape =
+export type Shape = (
   | { type: "string"; nonBlank?: true }
   | { type: "number" | "boolean" }
   | { type: "array"; items?: Shape }
-  | { type: "object"; properties?: Record<string, Shape> };
+  | { type: "object"; properties?: Record<string, Shape> }
+) & { description?: string };
 
 export type PropContract = Shape & { editable?: boolean; required?: boolean };
 

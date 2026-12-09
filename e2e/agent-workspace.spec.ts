@@ -1,0 +1,67 @@
+import { expect, test } from "@playwright/test";
+
+test("shows results progressively, inspects their source, and filters without regenerating", async ({ page }) => {
+  await page.goto("/agent/");
+  await page.getByRole("button", { name: "Generate view" }).click();
+  await expect(page.locator("#preview figcaption")).toHaveText("Monthly sales by branch");
+  await expect(page.locator("#preview table")).toHaveCount(0);
+  const table = page.getByRole("table", { name: "Monthly sales totals (MXN)" });
+  await expect(table.getByRole("row")).toHaveCount(5);
+  await expect(table.getByRole("cell", { name: "4200" })).toBeVisible();
+  await expect(table.getByRole("cell", { name: "4600" })).toBeVisible();
+  await expect(page.locator("#binding-list")).toContainText("data.sales.monthly ← sales.monthlyByBranch");
+  await page.getByRole("combobox", { name: "Branch", exact: true }).selectOption("Centro");
+  await expect(table.getByRole("row")).toHaveCount(3);
+  await expect(table.getByRole("cell", { name: "Norte" })).toHaveCount(0);
+  await expect(page.locator("#revision")).toHaveText("Revision 0");
+});
+
+test("moves a draft between sections by prompt and mouse and undoes edits", async ({ page }) => {
+  await page.goto("/agent/");
+  await page.getByRole("button", { name: "Generate view" }).click();
+  const analysis = page.getByRole("region", { name: "Sales analysis" });
+  const notes = page.getByRole("region", { name: "Review notes" });
+  const prompt = page.getByLabel("Ask the agent");
+  const send = page.getByRole("button", { name: "Send edit" });
+  await notes.getByLabel("Notes").fill("Check the November shipment");
+  await prompt.fill("Move notes to analysis");
+  await send.click();
+  await expect(analysis.getByLabel("Notes")).toHaveValue("Check the November shipment");
+  await expect(notes.getByLabel("Notes")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "note · TextField" }).dragTo(page.getByRole("button", { name: "notes · Section" }));
+  await expect(notes.getByLabel("Notes")).toHaveValue("Check the November shipment");
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(analysis.getByLabel("Notes")).toHaveValue("Check the November shipment");
+
+  await prompt.fill("Rename notes to Follow-up");
+  await send.click();
+  await expect(analysis.getByLabel("Follow-up")).toHaveValue("Check the November shipment");
+  await prompt.fill("Add a metric to analysis");
+  await send.click();
+  await expect(analysis.getByText("17600 MXN")).toBeVisible();
+  await send.click();
+  await expect(page.getByRole("alert")).toContainText('Duplicate block ID "metric"');
+  await expect(page.locator("#revision")).toHaveText("Revision 5");
+  await expect(analysis.getByText("17600 MXN")).toHaveCount(1);
+});
+
+test("recovers from an unsupported prompt and supports keyboard editing on mobile", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 840 });
+  await page.goto("/agent/");
+  const prompt = page.getByLabel("Ask the agent");
+  await prompt.fill("List active users");
+  await prompt.press("Enter");
+  await expect(page.getByRole("status")).toHaveText("The demo agent has access to monthly sales by branch.");
+  await expect(page.getByText("Generate a view to get started.")).toBeVisible();
+  await prompt.fill("Compara las ventas mensuales por sucursal");
+  await prompt.press("Enter");
+  const block = page.getByRole("button", { name: "note · TextField" });
+  await block.press("Enter");
+  await expect(page.getByRole("button", { name: "note · TextField" })).toBeFocused();
+  await expect(page.locator("#binding-list")).toContainText("state.note");
+  await page.getByLabel("Move selected block to").selectOption("analysis");
+  await page.getByRole("button", { name: "Move", exact: true }).press("Enter");
+  await expect(page.getByRole("region", { name: "Sales analysis" }).getByLabel("Notes")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
+});

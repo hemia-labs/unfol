@@ -1,0 +1,144 @@
+import { allowsEventAction, type Shape, type UISpec } from "@unfol/core";
+import { describeData } from "./data-catalog";
+import type { GenerateRequest } from "./index";
+
+type Schema = Record<string, unknown>;
+const string = { type: "string" };
+const id = { ...string, minLength: 1 };
+const node = { $ref: "#/$defs/node" };
+const record = { type: "object" };
+
+function object(properties: Record<string, Schema>, required: string[] = []): Schema {
+  return { ...record, properties, required, additionalProperties: false };
+}
+
+function shapeSchema(shape: Shape): Schema {
+  const description = shape.description === undefined ? {} : { description: shape.description };
+  if (shape.type === "object" && shape.properties) {
+    const properties = Object.fromEntries(Object.entries(shape.properties).map(([key, value]) => [key, shapeSchema(value)]));
+    return { ...record, ...description, properties, required: Object.keys(properties) };
+  }
+  if (shape.type === "array" && shape.items) return { type: "array", ...description, items: shapeSchema(shape.items) };
+  if (shape.type === "string" && shape.nonBlank) return { ...string, ...description, pattern: "\\S" };
+  return { type: shape.type, ...description };
+}
+
+function nodesFor({ catalog, schemaVersion }: Pick<GenerateRequest, "catalog" | "schemaVersion">): Schema {
+  const version12 = schemaVersion === "1.2";
+  const route = { ...string, pattern: version12 ? "^(data|state|item)(\\.[^.]+)+$" : "^(data|state)\\.[^.]+$" };
+  const condition = object({ from: route, equals: { type: ["string", "number", "boolean"] }, negate: { type: "boolean" } }, ["from", "equals"]);
+  const components = Object.entries(catalog.components).map(([type, component]) => {
+    const props: Record<string, Schema> = {};
+    const bind: Record<string, Schema> = {};
+    const conditions: Record<string, Schema> = {};
+    const requirements: Schema[] = [];
+    for (const [name, contract] of Object.entries(component.props ?? {})) {
+      props[name] = shapeSchema(contract);
+      bind[name] = contract.editable ? { ...route, pattern: version12 ? "^state(\\.[^.]+)+$" : "^state\\.[^.]+$" } : route;
+      if (version12 && contract.type === "boolean" && !contract.editable) conditions[name] = condition;
+      if (contract.required) requirements.push({
+        anyOf: ["props", "bind", ...(conditions[name] ? ["conditions"] : [])].map(key => ({
+          required: [key], properties: { [key]: { required: [name] } },
+        })),
+      });
+    }
+    const on: Record<string, Schema> = {};
+    for (const event of component.events ?? []) {
+      const actions = Object.entries(catalog.actions).filter(([action]) => allowsEventAction(component, event, action));
+      if (!actions.length) continue;
+      on[event] = { oneOf: actions.map(([action, contract]) => {
+        const args = Object.keys(contract.args);
+        return object({
+          action: { const: action },
+          args: object(Object.fromEntries(args.map(name => [name, object({ from: route }, ["from"])])), args),
+          ...(version12 && { status: { ...string, pattern: "^[^.]+$" } }),
+        }, args.length ? ["action", "args"] : ["action"]);
+      }) };
+    }
+    return {
+      ...object({
+        type: { const: type }, props: object(props), bind: object(bind), on: object(on),
+        ...(version12 && { id, conditions: object(conditions) }),
+        ...(component.acceptsChildren && {
+          children: { type: "array", items: node },
+          ...(schemaVersion !== "1.0" && {
+            repeat: object({
+              from: { ...string, pattern: version12 ? "^(data|item)(\\.[^.]+)+$" : "^data\\.[^.]+$" },
+              key: id, state: record, template: node,
+            }, ["from", "key", "template"]),
+          }),
+        }),
+      }, ["type"]),
+      ...(component.description && { description: component.description }),
+      ...(requirements.length && { allOf: requirements }),
+    };
+  });
+  return components.length ? { oneOf: components } : { not: {} };
+}
+
+function catalogPrompt(request: GenerateRequest) {
+  const { catalog, schemaVersion, dataCatalog } = request;
+  const fields = describeData(request.dataShape, dataCatalog);
+  return [
+    "Use the registered components, actions and data paths. Put editable fields in state and bind them with state.<field>.",
+    ...(schemaVersion === "1.2" ? ["Give the view and each block a stable, unique ID so the host can edit them later."] : []),
+    `Visual catalog: ${JSON.stringify(catalog)}`,
+    `Available data fields: ${JSON.stringify(fields)}`,
+    `Registered queries: ${JSON.stringify(dataCatalog?.queries ?? {})}`,
+    `User request: ${JSON.stringify(request.prompt)}`,
+  ];
+}
+
+export function prepareGeneration(request: GenerateRequest) {
+  const { catalog, schemaVersion } = request;
+  return {
+    prompt: [
+      "Build an Unfol view for the user request. Return a JSON spec using the supplied schema.",
+      "Run registered read queries as needed. Bind their results through the returned data path. Use source totals and records.",
+      "If a required capability is unavailable, return {ok:false, code:\"MISSING_CAPABILITY\", message:\"…\"}.",
+      ...catalogPrompt(request),
+    ].join("\n"),
+    queryTools: Object.entries(request.dataCatalog?.queries ?? {}).map(([name, query]) => ({
+      name, description: query.description,
+      inputSchema: object(Object.fromEntries(Object.entries(query.args).map(([arg, shape]) => [arg, shapeSchema(shape)])), Object.keys(query.args)),
+    })),
+    schema: {
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      $defs: { node: nodesFor(request) },
+      oneOf: [
+        object({
+          schemaVersion: { const: schemaVersion }, id: string, root: node, state: record,
+          ...(schemaVersion === "1.2" && { catalogVersion: catalog.version ? { const: catalog.version } : id }),
+        }, ["schemaVersion", "root"]),
+        object({ ok: { const: false }, code: { const: "MISSING_CAPABILITY" }, message: string }, ["ok", "code", "message"]),
+      ],
+    },
+  };
+}
+
+export function prepareViewEdit(request: GenerateRequest & { spec: UISpec; baseRevision: number }) {
+  const placement = { parentId: id, beforeId: id };
+  return {
+    prompt: [
+      "Return a JSON batch of localized Unfol operations against the given revision.",
+      "Address blocks by ID. Move or add before a sibling ID, or omit beforeId to append. Replacements keep the existing ID.",
+      `Current revision: ${request.baseRevision}`,
+      `Current view: ${JSON.stringify(request.spec)}`,
+      ...catalogPrompt(request),
+    ].join("\n"),
+    schema: {
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      $defs: { node: nodesFor(request) },
+      ...object({
+        baseRevision: { const: request.baseRevision },
+        operations: {
+          type: "array", minItems: 1, items: { oneOf: [
+            object({ op: { const: "move" }, id, ...placement }, ["op", "id", "parentId"]),
+            object({ op: { const: "add" }, node, ...placement }, ["op", "node", "parentId"]),
+            object({ op: { const: "replace" }, id, node }, ["op", "id", "node"]),
+          ] },
+        },
+      }, ["baseRevision", "operations"]),
+    },
+  };
+}
