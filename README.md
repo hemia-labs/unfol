@@ -368,6 +368,12 @@ Playwright opens the composition, order search, independent views, React, and ke
 
 Run the browser installation command when setting up Playwright for the first time. `pnpm build` produces ESM and TypeScript declarations for the packages and a production build of the playground. Workspace imports resolve to TypeScript source. After a build, `pnpm pack` in a package directory exports the compiled ESM and its declarations.
 
+### Reproduce saved-tool recovery
+
+Run `pnpm test:e2e e2e/saved-tools.spec.ts --trace retain-on-failure` to check migration, draft preservation, invalid revision recovery, and explicit save in both DOM and React. The scenario runs in the playground with a fixed catalog and archived specs.
+
+For SDK browser tests, GitHub Actions uploads the failed tests' traces in the `playwright-failure-traces` artifact. Download and extract the artifact, then open a `trace.zip` with `pnpm exec playwright show-trace path/to/trace.zip`. Local failures from the command above leave their traces under `test-results/`.
+
 ## Runtime benchmark
 
 Run `pnpm exec playwright install chromium` once, then run
