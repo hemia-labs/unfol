@@ -12,6 +12,7 @@ export function inspectView(spec: UISpec, sources: readonly QuerySource[] = []):
     const links: Link[] = [];
     function add(target: string, route: string) {
       const source = bindingPath(route, !!row);
+      // Both data and item refer to the current record inside repeat.
       const query = source?.kind === "data" ? row ? row.query : queries.get(source.key) : undefined;
       links.push({ target, route, ...(query && { query }) });
       return query;

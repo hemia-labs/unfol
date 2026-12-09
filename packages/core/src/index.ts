@@ -7,7 +7,7 @@ export { allowsEventAction, catalogEntry, matchesShape, recordsHaveFields,
 
 export { layoutContracts, layoutGuidance, type LayoutDiagnostic } from "./layout";
 export { createStarterCatalog, starterContracts } from "./starter";
-export { createViewEditor, type EditResult, type EditDiagnostic, type ViewChange, type ViewEdit } from "./view-editor";
+export { assertEditableIds, createViewEditor, type EditResult, type EditDiagnostic, type ViewChange, type ViewEdit } from "./view-editor";
 export { bindingPath, fieldTarget, fieldValue, replaceField, type BindingPath } from "./bindings";
 export { snapshotState } from "./snapshot";
 

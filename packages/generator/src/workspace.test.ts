@@ -47,6 +47,21 @@ describe("catalog-driven generation", () => {
     });
   });
 
+  it("rejects non-addressable generated views while legacy generation still accepts anonymous blocks", async () => {
+    const candidates: [UISpec, string][] = [
+      [{ ...initial, id: undefined }, "view ID"],
+      [{ ...initial, root: { ...initial.root, id: undefined } }, "block needs an ID"],
+      [{ ...initial, root: { ...initial.root, id: "editor" } }, "Duplicate block ID"],
+    ];
+    for (const [candidate, message] of candidates) {
+      const generate = createGenerator(() => candidate);
+      await expect(generate({ ...request, dataCatalog: { queries: {} } })).resolves.toMatchObject({
+        ok: false, code: "INVALID_SPEC", message: expect.stringContaining(message),
+      });
+      await expect(generate({ ...request, dataCatalog: undefined })).resolves.toMatchObject({ ok: true });
+    }
+  });
+
   it("runs only declared queries with validated inputs, and preserves source metadata", async () => {
     const stock = vi.fn(() => 23);
     const generate = createGenerator(async (_request, _repair, context) => {
@@ -76,6 +91,22 @@ describe("catalog-driven generation", () => {
     await expect(createGenerator(() => view)(request)).resolves.toMatchObject({ ok: false, code: "MISSING_CAPABILITY" });
   });
 
+  it("returns only declared fields from typed query results", async () => {
+    const generate = createGenerator(async (_request, _repair, context) => {
+      await expect(context!.runQuery("inventory.rows", {})).resolves.toEqual({
+        binding: "data.rows", value: [{ available: 23 }],
+      });
+      return initial;
+    }, { queries: { "inventory.rows": () => [{ available: 23, internalCost: 44 }] } });
+    await expect(generate({
+      ...request,
+      dataCatalog: { queries: { "inventory.rows": {
+        args: {}, output: "rows", description: "Stock available by row.",
+        result: { type: "array", items: { type: "object", properties: { available: { type: "number" } } } },
+      } } },
+    })).resolves.toMatchObject({ ok: true, data: { rows: [{ available: 23 }] } });
+  });
+
   it("publishes validated snapshots as the provider yields them and rejects an invalid final frame", async () => {
     const preview = vi.fn();
     const generate = createGenerator(async function* () {
@@ -85,6 +116,29 @@ describe("catalog-driven generation", () => {
     }, { onPreview: preview });
     await expect(generate({ ...request, dataCatalog: undefined })).resolves.toMatchObject({ ok: false, code: "INVALID_SPEC" });
     expect(preview).toHaveBeenCalledTimes(1);
+  });
+
+  it("traces data and item aliases in a repeated row to the collection query", () => {
+    const repeated = {
+      ...initial, root: {
+        type: "Stack", repeat: { from: "data.rows", key: "id", template: {
+          id: "metric", type: "Metric", bind: { label: "item.label", value: "data.available" },
+        } },
+      },
+    };
+    const dataShape: GenerateRequest["dataShape"] = {
+      available: { type: "boolean" },
+      rows: { type: "array", items: { type: "object", properties: {
+        id: { type: "string" }, label: { type: "string", nonBlank: true }, available: { type: "number" },
+      } } },
+    };
+    expect(validateSavedView(repeated, { catalog, dataShape })).toMatchObject({ ok: true });
+    expect(inspectView(repeated, [
+      { output: "rows", query: "stockByRow" }, { output: "available", query: "warehouseOpen" },
+    ])[1]?.links).toEqual([
+      { target: "label", route: "item.label", query: "stockByRow" },
+      { target: "value", route: "data.available", query: "stockByRow" },
+    ]);
   });
 });
 

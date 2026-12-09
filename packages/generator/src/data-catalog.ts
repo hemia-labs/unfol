@@ -1,4 +1,4 @@
-import { bindingPath, catalogEntry, isPlainObject, matchesShape, type Shape } from "@unfol/core";
+import { bindingPath, catalogEntry, fieldValue, isPlainObject, matchesShape, type Shape } from "@unfol/core";
 
 export type QueryContract = {
   description: string;
@@ -16,6 +16,17 @@ export type DataCatalog = {
 export type QueryHandlers = Record<string, (args: Record<string, unknown>) => unknown>;
 export type QuerySource = { query: string; output: string };
 export type QueryResult = { binding: string; value: unknown };
+
+function declaredValue(value: unknown, shape: Shape): unknown {
+  if (shape.type === "array" && shape.items) {
+    const itemShape = shape.items;
+    return (value as unknown[]).map(item => declaredValue(item, itemShape));
+  }
+  if (shape.type === "object" && shape.properties) {
+    return Object.fromEntries(Object.entries(shape.properties).map(([key, field]) => [key, declaredValue(fieldValue(value, [key]), field)]));
+  }
+  return value;
+}
 
 export function describeData(fields: Record<string, Shape>, catalog?: DataCatalog) {
   const dataShape = { ...fields, ...catalog?.fields };
@@ -52,9 +63,10 @@ export function createQuerySession(catalog: DataCatalog, handlers: QueryHandlers
       if (pending.has(name)) throw new Error(`Query "${name}" is already running.`);
       pending.add(name);
       try {
-        const value = structuredClone(await handler(structuredClone(args)));
-        if (!matchesShape(value, query.result)) throw new Error(`Invalid result from query "${name}".`);
+        const returned = structuredClone(await handler(structuredClone(args)));
+        if (!matchesShape(returned, query.result)) throw new Error(`Invalid result from query "${name}".`);
         if (closed) throw new Error("The generation has ended.");
+        const value = declaredValue(returned, query.result);
         results.set(query.output, { query: name, value, shape: query.result });
         return { binding: `data.${query.output}`, value: structuredClone(value) };
       } finally {

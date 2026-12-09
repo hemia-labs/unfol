@@ -1,5 +1,5 @@
 import {
-  acceptsCatalog, allowsEventAction, bindingPath, catalogEntry as own, fieldValue, matchesShape, migrateSpec,
+  acceptsCatalog, allowsEventAction, assertEditableIds, bindingPath, catalogEntry as own, fieldValue, matchesShape, migrateSpec,
   missingRequiredProp, recordsHaveFields, snapshotState, SUPPORTED_SCHEMA_VERSION, validateSpec,
   type BindingPath, type Catalog, type LayoutDiagnostic, type MigrationDiagnosticCode, type FieldConstraint, type Shape, type SpecMigration, type UINode, type UISpec,
 } from "@unfol/core";
@@ -336,14 +336,15 @@ export function createGenerator(complete: Complete, options?: GeneratorOptions) 
     context?: GenerationContext,
   ): Promise<GenerateResult | LayoutFailure> {
     const initial = await propose(request, session, context);
-    if (!initial.ok || !options?.inspectLayout) return initial;
-    const first = await inspect(initial.spec, options.inspectLayout);
+    const inspectLayout = options?.inspectLayout?.bind(options);
+    if (!initial.ok || !inspectLayout) return initial;
+    const first = await inspect(initial.spec, inspectLayout);
     if (!Array.isArray(first)) return first;
     if (!first.length) return initial;
 
     const revised = await propose(request, session, context, { spec: initial.spec, diagnostics: first });
     if (!revised.ok) return revised;
-    const remaining = await inspect(revised.spec, options.inspectLayout);
+    const remaining = await inspect(revised.spec, inspectLayout);
     if (!Array.isArray(remaining)) return remaining;
     if (!remaining.length) return revised;
     return {
@@ -399,6 +400,12 @@ export function createGenerator(complete: Complete, options?: GeneratorOptions) 
     if (!result.ok) return result;
     if (result.spec.schemaVersion !== request.schemaVersion) {
       return { ok: false, code: "INVALID_SPEC", message: "The spec uses a different schema version." };
+    }
+    if (session && request.schemaVersion === "1.2") {
+      try { assertEditableIds(result.spec); }
+      catch (error) {
+        return { ok: false, code: "INVALID_SPEC", message: error instanceof Error ? error.message : "Invalid block IDs." };
+      }
     }
     if (request.schemaVersion === "1.2" && request.catalog.version) {
       result.spec.catalogVersion = request.catalog.version;

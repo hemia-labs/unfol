@@ -20,18 +20,25 @@ export type EditResult =
 
 type Location = { node: UINode; parent?: Location };
 
-function indexNodes(root: UINode) {
+function indexNodes(root: UINode, requireIds = false) {
   const nodes = new Map<string, Location>();
   function visit(node: UINode, parent?: Location) {
     const location = { node, parent };
     if (node.id) {
       if (nodes.has(node.id)) throw new Error(`Duplicate block ID "${node.id}".`);
       nodes.set(node.id, location);
-    }
+    } else if (requireIds) throw new Error(`A generated "${node.type}" block needs an ID.`);
     for (const child of node.children ?? []) visit(child, location);
+    if (requireIds && node.repeat) indexNodes(node.repeat.template, true);
   }
   visit(root);
   return nodes;
+}
+
+/** Check that a generated 1.2 view can be addressed with localized edits. */
+export function assertEditableIds(spec: UISpec): void {
+  if (!spec.id) throw new Error("An editable view needs a view ID.");
+  indexNodes(spec.root, true);
 }
 
 function readSpec(input: unknown) {

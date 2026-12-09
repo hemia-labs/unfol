@@ -84,14 +84,17 @@ chart and table, and selecting a branch refreshes them through a host action.
   DOM components. A host can register its own implementations for the same
   contracts, including React components.
 - `prepareGeneration(request)` derives a prompt, a JSON Schema for the view
-  and argument schemas for the registered read queries. Register handlers on
+  and argument schemas for the registered read queries. Catalog-driven 1.2
+  generation requires a view ID and unique block IDs in each editable tree.
+  Register handlers on
   the host and send its authorized `dataCatalog` in the generation request.
   `fields` describes host data and nested fields. Each `queries` entry names
   its arguments, result shape and distinct top-level `output` key.
 - The adapter receives the prepared request as its third argument when a
   `dataCatalog` is present. Map provider tool calls to
   `context.runQuery(name, args)`. Unfol checks the arguments and the result,
-  then gives the adapter a binding such as `data.sales`. The host handler
+  projects object results with declared properties to those fields, and
+  gives the adapter a binding such as `data.sales`. The host handler
   reads and aggregates the authorized records. Mount the generated spec
   with the returned `data` merged into the host's existing data. Bindings
   to declared query outputs become valid after the query succeeds.

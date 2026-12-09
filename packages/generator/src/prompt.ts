@@ -23,10 +23,12 @@ function shapeSchema(shape: Shape): Schema {
   return { type: shape.type, ...description };
 }
 
-function nodesFor({ catalog, schemaVersion }: Pick<GenerateRequest, "catalog" | "schemaVersion">): Schema {
+function nodesFor({ catalog, schemaVersion }: Pick<GenerateRequest, "catalog" | "schemaVersion">, requireIds: boolean): Schema {
   const version12 = schemaVersion === "1.2";
   const route = { ...string, pattern: version12 ? "^(data|state|item)(\\.[^.]+)+$" : "^(data|state)\\.[^.]+$" };
-  const condition = object({ from: route, equals: { type: ["string", "number", "boolean"] }, negate: { type: "boolean" } }, ["from", "equals"]);
+  const condition = object({
+    from: route, equals: { anyOf: [string, { type: "number" }, { type: "boolean" }] }, negate: { type: "boolean" },
+  }, ["from", "equals"]);
   const components = Object.entries(catalog.components).map(([type, component]) => {
     const props: Record<string, Schema> = {};
     const bind: Record<string, Schema> = {};
@@ -38,7 +40,7 @@ function nodesFor({ catalog, schemaVersion }: Pick<GenerateRequest, "catalog" | 
       if (version12 && contract.type === "boolean" && !contract.editable) conditions[name] = condition;
       if (contract.required) requirements.push({
         anyOf: ["props", "bind", ...(conditions[name] ? ["conditions"] : [])].map(key => ({
-          required: [key], properties: { [key]: { required: [name] } },
+          required: [key], properties: { [key]: { ...record, properties: { [name]: {} }, required: [name] } },
         })),
       });
     }
@@ -68,7 +70,7 @@ function nodesFor({ catalog, schemaVersion }: Pick<GenerateRequest, "catalog" | 
             }, ["from", "key", "template"]),
           }),
         }),
-      }, ["type"]),
+      }, version12 && requireIds ? ["type", "id"] : ["type"]),
       ...(component.description && { description: component.description }),
       ...(requirements.length && { allOf: requirements }),
     };
@@ -104,12 +106,12 @@ export function prepareGeneration(request: GenerateRequest) {
     })),
     schema: {
       $schema: "https://json-schema.org/draft/2020-12/schema",
-      $defs: { node: nodesFor(request) },
+      $defs: { node: nodesFor(request, true) },
       oneOf: [
         object({
-          schemaVersion: { const: schemaVersion }, id: string, root: node, state: record,
+          schemaVersion: { const: schemaVersion }, id: schemaVersion === "1.2" ? id : string, root: node, state: record,
           ...(schemaVersion === "1.2" && { catalogVersion: catalog.version ? { const: catalog.version } : id }),
-        }, ["schemaVersion", "root"]),
+        }, schemaVersion === "1.2" ? ["schemaVersion", "id", "root"] : ["schemaVersion", "root"]),
         object({ ok: { const: false }, code: { const: "MISSING_CAPABILITY" }, message: string }, ["ok", "code", "message"]),
       ],
     },
@@ -128,13 +130,15 @@ export function prepareViewEdit(request: GenerateRequest & { spec: UISpec; baseR
     ].join("\n"),
     schema: {
       $schema: "https://json-schema.org/draft/2020-12/schema",
-      $defs: { node: nodesFor(request) },
+      $defs: { node: nodesFor(request, false) },
       ...object({
         baseRevision: { const: request.baseRevision },
         operations: {
           type: "array", minItems: 1, items: { oneOf: [
             object({ op: { const: "move" }, id, ...placement }, ["op", "id", "parentId"]),
-            object({ op: { const: "add" }, node, ...placement }, ["op", "node", "parentId"]),
+            object({
+              op: { const: "add" }, node: { allOf: [node, { ...record, properties: { id }, required: ["id"] }] }, ...placement,
+            }, ["op", "node", "parentId"]),
             object({ op: { const: "replace" }, id, node }, ["op", "id", "node"]),
           ] },
         },
