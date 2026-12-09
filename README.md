@@ -281,6 +281,41 @@ component and action in both renderers. Run its
 [conformance tests](e2e/contract.spec.ts) with
 `pnpm test:e2e e2e/contract.spec.ts`.
 
+### Compose views for the available width
+
+Add `layoutContracts` from `@unfol/core` to `catalog.components` and register
+the matching implementations from `createLayoutComponents()` in
+`@unfol/runtime/layout` or `createReactLayoutComponents()` in `@unfol/react/layout`.
+Both factories accept the host's CSS lengths for `gap` and `minItemWidth`.
+Use `Stack` for full-width rows in reading order and nest a `Grid` for related
+compact items. The browser fits the columns to the container while the view
+keeps its component instances and state.
+
+Component contracts can include `description` and `layout` guidance for the
+model. For example, declare a comparison component with
+`layout: { preferredWidth: "full", variants: { compact: "Uses tighter spacing in narrow containers." } }`.
+The host's component implements its variants and can use CSS container queries
+to choose one. An array prop such as `fields` can bind to `state.fields` across a
+multi-select and its comparison. Use the existing field constraint when each
+selected field must exist in the bound records.
+
+For generation-time checks, call `createGenerator(complete, { inspectLayout })`.
+In the callback, render the validated
+spec with representative data at your supported container widths, without
+dispatching actions. The browser helper `inspectLayout(container, targets)`
+from `@unfol/runtime/layout` reports overflow at the view boundary or a named
+target, and reports when a target falls below its declared minimum while the
+container has room. Use `allowHorizontalScroll` on intentionally scrollable
+targets. The provider's second argument on repair contains the validated
+`spec` and its `diagnostics`. The Generator validates the new proposal and
+runs the check once more, returning `LAYOUT_ERROR` if diagnostics remain or
+the preview fails. Opening a saved view and resizing the browser use the same
+renderer and do not call the model.
+
+The [responsive layout fixture](apps/playground/tests/responsive-layout.tsx)
+uses the same spec, catalog and selection bindings in DOM and React. Run
+`pnpm test:e2e e2e/responsive-layout.spec.ts` to exercise resizing and repair.
+
 ## Run the Fevex sales dashboard
 
 Use a sibling checkout of `fevex` containing the dashboard integration. Install its Bun workspace dependencies and build its packages following the Fevex setup. Prepare Unfol from this checkout.

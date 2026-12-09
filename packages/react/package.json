@@ -5,16 +5,18 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.tsx"
+    ".": "./src/index.tsx",
+    "./layout": "./src/layout.tsx"
   },
   "publishConfig": {
     "exports": {
-      ".": { "types": "./dist/index.d.mts", "import": "./dist/index.mjs" }
+      ".": { "types": "./dist/index.d.mts", "import": "./dist/index.mjs" },
+      "./layout": { "types": "./dist/layout.d.mts", "import": "./dist/layout.mjs" }
     }
   },
   "files": ["dist"],
   "scripts": {
-    "build": "tsdown src/index.tsx --dts",
+    "build": "tsdown src/index.tsx src/layout.tsx --dts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

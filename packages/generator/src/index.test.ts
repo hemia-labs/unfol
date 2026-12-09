@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Catalog, SpecMigration, UISpec } from "@unfol/core";
-import { createGenerator, openSavedTool, validateSavedView, type GenerateRequest } from "./index";
+import { createGenerator, openSavedTool, validateSavedView, type GenerateRequest, type LayoutDiagnostic } from "./index";
 
 const request: GenerateRequest = {
   prompt: "Search orders by number and show their status",
@@ -42,6 +42,38 @@ describe("generate", () => {
     const model = vi.fn().mockResolvedValue(JSON.stringify(spec));
     expect(await createGenerator(model)(request)).toEqual({ ok: true, spec });
     expect(model).toHaveBeenCalledExactlyOnceWith(request);
+  });
+
+  const overflow: LayoutDiagnostic = {
+    code: "HORIZONTAL_OVERFLOW", nodeId: "comparison", containerWidth: 300, actualWidth: 300, requiredWidth: 480,
+  };
+
+  it("returns the remaining layout diagnostics after one repair attempt", async () => {
+    const model = vi.fn().mockResolvedValue(spec);
+    const inspectLayout = vi.fn().mockResolvedValue([overflow]);
+    await expect(createGenerator(model, { inspectLayout })(request)).resolves.toMatchObject({
+      ok: false, code: "LAYOUT_ERROR", diagnostics: [overflow],
+    });
+    expect(model).toHaveBeenCalledTimes(2);
+    expect(model).toHaveBeenNthCalledWith(1, request);
+    expect(model).toHaveBeenNthCalledWith(2, request, { spec, diagnostics: [overflow] });
+    expect(inspectLayout).toHaveBeenCalledTimes(2);
+  });
+
+  it("validates the repair before previewing it", async () => {
+    const model = vi.fn().mockResolvedValueOnce(spec).mockResolvedValueOnce({ ...spec, root: { type: "Unregistered" } });
+    const inspectLayout = vi.fn().mockReturnValue([overflow]);
+    await expect(createGenerator(model, { inspectLayout })(request)).resolves.toMatchObject({ ok: false, code: "INVALID_SPEC" });
+    expect(inspectLayout).toHaveBeenCalledExactlyOnceWith(spec);
+  });
+
+  it("reports a failed preview without asking the model to repair the renderer", async () => {
+    const model = vi.fn().mockResolvedValue(spec);
+    const inspectLayout = vi.fn().mockRejectedValue(new Error("Browser closed."));
+    await expect(createGenerator(model, { inspectLayout })(request)).resolves.toEqual({
+      ok: false, code: "LAYOUT_ERROR", message: "Could not inspect the view: Browser closed.",
+    });
+    expect(model).toHaveBeenCalledTimes(1);
   });
 
   it("validates generated views without a host restoration state", async () => {

@@ -11,6 +11,12 @@ export type Shape =
 export type PropContract = Shape & { editable?: boolean; required?: boolean };
 
 export type ComponentContract = {
+  description?: string;
+  /** Guidance for composing a view with this component. */
+  layout?: {
+    preferredWidth?: "compact" | "full";
+    variants?: Readonly<Record<string, string>>;
+  };
   props?: Record<string, PropContract>;
   constraints?: readonly FieldConstraint[];
   events?: readonly string[];
