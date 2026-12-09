@@ -18,18 +18,18 @@ export type EditResult =
   | { ok: true; revision: number; spec: UISpec }
   | { ok: false; diagnostic: EditDiagnostic };
 
-type Location = { node: UINode; parent?: Location };
+type Location = { node: UINode; parent?: Location; inRepeat: boolean };
 
 function indexNodes(root: UINode, requireIds = false) {
   const nodes = new Map<string, Location>();
-  function visit(node: UINode, parent?: Location) {
-    const location = { node, parent };
+  function visit(node: UINode, parent?: Location, inRepeat = false) {
+    const location = { node, parent, inRepeat };
     if (node.id) {
       if (nodes.has(node.id)) throw new Error(`Duplicate block ID "${node.id}".`);
       nodes.set(node.id, location);
     } else if (requireIds) throw new Error(`A generated "${node.type}" block needs an ID.`);
-    for (const child of node.children ?? []) visit(child, location);
-    if (requireIds && node.repeat) indexNodes(node.repeat.template, true);
+    for (const child of node.children ?? []) visit(child, location, inRepeat);
+    if (node.repeat) visit(node.repeat.template, location, true);
   }
   visit(root);
   return nodes;
@@ -51,7 +51,7 @@ function changeSpec(spec: UISpec, nodes: Map<string, Location>, change: ViewChan
   if (!change || !["move", "add", "replace"].includes(change.op)) throw new Error("Unknown edit operation.");
   function locate(id: string) {
     const location = nodes.get(id);
-    if (!location) throw new Error(`Unknown block "${id}".`);
+    if (!location || location.inRepeat) throw new Error(`Unknown editable block "${id}".`);
     return location;
   }
   function newNode(node: unknown) {
@@ -62,6 +62,7 @@ function changeSpec(spec: UISpec, nodes: Map<string, Location>, change: ViewChan
     const replacement = newNode(change.node);
     if (replacement.id && replacement.id !== change.id) throw new Error("A replacement must keep the block ID.");
     replacement.id = change.id;
+    indexNodes(replacement, true);
     if (parent) parent.node.children!.splice(parent.node.children!.indexOf(node), 1, replacement);
     else spec.root = replacement;
     return;
@@ -73,6 +74,7 @@ function changeSpec(spec: UISpec, nodes: Map<string, Location>, change: ViewChan
   if (change.op === "add") {
     node = newNode(change.node);
     if (!node.id) throw new Error("A new block needs an ID.");
+    indexNodes(node, true);
   } else {
     const source = locate(change.id);
     if (!source.parent) throw new Error("The root block cannot be moved.");

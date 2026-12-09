@@ -85,13 +85,14 @@ chart and table, and selecting a branch refreshes them through a host action.
   contracts, including React components.
 - `prepareGeneration(request)` derives a prompt, a JSON Schema for the view
   and argument schemas for the registered read queries. Catalog-driven 1.2
-  generation requires a view ID and unique block IDs in each editable tree.
-  Register handlers on
-  the host and send its authorized `dataCatalog` in the generation request.
+  generation requires a view ID and unique block IDs in the document.
+  Register handlers on the host and send its authorized `dataCatalog` in the
+  generation request.
   `fields` describes host data and nested fields. Each `queries` entry names
   its arguments, result shape and distinct top-level `output` key.
-- The adapter receives the prepared request as its third argument when a
-  `dataCatalog` is present. Map provider tool calls to
+- The adapter receives the prepared request as its third argument with the
+  starter catalog, any catalog with `editableViews: true`, or a
+  `dataCatalog`. Map provider tool calls to
   `context.runQuery(name, args)`. Unfol checks the arguments and the result,
   projects object results with declared properties to those fields, and
   gives the adapter a binding such as `data.sales`. The host handler
@@ -121,7 +122,7 @@ the table and notes arrive.
 
 ### Edit blocks by ID
 
-Use schema 1.2 with a document ID and unique IDs in its static tree.
+Use schema 1.2 with a document ID and unique IDs for the blocks you name.
 `prepareViewEdit({ ...request, spec, baseRevision })` prepares a prompt and
 schema for a model to propose `move`, `add` or `replace` operations. Capture
 the revision before contacting the model and submit its batch to the same
@@ -137,7 +138,8 @@ if (edit.ok) editor.undo(edit.revision);
 ```
 
 Pass `beforeId` on a move or add to insert before a sibling. An omitted
-anchor appends the block. Replacement keeps the ID. One successful batch
+anchor appends the block. Give each new block an ID. Replacement keeps
+the ID of the block it replaces. One successful batch
 advances the revision once, as does undo. The commit callback must run
 synchronously and throw if the host rejects the proposed spec. A stale
 batch or rejected commit leaves the accepted revision available.

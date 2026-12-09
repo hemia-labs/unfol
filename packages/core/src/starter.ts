@@ -48,6 +48,7 @@ export const starterContracts = {
 export function createStarterCatalog(host: Partial<Catalog> = {}): Catalog {
   return {
     ...host,
+    editableViews: host.editableViews ?? true,
     components: { ...starterContracts, ...host.components },
     actions: host.actions ?? {},
     composition: host.composition ?? layoutGuidance,

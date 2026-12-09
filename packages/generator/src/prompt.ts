@@ -130,16 +130,14 @@ export function prepareViewEdit(request: GenerateRequest & { spec: UISpec; baseR
     ].join("\n"),
     schema: {
       $schema: "https://json-schema.org/draft/2020-12/schema",
-      $defs: { node: nodesFor(request, false) },
+      $defs: { node: nodesFor(request, true), replacement: nodesFor(request, false) },
       ...object({
         baseRevision: { const: request.baseRevision },
         operations: {
           type: "array", minItems: 1, items: { oneOf: [
             object({ op: { const: "move" }, id, ...placement }, ["op", "id", "parentId"]),
-            object({
-              op: { const: "add" }, node: { allOf: [node, { ...record, properties: { id }, required: ["id"] }] }, ...placement,
-            }, ["op", "node", "parentId"]),
-            object({ op: { const: "replace" }, id, node }, ["op", "id", "node"]),
+            object({ op: { const: "add" }, node, ...placement }, ["op", "node", "parentId"]),
+            object({ op: { const: "replace" }, id, node: { $ref: "#/$defs/replacement" } }, ["op", "id", "node"]),
           ] },
         },
       }, ["baseRevision", "operations"]),

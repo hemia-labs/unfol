@@ -48,6 +48,7 @@ describe("catalog-driven generation", () => {
   });
 
   it("rejects non-addressable generated views while legacy generation still accepts anonymous blocks", async () => {
+    const legacyCatalog = { components: catalog.components, actions: catalog.actions };
     const candidates: [UISpec, string][] = [
       [{ ...initial, id: undefined }, "view ID"],
       [{ ...initial, root: { ...initial.root, id: undefined } }, "block needs an ID"],
@@ -58,8 +59,18 @@ describe("catalog-driven generation", () => {
       await expect(generate({ ...request, dataCatalog: { queries: {} } })).resolves.toMatchObject({
         ok: false, code: "INVALID_SPEC", message: expect.stringContaining(message),
       });
-      await expect(generate({ ...request, dataCatalog: undefined })).resolves.toMatchObject({ ok: true });
+      await expect(generate({ ...request, catalog: legacyCatalog, dataCatalog: undefined })).resolves.toMatchObject({ ok: true });
     }
+  });
+
+  it("prepares starter-only requests and requires IDs for streams without an opted-in catalog", async () => {
+    const complete = vi.fn(() => initial);
+    await expect(createGenerator(complete)({ ...request, dataCatalog: undefined })).resolves.toMatchObject({ ok: true });
+    expect(complete).toHaveBeenCalledWith(expect.any(Object), undefined, expect.objectContaining({ schema: expect.any(Object) }));
+    const generate = createGenerator(async function* () { yield { ...initial, id: undefined }; });
+    await expect(generate({
+      ...request, catalog: { components: catalog.components, actions: catalog.actions }, dataCatalog: undefined,
+    })).resolves.toMatchObject({ ok: false, code: "INVALID_SPEC", message: expect.stringContaining("view ID") });
   });
 
   it("runs only declared queries with validated inputs, and preserves source metadata", async () => {
@@ -178,5 +189,21 @@ describe("localized view editing", () => {
     expect(editor.spec).toEqual(initial);
     expect(editor.revision).toBe(0);
     expect(editor.canUndo).toBe(false);
+  });
+
+  it("requires IDs for every new descendant and rejects collisions inside repeat templates", () => {
+    const commit = vi.fn();
+    const editor = createViewEditor(initial, commit);
+    const anonymous = { id: "group", type: "Stack", children: [{ type: "Metric" }] };
+    const duplicate = { id: "group", type: "Stack", repeat: { from: "data.rows", key: "id", template: { type: "TextField", id: "editor" } } };
+    for (const [node, message] of [[anonymous, "block needs an ID"], [duplicate, "Duplicate block ID"]] as const) {
+      expect(editor.apply({ baseRevision: 0, operations: [{ op: "add", parentId: "totals", node }] })).toMatchObject({
+        ok: false, diagnostic: { code: "INVALID_EDIT", message: expect.stringContaining(message) },
+      });
+    }
+    expect(editor.apply({ baseRevision: 0, operations: [{ op: "replace", id: "editor", node: { ...anonymous, id: undefined } }] })).toMatchObject({
+      ok: false, diagnostic: { code: "INVALID_EDIT", message: expect.stringContaining("block needs an ID") },
+    });
+    expect(commit).not.toHaveBeenCalled();
   });
 });

@@ -316,7 +316,7 @@ export function createGenerator(complete: Complete, options?: GeneratorOptions) 
     let session: ReturnType<typeof createQuerySession> | undefined;
     let context: GenerationContext | undefined;
     try {
-      if (request.dataCatalog || options?.onPreview) {
+      if (request.catalog.editableViews || request.dataCatalog || options?.onPreview) {
         session = createQuerySession(request.dataCatalog ?? { queries: {} }, options?.queries ?? {}, request.dataShape);
         context = { ...prepareGeneration(request), runQuery: session.runQuery };
       }
@@ -364,7 +364,7 @@ export function createGenerator(complete: Complete, options?: GeneratorOptions) 
       if (!isStream(output)) return validateOutput(output, request, session);
       let last: GeneratedView | undefined;
       for await (const frame of output) {
-        const checked = validateOutput(frame, request, session);
+        const checked = validateOutput(frame, request, session, true);
         if (!checked.ok) return checked;
         last = checked;
         if (options?.onPreview) await options.onPreview(structuredClone(checked));
@@ -375,7 +375,12 @@ export function createGenerator(complete: Complete, options?: GeneratorOptions) 
     }
   }
 
-  function validateOutput(output: unknown, request: GenerateRequest, session?: ReturnType<typeof createQuerySession>): GenerateResult {
+  function validateOutput(
+    output: unknown,
+    request: GenerateRequest,
+    session?: ReturnType<typeof createQuerySession>,
+    requireIds = session !== undefined,
+  ): GenerateResult {
     if (typeof output === "string") {
       try {
         output = JSON.parse(output);
@@ -401,7 +406,7 @@ export function createGenerator(complete: Complete, options?: GeneratorOptions) 
     if (result.spec.schemaVersion !== request.schemaVersion) {
       return { ok: false, code: "INVALID_SPEC", message: "The spec uses a different schema version." };
     }
-    if (session && request.schemaVersion === "1.2") {
+    if (requireIds && request.schemaVersion === "1.2") {
       try { assertEditableIds(result.spec); }
       catch (error) {
         return { ok: false, code: "INVALID_SPEC", message: error instanceof Error ? error.message : "Invalid block IDs." };
