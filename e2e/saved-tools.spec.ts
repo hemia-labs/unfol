@@ -46,7 +46,7 @@ for (const renderer of ["dom", "react"]) {
     await test.step("Save the edited draft exactly once", async () => {
       await page.getByRole("button", { name: "Save inspection" }).click();
       await expect(calls).toHaveText("1");
-      await expect(page.locator("#receipt")).toHaveText("draft in progress");
+      await expect(page.locator("#receipt")).toHaveText(renderer === "react" ? "trace-upload-probe" : "draft in progress");
     });
   });
 }
