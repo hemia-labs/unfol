@@ -377,20 +377,37 @@ For SDK browser tests, GitHub Actions uploads the failed tests' traces in the `p
 ## Runtime benchmark
 
 Run `pnpm exec playwright install chromium` once, then run
-`pnpm benchmark:runtime`. The benchmark reports the byte size of the
-self-contained, minified browser bundle using gzip level 9. The bundle
-includes the runtime, core, and validation dependencies.
+`pnpm benchmark:runtime`. CI uses the same command on Ubuntu 24.04 with
+the Node and Playwright versions pinned in the repository.
 
-Headless Chromium mounts 100 and 1,000 nodes, counting one stack and its
-text children. Each update changes a shared data binding on every text
-child. The report includes the median and the 95th percentile for
-synchronous mount and update times. It excludes browser startup, paint,
-and the DOM checks that verify the result. GitHub Actions includes these
-measurements in the job summary. The second scenario mounts two views of 1,000 keyed inputs, edits one draft
-and patches one record. CI verifies one component update per operation,
-focus, isolated drafts and cleanup. The budget is 16 ms p95 for each
-single-row operation and 20 KiB gzip for the runtime. The report also
-includes the change in JavaScript heap usage after garbage collection.
+The benchmark uses the native DOM runtime in headless Chromium:
+
+- Mount and update flat views of 100 and 1,000 nodes, with one shared
+  data binding across all labels.
+- Mount two forms of 1,000 keyed rows each. Edit one draft through an
+  input event, patch one record, reverse the first form's rows, save the
+  moved row, and unmount both forms. Each cycle checks focus, draft
+  isolation, keyed field reuse, the save payload, and cleanup.
+- Mount forms that restore 1,000 or 2,000 top-level or nested draft fields.
+
+The report lists median and p95 synchronous times, maximum field update
+callbacks per keyed operation, and the minified runtime bundle size
+including core and validation dependencies (gzip level 9). Flat update
+samples average 11 calls. Keyed edit samples time each event separately.
+Browser startup, paint, and the assertions are outside the timed work.
+
+The memory rows report V8 JavaScript heap deltas after forced garbage
+collection, using the warmed-up, unmounted page as the baseline. One
+snapshot captures the two live forms and another follows the measured
+mount and unmount cycles. These deltas describe JavaScript heap on this
+workload. Browser process memory and native DOM allocations are outside
+this measurement.
+
+The GitHub Actions job summary shows each observation and its budget.
+The command exits nonzero when a metric exceeds its budget or a
+functional check fails. The timing and heap budgets include headroom
+for runner variance. Use the recorded Chromium, CPU, and OS to compare
+runs.
 
 ## Community
 
