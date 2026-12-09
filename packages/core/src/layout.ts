@@ -12,7 +12,7 @@ export const layoutContracts = {
   },
   Section: {
     description: "Groups controls and content for one named task or topic. Its title is a visible heading and its children are stacked in reading order. Place controls directly before the content they affect.",
-    props: { title: { type: "string", required: true } },
+    props: { title: { type: "string", nonBlank: true, required: true } },
     acceptsChildren: true,
     layout: { preferredWidth: "full" },
   },

@@ -532,7 +532,7 @@ function assertProps(node: UINode, component: ComponentContract, path: string, s
         code: "INVALID_PROP",
         path: `${path}.props.${name}`,
         reference: actual,
-        message: propShapeMessage(name, node.type, contract.type, actual),
+        message: propShapeMessage(name, node.type, propShapeName(contract), actual),
       });
     }
   }
@@ -757,7 +757,7 @@ export function editableBindingKey(plan: NodePlan<ComponentContract>, prop: stri
 
   if (!matchesProp(value, binding.contract, binding.strict)) {
     const actual = valueType(value);
-    throw new Error(propShapeMessage(prop, node.type, binding.contract.type, actual));
+    throw new Error(propShapeMessage(prop, node.type, propShapeName(binding.contract), actual));
   }
 
   return binding.source.key;
@@ -769,7 +769,7 @@ export function editableBinding(plan: NodePlan<ComponentContract>, prop: string,
 }
 
 function bindingInputType(binding: Binding) {
-  return binding.condition ? typeof binding.condition.equals : binding.contract.type;
+  return binding.condition ? typeof binding.condition.equals : propShapeName(binding.contract);
 }
 
 export function assertDataBindingValue(plan: NodePlan<ComponentContract>, prop: string, binding: Binding, value: unknown): void {
@@ -892,9 +892,15 @@ function propShapeMessage(prop: string, component: string, expected: string, act
     : `${subject} expects ${expected}${source}, received ${actual}.`;
 }
 
+function propShapeName(contract: PropContract) {
+  return contract.type === "string" && contract.nonBlank ? "a non-blank string" : contract.type;
+}
+
 function matchesProp(value: unknown, contract: PropContract, strict: boolean) {
-  // Legacy renderer declarations check only the outer type.
-  return strict ? matchesShape(value, contract) : valueType(value) === contract.type;
+  if (strict) return matchesShape(value, contract);
+  // Legacy declarations keep outer-type validation unless opting into the string constraint.
+  const { type } = contract;
+  return type === "string" && contract.nonBlank ? matchesShape(value, contract) : valueType(value) === type;
 }
 
 function matchesBinding(value: unknown, binding: Binding) {

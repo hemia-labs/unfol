@@ -30,6 +30,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function compatible(actual: Shape, expected: Shape): boolean {
   if (actual.type !== expected.type) return false;
+  if (expected.type === "string" && expected.nonBlank) return actual.type === "string" && actual.nonBlank === true;
   if (expected.type === "array" && expected.items) {
     return actual.type === "array" && !!actual.items && compatible(actual.items, expected.items);
   }

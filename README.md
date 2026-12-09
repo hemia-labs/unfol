@@ -287,7 +287,7 @@ Add `layoutContracts` from `@unfol/core` to `catalog.components` and register
 the matching implementations from `createLayoutComponents()` in
 `@unfol/runtime/layout` or `createReactLayoutComponents()` in `@unfol/react/layout`.
 Both factories accept the host's CSS lengths for `gap` and `minItemWidth`.
-Use `Section` with a short `title` to group the controls and content for one
+Use `Section` with a short, non-blank `title` to group the controls and content for one
 task. It renders a named region with a visible level-two heading and a
 full-width row for each child. Use `Stack` for reading order without a heading
 and `Grid` for compact peers. The browser fits the columns to the container
@@ -303,6 +303,8 @@ actions belong with it. Mark full-width content and describe only the
 variants the host implements. For example, a comparison can declare
 `layout: { preferredWidth: "full", variants: { compact: "Uses tighter spacing in narrow containers." } }`.
 The host can apply the compact variant with CSS container queries.
+Use `nonBlank: true` on string shapes that must contain text. For a data
+binding to such a property, declare the same constraint in `dataShape`.
 
 | User task | Composition | Catalog and data to expose |
 | --- | --- | --- |

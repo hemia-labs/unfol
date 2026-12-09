@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { layoutContracts } from "@unfol/core";
 import type { Catalog, SpecMigration, UISpec } from "@unfol/core";
 import { createGenerator, openSavedTool, validateSavedView, type GenerateRequest, type LayoutDiagnostic } from "./index";
 
@@ -42,6 +43,22 @@ describe("generate", () => {
     const model = vi.fn().mockResolvedValue(JSON.stringify(spec));
     expect(await createGenerator(model)(request)).toEqual({ ok: true, spec });
     expect(model).toHaveBeenCalledExactlyOnceWith(request);
+  });
+
+  it("requires a non-blank section title from literals, state and declared data", () => {
+    const context = { catalog: { components: layoutContracts, actions: {} }, dataShape: { name: { type: "string" } } } as const;
+    const section: UISpec = { schemaVersion: "1.2", root: { type: "Section", props: { title: " \t" } } };
+    expect(validateSavedView(section, context)).toMatchObject({ ok: false, message: expect.stringContaining("root.props.title") });
+
+    section.state = { name: "" };
+    section.root = { type: "Section", bind: { title: "state.name" } };
+    expect(validateSavedView(section, context)).toMatchObject({ ok: false, message: expect.stringContaining("root.bind.title") });
+
+    section.root.bind!.title = "data.name";
+    expect(validateSavedView(section, context)).toMatchObject({ ok: false, message: expect.stringContaining("root.bind.title") });
+    expect(validateSavedView(section, {
+      ...context, dataShape: { name: { type: "string", nonBlank: true } },
+    })).toMatchObject({ ok: true });
   });
 
   const overflow: LayoutDiagnostic = {

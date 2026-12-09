@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { inspectLayout } from "./layout";
+import { createUnfol } from "./index";
+import { createLayoutComponents, inspectLayout } from "./layout";
 
 function box(clientWidth: number, scrollWidth = clientWidth) {
   const element = document.createElement("div");
@@ -28,4 +29,20 @@ it("checks the view boundary and ignores intentionally scrollable targets", () =
     { nodeId: "table", element: child, allowHorizontalScroll: true, minWidth: 480 },
     { nodeId: "detached", element: box(80, 100) },
   ])).toEqual([]);
+});
+
+it("rejects unnamed sections even when the host only registers the renderer", () => {
+  const runtime = createUnfol({ components: createLayoutComponents() });
+  const target = document.createElement("div");
+  expect(() => runtime.mount(target, {
+    schemaVersion: "1.2", root: { type: "Section", props: { title: "  " } },
+  })).toThrow(/non-blank string/);
+  const view = runtime.mount(target, {
+    schemaVersion: "1.2", root: { type: "Section", bind: { title: "data.name" } },
+  }, { data: { name: "Overview" } });
+  expect(() => view.updateData({ name: "\n" })).toThrow(/non-blank string/);
+  expect(target.querySelector("section")?.getAttribute("aria-label")).toBe("Overview");
+  view.updateData({ name: "Readings" });
+  expect(target.querySelector("h2")?.textContent).toBe("Readings");
+  view.unmount();
 });
