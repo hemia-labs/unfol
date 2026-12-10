@@ -23,9 +23,10 @@ const localStateAction = object({
 
 function shapeSchema(shape: Shape): Schema {
   const description = shape.description === undefined ? {} : { description: shape.description };
-  if (shape.type === "object" && shape.properties) {
-    const properties = Object.fromEntries(Object.entries(shape.properties).map(([key, value]) => [key, shapeSchema(value)]));
-    return { ...record, ...description, properties, required: Object.keys(properties) };
+  if (shape.type === "object" && (shape.properties || shape.optionalProperties)) {
+    const properties = Object.fromEntries(Object.entries({ ...shape.optionalProperties, ...shape.properties })
+      .map(([key, value]) => [key, shapeSchema(value)]));
+    return { ...record, ...description, properties, required: Object.keys(shape.properties ?? {}) };
   }
   if (shape.type === "array" && shape.items) return { type: "array", ...description, items: shapeSchema(shape.items) };
   if (shape.type === "string") return {
@@ -58,6 +59,8 @@ function nodesFor({ catalog, schemaVersion }: Pick<GenerateRequest, "catalog" | 
       });
     }
     const on: Record<string, Schema> = {};
+    const child = component.childTypes
+      ? { allOf: [node, { ...record, properties: { type: { enum: component.childTypes } } }] } : node;
     for (const event of component.events ?? []) {
       const actions = Object.entries(catalog.actions).filter(([action]) => allowsEventAction(component, event, action));
       const variants = actions.map(([action, contract]) => {
@@ -78,11 +81,11 @@ function nodesFor({ catalog, schemaVersion }: Pick<GenerateRequest, "catalog" | 
         type: { const: type }, props: object(props), bind: object(bind), on: object(on),
         ...(version12 && { id, conditions: object(conditions) }),
         ...(component.acceptsChildren && {
-          children: { type: "array", items: node },
+          children: { type: "array", items: child },
           ...(schemaVersion !== "1.0" && {
             repeat: object({
               from: { ...string, pattern: version12 ? "^(data|item)(\\.[^.]+)+$" : "^data\\.[^.]+$" },
-              key: id, state: record, template: node,
+              key: id, state: record, template: child,
             }, ["from", "key", "template"]),
           }),
         }),

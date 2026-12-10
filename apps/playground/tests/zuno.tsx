@@ -5,6 +5,7 @@ import { zunoComponents } from "@unfol/zuno";
 import { zunoComponentDefinitions } from "@unfol/zuno/catalog";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
+import { flexibleZunoSpec } from "./zuno-flex";
 import "./zuno.css";
 
 const params = new URLSearchParams(location.search);
@@ -12,6 +13,7 @@ const includeNote = params.has("note");
 const essentials = params.has("essentials");
 const extendedProps = params.has("props");
 const composition = params.has("composition");
+const flexible = params.has("flex");
 const extra = essentials ? ["Stack", "Grid", "Text", "Badge", "Alert", "Textarea", "Select", "Checkbox", "Metric"] as const : [];
 const catalog: Catalog = {
   editableViews: true,
@@ -22,7 +24,7 @@ const catalog: Catalog = {
     Button: zunoComponentDefinitions.Button,
     ...(includeNote && { TextField: zunoComponentDefinitions.TextField }),
     ...Object.fromEntries(extra.map(name => [name, zunoComponentDefinitions[name]])),
-    ...((extendedProps || composition) && zunoComponentDefinitions),
+    ...((extendedProps || composition || flexible) && zunoComponentDefinitions),
     DepartureStatus: { props: { text: { type: "string", required: true } } },
   },
   actions: {
@@ -42,7 +44,7 @@ const components = {
   Button: zunoComponents.Button,
   ...(includeNote && { TextField: zunoComponents.TextField }),
   ...Object.fromEntries(extra.map(name => [name, zunoComponents[name]])),
-  ...((extendedProps || composition) && zunoComponents),
+  ...((extendedProps || composition || flexible) && zunoComponents),
   DepartureStatus: { render: ({ props }) => <p role="status">{String(props.text)}</p> },
 } satisfies Record<string, ReactComponentDefinition>;
 
@@ -191,11 +193,11 @@ const request: GenerateRequest = {
     receipt: { type: "string" },
   },
 };
-const generate = createGenerator(() => proposal);
+const generate = createGenerator(() => flexible ? flexibleZunoSpec : proposal);
 const result = await generate(request);
 if (!result.ok) throw new Error(result.message);
 const { spec } = result;
-if (!includeNote && !essentials && !extendedProps && !composition) {
+if (!includeNote && !essentials && !extendedProps && !composition && !flexible) {
   const unavailable = await createGenerator(() => ({ ...proposal, root: note }))(request);
   document.querySelector("output")!.textContent = unavailable.ok ? "Accepted" : unavailable.message;
 }

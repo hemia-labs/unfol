@@ -22,8 +22,12 @@ function declaredValue(value: unknown, shape: Shape): unknown {
     const itemShape = shape.items;
     return (value as unknown[]).map(item => declaredValue(item, itemShape));
   }
-  if (shape.type === "object" && shape.properties) {
-    return Object.fromEntries(Object.entries(shape.properties).map(([key, field]) => [key, declaredValue(fieldValue(value, [key]), field)]));
+  if (shape.type === "object" && (shape.properties || shape.optionalProperties)) {
+    const fields = [
+      ...Object.entries(shape.properties ?? {}),
+      ...Object.entries(shape.optionalProperties ?? {}).filter(([key]) => fieldValue(value, [key]) !== undefined),
+    ];
+    return Object.fromEntries(fields.map(([key, field]) => [key, declaredValue(fieldValue(value, [key]), field)]));
   }
   return value;
 }

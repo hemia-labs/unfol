@@ -1,13 +1,13 @@
 import type { UINode } from "./index";
 
 export type CatalogVersion = { version?: string; compatibleVersions?: readonly string[] };
-export type FieldConstraint = { fields: string; records: string };
+export type FieldConstraint = { fields: string; records: string; fieldKey?: string };
 
 export type Shape = (
   | { type: "string"; nonBlank?: true; values?: readonly string[] }
   | { type: "number" | "boolean" }
   | { type: "array"; items?: Shape }
-  | { type: "object"; properties?: Record<string, Shape> }
+  | { type: "object"; properties?: Record<string, Shape>; optionalProperties?: Record<string, Shape> }
 ) & { description?: string };
 
 export type PropContract = Shape & { editable?: boolean; required?: boolean };
@@ -25,6 +25,8 @@ export type ComponentContract = {
   /** Restrict the actions that may be wired to a declared event. */
   eventActions?: Readonly<Record<string, readonly string[]>>;
   acceptsChildren?: boolean;
+  /** Accepted types for direct children and the direct repeat template. */
+  childTypes?: readonly string[];
 };
 
 export type ActionContract = {
@@ -66,7 +68,9 @@ export function matchesShape(value: unknown, shape: Shape): boolean {
     case "object":
       return value !== null && typeof value === "object" && !Array.isArray(value) &&
         Object.entries(shape.properties ?? {}).every(([name, child]) =>
-          Object.hasOwn(value, name) && matchesShape((value as Record<string, unknown>)[name], child));
+          Object.hasOwn(value, name) && matchesShape((value as Record<string, unknown>)[name], child)) &&
+        (!shape.optionalProperties || Object.entries(shape.optionalProperties).every(([name, child]) =>
+          !Object.hasOwn(value, name) || matchesShape((value as Record<string, unknown>)[name], child)));
     case "number":
       return typeof value === "number" && Number.isFinite(value);
     case "string":
@@ -75,6 +79,13 @@ export function matchesShape(value: unknown, shape: Shape): boolean {
     default:
       return typeof value === shape.type;
   }
+}
+
+export function recordFieldNames(value: unknown, fieldKey?: string): string[] | undefined {
+  if (!Array.isArray(value)) return;
+  const names = fieldKey === undefined ? value : Array.from(value, entry =>
+    entry && typeof entry === "object" ? catalogEntry(entry as Record<string, unknown>, fieldKey) : undefined);
+  return everyItem(names, name => typeof name === "string") ? names : undefined;
 }
 
 export function recordsHaveFields(fields: readonly string[], records: unknown): boolean {
@@ -87,4 +98,11 @@ export function recordsHaveFields(fields: readonly string[], records: unknown): 
 export function allowsEventAction(component: ComponentContract, event: string, action: string): boolean {
   const allowed = catalogEntry(component.eventActions, event);
   return !allowed || allowed.includes(action);
+}
+
+export function rejectsChild(component: ComponentContract, node: UINode): string | undefined {
+  const types = component.childTypes;
+  if (!types) return;
+  return node.children?.find(child => !types.includes(child.type))?.type ??
+    (node.repeat && !types.includes(node.repeat.template.type) ? node.repeat.template.type : undefined);
 }

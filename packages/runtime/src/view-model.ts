@@ -4,7 +4,7 @@ import { BindingIndex } from "./binding-index";
 import { snapshot } from "./host-values";
 export { snapshotValues } from "./host-values";
 import {
-  acceptsCatalog, allowsEventAction, bindingPath, catalogEntry, fieldValue, isPlainObject, localStateTarget, matchesShape, missingRequiredProp, recordsHaveFields, validateSpec,
+  acceptsCatalog, allowsEventAction, bindingPath, catalogEntry, fieldValue, isPlainObject, localStateTarget, matchesShape, missingRequiredProp, recordFieldNames, recordsHaveFields, rejectsChild, validateSpec,
   type Catalog, type ComponentContract, type FieldConstraint, type PropContract, type Shape,
   type BindingPath, type CatalogVersion, type Condition, type Diagnostic, type UINode, type UISpec,
 } from "@unfol/core";
@@ -475,6 +475,13 @@ export function planTree<T extends ComponentContract>(
       message: `Component "${node.type}" does not accept children.`,
     });
   }
+  const rejected = rejectsChild(contract, node);
+  if (rejected !== undefined) {
+    throw new MountError({
+      code: "UNEXPECTED_CHILDREN", path: `${path}.children`, reference: rejected,
+      message: `Component "${node.type}" does not accept "${rejected}" as a child.`,
+    });
+  }
 
   let repeat: RepeatPlan<T> | undefined;
   if (node.repeat) {
@@ -932,14 +939,15 @@ function matchesBinding(value: unknown, binding: Binding) {
 }
 
 function assertFieldConstraint(
-  plan: NodePlan<ComponentContract>, { fields, records }: FieldConstraint, sources: Sources, path = plan.path,
+  plan: NodePlan<ComponentContract>, { fields, records, fieldKey }: FieldConstraint, sources: Sources, path = plan.path,
 ) {
   const fieldsBinding = plan.bindings.get(fields);
   const recordsBinding = plan.bindings.get(records);
   const names = fieldsBinding ? resolveBinding(fieldsBinding, sources) : catalogEntry(plan.node.props, fields);
   const rows = recordsBinding ? resolveBinding(recordsBinding, sources) : catalogEntry(plan.node.props, records);
   if (names === undefined || rows === undefined) return;
-  if (!Array.isArray(names) || !names.every(name => typeof name === "string") || !recordsHaveFields(names, rows)) {
+  const keys = recordFieldNames(names, fieldKey);
+  if (!keys || !recordsHaveFields(keys, rows)) {
     const source = fieldsBinding ? "bind" : "props";
     throw new MountError({ code: "INVALID_PROP", path: `${path}.${source}.${fields}`, reference: records,
       message: `${fields} must exist in the bound ${records}.` });

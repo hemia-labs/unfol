@@ -59,28 +59,82 @@ events. React refs, callbacks and render overrides belong to the host.
 | `Text` | `text` | `variant` (`body`, `muted`, `lead`, `small`, `caption`, `code`, `blockquote`, `h1`–`h4`) |
 | `Badge` | `label` | `variant` (`default`, `secondary`, `outline`, `destructive`) |
 | `Alert` | `title` | `description`, `variant` (`default`, `success`, `warning`, `info`, `destructive`) |
-| `Button` | `label` | `disabled`, `loading`, `size` (`default`, `sm`, `lg`, `icon`), `variant` (`default`, `secondary`, `outline`, `destructive`, `ghost`, `link`), `press` |
-| `TextField` | `label` | Shared text input props, native `type`, string `min`, `max`, `step`, `pattern` |
+| `Button` | `label` | `disabled`, `loading`, `size` (`default`, `sm`, `lg`, `icon`), `variant` (`default`, `secondary`, `outline`, `destructive`, `ghost`, `link`), `press`, `type` (`button`, `submit`) |
+| `TextField` / `Input` | `label` | Shared text input props, native `type`, string `min`, `max`, `step`, `pattern`, `submit` on Enter outside a form |
 | `Textarea` | `label` | Shared text input props, `rows` (defaults to 4), `cols`, `wrap` (`soft`, `hard`, `off`) |
 | `Filter` | `label`, string `options` | Shared selector props |
 | `Select` | `label` | Shared selector props, `options` with string `label` and `value`, and `groups` with a `label` and their own `options` |
 | `Checkbox` | `label` | Shared field props, `checked`, `defaultChecked`, `indeterminate`, `readOnly`, `value`, `uncheckedValue` |
-| `Table` | `label`, `columns` containing field names, `rows` containing records | `density` (`comfortable`, `compact`), `caption`, `emptyMessage`, `containerClassName` |
+| `Table` | `label` | `columns` or `columnDefinitions`, `rows` or `TableRow` children, `density` (`comfortable`, `compact`), `caption`, `emptyMessage`, `containerClassName` |
 | `Metric` | `label`, numeric `value` | `unit`, `comparison`, `trend` text, `trendDirection` (`up`, `down`, `flat`), `trendSentiment` (`positive`, `negative`, `neutral`) |
 
 The catalog also registers:
 
 - Layout and navigation: `Card`, `Separator`, `Heading`, `Tabs`, `Accordion`, `Collapsible`, `Carousel`, `Link` and `Pagination`.
-- Detail and contextual UI: `Dialog`, `Drawer`, `Popover`, `Tooltip` and `DropdownMenu`.
-- Inputs and selection: `Input` (same contract as `TextField`), `Radio`, `Switch`, `Slider`, `Toggle`, `ToggleGroup` and `ButtonGroup`.
-- Media and feedback: `Image`, `Avatar`, `Progress`, `Skeleton` and `Spinner`.
+- Detail and contextual UI — `Dialog`, `Drawer`, `AlertDialog`, `Popover`, `Tooltip` and `DropdownMenu`.
+- Forms and selection — `Form`, `Field`, `Combobox`, `Radio`, `Switch`, `Slider`, `Toggle`, `ToggleGroup` and `ButtonGroup`.
+- Media and feedback — `Image`, `Avatar`, `Progress`, `Skeleton`, `Spinner` and `Empty`.
 
 `Tabs` pairs its `tabs` entries with child panels in the same order. It keeps
-panels mounted so switching tabs preserves their controls. Bind the `open`
+panels mounted so switching tabs preserves their controls. Use `variant`,
+`shape` and `indicatorPosition` for the tab style. `Popover`, `Tooltip`,
+`DropdownMenu` and `Combobox` accept `side`, `align` and `sideOffset`.
+A `Slider` uses `value` for one thumb or `values` for a range. Set
+`thumbLabels` to name the range endpoints, and `showValue` to show the current value.
+
+Bind the `open`
 prop of a `Drawer` or `Dialog` to the boolean it should update on close.
 Use `on: { press: { action: "state.set", setState: { path: "state.open",
 value: true } } }` on a sibling button to open it. Declare `open: false` in
 `state` for one drawer per view or `repeat.state` for one drawer per record.
+
+Set `layout: "sections"` on a `Card`, `Dialog` or `Drawer` to give its
+content an explicit structure. Use the corresponding `Header`, `Content`
+and `Footer` children. A `Dialog` or `Drawer` keeps its accessible title
+and optional description above those children. `AlertDialog` supplies
+explicit confirm and cancel actions. Wire its `confirm` and `cancel` events
+and bind `open` to keep the overlay and local state in sync.
+
+## Compose tables and forms
+
+`Table.columns` lists record keys. Choose `columnDefinitions` with
+`{ field, label, align? }` when the header needs its own display label or
+alignment. Bind `rows` for plain cell values. For custom cells, use
+`TableRow` children or a `TableRow` repeat template, and use `TableCell`
+for each column. Cells can render bound `text` or `number`, or hold
+components such as a badge and a detail button.
+
+`Combobox` searches its labeled options. Bind its editable `value` to
+state and handle `change` when the user selects an option. It emits the
+option value through the binding and displays its label in the control.
+
+`Input`, `Textarea`, `Filter`, `Select`, `Combobox`, `Checkbox`,
+`Radio` and `Switch` accept `checks`, `validateOn`, `helpText` and
+`errorMessage`. Use `checks` for `required`, `email`, `minLength`,
+`maxLength`, `min` or `max`. The four limit rules use `args.limit`.
+Each rule supplies its own `message`. Choose `change`, `blur` or
+`submit` for when to reveal errors.
+
+```json
+{
+  "type": "Input",
+  "props": {
+    "label": "Note",
+    "validateOn": "submit",
+    "checks": [
+      { "type": "required", "message": "Enter a note." },
+      { "type": "minLength", "args": { "limit": 4 }, "message": "Use at least 4 characters." }
+    ]
+  },
+  "bind": { "value": "state.note" }
+}
+```
+
+Place the controls and a `Button` with `type: "submit"` inside a `Form`.
+Wire the save or validation action to `Form.on.submit`. An invalid field
+blocks the event and receives focus. An input outside a form can wire its
+own `submit` event to Enter. Keep server validation for actions that
+persist a draft.
 
 `Stack` defaults to vertical. A horizontal stack wraps when controls run out
 of space. `Grid.columns` sets a maximum and lets the grid use fewer columns

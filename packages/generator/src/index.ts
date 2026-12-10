@@ -1,6 +1,6 @@
 import {
   acceptsCatalog, allowsEventAction, assertEditableIds, bindingPath, catalogEntry as own, fieldValue, matchesShape, migrateSpec,
-  localStateTarget, missingRequiredProp, recordsHaveFields, snapshotState, SUPPORTED_SCHEMA_VERSION, validateSpec,
+  localStateTarget, missingRequiredProp, recordFieldNames, recordsHaveFields, rejectsChild, snapshotState, SUPPORTED_SCHEMA_VERSION, validateSpec,
   type BindingPath, type Catalog, type LayoutDiagnostic, type MigrationDiagnosticCode, type FieldConstraint, type Shape, type SpecMigration, type UINode, type UISpec,
 } from "@unfol/core";
 import { createQuerySession, type DataCatalog, type QueryHandlers, type QueryResult, type QuerySource } from "./data-catalog";
@@ -62,6 +62,9 @@ function compatible(actual: Shape, expected: Shape): boolean {
     return Object.entries(expected.properties ?? {}).every(([name, shape]) => {
       const property = own(actual.properties, name);
       return property !== undefined && compatible(property, shape);
+    }) && Object.entries(expected.optionalProperties ?? {}).every(([name, shape]) => {
+      const property = own(actual.properties, name) ?? own(actual.optionalProperties, name);
+      return property === undefined || compatible(property, shape);
     });
   }
   return true;
@@ -117,18 +120,22 @@ function validFields(
   if (allowDataFields && fieldsSource?.kind === "data") {
     const shape = shapeAt(data, fieldsSource);
     // The Generator can validate the shape. Both renderers check the names against the actual rows.
-    return shape?.type === "array" && shape.items?.type === "string" &&
+    const item = shape?.type === "array" ? shape.items : undefined;
+    const namedField = item?.type === "object" && rule.fieldKey ? own(item.properties, rule.fieldKey) : undefined;
+    const field = rule.fieldKey ? namedField : item;
+    return field?.type === "string" &&
       (rowsSource?.kind === "data"
         ? rowShape?.type === "array" && rowShape.items?.type === "object"
         : recordsHaveFields([], rows));
   }
-  if (!Array.isArray(columns) || !columns.every((column) => typeof column === "string")) return false;
+  const names = recordFieldNames(columns, rule.fieldKey);
+  if (!names) return false;
   if (rowsSource?.kind === "data") {
     if (rowShape?.type !== "array" || rowShape.items?.type !== "object") return false;
     const { properties } = rowShape.items;
-    return columns.every((column) => own(properties, column) !== undefined);
+    return names.every((column) => own(properties, column) !== undefined);
   }
-  return recordsHaveFields(columns, rows);
+  return recordsHaveFields(names, rows);
 }
 
 export type SavedViewRequest = Pick<GenerateRequest, "catalog" | "dataShape"> & {
@@ -155,6 +162,8 @@ function checkSpec(spec: UISpec, { catalog, dataShape, state: restored }: SavedV
     if (!component) return `${path}.type: unknown component ${node.type}.`;
     nodes.push(node);
     if ((node.children?.length || node.repeat) && !component.acceptsChildren) return `${path}.children: ${node.type} rejects children.`;
+    const rejected = rejectsChild(component, node);
+    if (rejected !== undefined) return `${path}.children: ${node.type} rejects ${rejected}.`;
     const missing = missingRequiredProp(node, component.props);
     if (missing !== undefined) return `${path}.props.${missing}: required property.`;
 

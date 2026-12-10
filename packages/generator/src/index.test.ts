@@ -21,6 +21,43 @@ it("validates a local state action against the current scope and event", () => {
   } })).toMatchObject({ ok: false });
 });
 
+it("validates structured column keys and constrains repeated child types", () => {
+  const catalog: Catalog = { actions: {}, components: {
+    Table: {
+      acceptsChildren: true, childTypes: ["TableRow"],
+      constraints: [{ fields: "columns", records: "rows", fieldKey: "field" }],
+      props: {
+        columns: { type: "array", items: { type: "object",
+          properties: { field: { type: "string" }, label: { type: "string" } },
+          optionalProperties: { align: { type: "string", values: ["start", "end"] } },
+        } },
+        rows: { type: "array", items: { type: "object" } },
+      },
+    },
+    TableRow: {}, Button: {},
+  } };
+  const options = { catalog, dataShape: {
+    inventory: { type: "array", items: { type: "object", properties: { sku: { type: "string" } } } },
+  } } as const;
+  const validate = (root: UISpec["root"]) => validateSavedView({ schemaVersion: "1.2", root }, options);
+  const table: UISpec["root"] = { type: "Table",
+    props: { columns: [{ field: "sku", label: "SKU" }] },
+    bind: { rows: "data.inventory" },
+  };
+  expect(validate(table)).toMatchObject({ ok: true });
+  expect(validate({ ...table, props: { columns: [{ field: "missing", label: "SKU" }] } })).toMatchObject({
+    ok: false, message: expect.stringContaining("must exist in the bound rows"),
+  });
+  expect(validate({ ...table, props: { columns: [{ field: "sku", label: "SKU", align: true }] } })).toMatchObject({
+    ok: false, message: expect.stringContaining("invalid property"),
+  });
+  const repeat = { from: "data.inventory", key: "sku", template: { type: "TableRow" } };
+  expect(validate({ ...table, bind: undefined, repeat })).toMatchObject({ ok: true });
+  expect(validate({ ...table, bind: undefined, repeat: { ...repeat, template: { type: "Button" } } })).toMatchObject({
+    ok: false, message: expect.stringContaining("Table rejects Button"),
+  });
+});
+
 const request: GenerateRequest = {
   prompt: "Search orders by number and show their status",
   schemaVersion: "1.0",

@@ -1,5 +1,6 @@
 import { starterContracts, type ComponentContract } from "@unfol/core";
 import { extraDefinitions } from "./extra-catalog";
+import { validationProps } from "./form-contracts";
 
 const text = { type: "string" } as const;
 const number = { type: "number" } as const;
@@ -8,7 +9,7 @@ const label = starterContracts.Button.props.label;
 const className = { ...text, description: "Class names available in the host stylesheet." } as const;
 const value = { ...text, editable: true, description: "Bind to state for a controlled field." } as const;
 const strings = { type: "array", items: text } as const;
-const fieldOptions = { className, disabled: boolean, name: text, required: boolean, invalid: boolean };
+const fieldOptions = { className, disabled: boolean, name: text, required: boolean, invalid: boolean, ...validationProps };
 const textFieldOptions = {
   ...fieldOptions, value, defaultValue: text, placeholder: text, readOnly: boolean,
   autoComplete: text, minLength: number, maxLength: number,
@@ -20,7 +21,9 @@ const selectOptions = {
   values: { ...strings, editable: true, description: "Bind to an array in state for multiple selection." },
   defaultValues: strings,
 } as const;
-const labeledOptions = { type: "array", items: { type: "object", properties: { label, value: text } } } as const;
+const labeledOptions = {
+  type: "array", items: { type: "object", properties: { label, value: text }, optionalProperties: { disabled: boolean } },
+} as const;
 const headingLevel = { ...text, values: ["h1", "h2", "h3", "h4", "h5", "h6"] } as const;
 const gap = {
   ...text, values: ["none", "sm", "md", "lg", "xl"],
@@ -86,7 +89,7 @@ const baseDefinitions = {
     ...starterContracts.Button,
     props: {
       ...starterContracts.Button.props,
-      className, loading: boolean,
+      className, loading: boolean, type: { ...text, values: ["button", "submit"] },
       size: { ...text, values: ["default", "sm", "lg", "icon"] },
       variant: { ...text, values: ["default", "secondary", "outline", "destructive", "ghost", "link"] },
     },
@@ -98,7 +101,7 @@ const baseDefinitions = {
       type: { ...text, values: ["text", "search", "email", "tel", "url", "password", "number", "date", "datetime-local", "month", "time", "week"] },
       min: text, max: text, step: text, pattern: text,
     },
-    events: ["change", "focus", "blur"],
+    events: ["change", "focus", "blur", "submit"],
   },
   Textarea: {
     description: "Edit a multi-line draft. Bind value to state.",
@@ -128,8 +131,22 @@ const baseDefinitions = {
   },
   Table: {
     ...starterContracts.Table,
+    description: "Show records. Use columns and rows for a plain table, or columnDefinitions for labels and alignment. For custom cells, repeat TableRow with TableCell children and omit rows.",
+    acceptsChildren: true,
+    childTypes: ["TableRow"],
+    constraints: [
+      { fields: "columns", records: "rows" },
+      { fields: "columnDefinitions", records: "rows", fieldKey: "field" },
+    ],
     props: {
       ...starterContracts.Table.props, className, emptyMessage: text, caption: text, containerClassName: className,
+      columns: strings, rows: { ...starterContracts.Table.props.rows, required: false },
+      columnDefinitions: {
+        type: "array", items: { type: "object",
+          properties: { field: { ...text, nonBlank: true }, label },
+          optionalProperties: { align: { ...text, values: ["start", "center", "end"] } },
+        },
+      },
       density: { ...text, values: ["comfortable", "compact"] },
     },
   },
