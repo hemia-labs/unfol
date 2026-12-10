@@ -10,11 +10,18 @@ type Check = { type: typeof checkTypes[number]; message: string; args?: { limit:
 type Validator = () => HTMLElement | undefined;
 type Register = (check: Validator) => () => void;
 const FormContext = createContext<Register | undefined>(undefined);
-const controlSelector = 'input:not([type=hidden]),textarea,select,[role=combobox],[role=checkbox],[role=switch],[role=radio]';
+const controlSelector = '[data-unfol-control],input:not([type=hidden]),textarea,select,[role=combobox],[role=checkbox],[role=switch],[role=radio]';
 
 function empty(value: unknown): boolean {
   return value == null || value === false || (typeof value === "string" && value.trim() === "") ||
     (Array.isArray(value) && value.length === 0);
+}
+
+function selectValue(select: HTMLSelectElement) {
+  const selected = Array.from(select.selectedOptions)
+    .filter(option => !option.disabled && !option.closest("optgroup[disabled]"))
+    .map(option => option.value);
+  return select.multiple ? selected : selected[0] ?? "";
 }
 
 function valid(check: Check, value: unknown): boolean {
@@ -74,7 +81,8 @@ export function useFieldValidation(props: Props, initial: unknown, defaultTiming
     const error = native && !native.validity.valid ? native.validationMessage : undefined;
     setNativeError(error);
     setSeen(true);
-    const value = current ?? (native?.tagName === "SELECT" && !(native as HTMLSelectElement).multiple ? native.value : draft);
+    const value = native?.tagName === "SELECT" ? selectValue(native as HTMLSelectElement) : current ?? draft;
+    if (native?.tagName === "SELECT") setDraft(value);
     if (message(value) || error) return control;
   }
   useLayoutEffect(() => register?.(validate));

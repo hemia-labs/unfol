@@ -28,7 +28,10 @@ function shapeSchema(shape: Shape): Schema {
       .map(([key, value]) => [key, shapeSchema(value)]));
     return { ...record, ...description, properties, required: Object.keys(shape.properties ?? {}) };
   }
-  if (shape.type === "array" && shape.items) return { type: "array", ...description, items: shapeSchema(shape.items) };
+  if (shape.type === "array") return { type: "array", ...description,
+    ...(shape.items && { items: shapeSchema(shape.items) }),
+    ...(shape.minItems !== undefined && { minItems: shape.minItems }),
+  };
   if (shape.type === "string") return {
     ...string, ...description,
     ...(shape.nonBlank && { pattern: "\\S" }),
@@ -59,6 +62,16 @@ function nodesFor({ catalog, schemaVersion }: Pick<GenerateRequest, "catalog" | 
       });
     }
     const on: Record<string, Schema> = {};
+    for (const group of component.requiredSources ?? []) {
+      requirements.push({ anyOf: group.flatMap<Schema>(source => {
+        if (source === "children") return [{ required: [source], properties: { children: { minItems: 1 } } }];
+        if (source === "repeat") return [{ required: [source], properties: { repeat: record } }];
+        const name = source.slice(5);
+        return ["props", "bind", ...(conditions[name] ? ["conditions"] : [])].map(key => ({
+          required: [key], properties: { [key]: { ...record, required: [name] } },
+        }));
+      }) });
+    }
     const child = component.childTypes
       ? { allOf: [node, { ...record, properties: { type: { enum: component.childTypes } } }] } : node;
     for (const event of component.events ?? []) {

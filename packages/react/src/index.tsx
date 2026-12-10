@@ -12,6 +12,8 @@ type Values = Record<string, unknown>;
 export type ReactComponentContext = {
   props: Values;
   children: ReactNode;
+  /** Data and rendered child for each record in the node's repeat, in collection order. */
+  readRepeatedChildren?(): readonly { key: string; recordKey: string | number; data: Values; child: ReactNode }[];
   hasEditableBinding?(prop: string): boolean;
   writeBinding(prop: string, value: unknown): void;
   emit(event: string): void;
@@ -1209,15 +1211,21 @@ function RenderNode({ tree, state, scopePlan, store, data, actions, copyValues }
 
   const children = Array.from(tree.children, ([key, child]) =>
     <RenderNode key={key} tree={child} state={state} scopePlan={scopePlan} store={store} data={data} actions={actions} copyValues={copyValues} />);
-  if (tree.rows) {
-    for (const [id, row] of tree.rows) {
-      children.push(<RenderScope key={JSON.stringify([plan.repeat!.identity, id])} {...row} actions={actions} copyValues={copyValues} />);
+  const { rows } = tree;
+  const { repeat } = plan;
+  if (rows && repeat) {
+    for (const [id, row] of rows) {
+      children.push(<RenderScope key={JSON.stringify([repeat.identity, id])} {...row} actions={actions} copyValues={copyValues} />);
     }
   }
 
   return plan.component.render({
     props: copyValues(resolveProps(plan, { state, data })),
     children,
+    ...(rows && repeat && { readRepeatedChildren: () => Array.from(rows, ([key, row], index) => ({
+      key, recordKey: row.data[repeat.key] as string | number,
+      data: copyValues(row.data), child: children[tree.children.size + index],
+    })) }),
     hasEditableBinding(prop) {
       const binding = plan.bindings.get(prop);
       return binding?.source.kind === "state" && binding.contract.editable === true;

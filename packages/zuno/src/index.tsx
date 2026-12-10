@@ -1,11 +1,12 @@
 "use client";
 
-import { fieldValue } from "@unfol/core";
 import type { ReactComponentContext, ReactComponentDefinition } from "@unfol/react";
-import { Children, useId, type ComponentProps, type CSSProperties } from "react";
+import { useId, type ComponentProps, type CSSProperties } from "react";
 import { zunoComponentDefinitions } from "./catalog";
 import { editField, fieldProps, integer, textProp } from "./fields";
 import { extraComponents } from "./extra-components";
+import { registryComponents } from "./registry-components";
+import { blockComponents } from "./block-components";
 import { FieldFeedback, useFieldValidation } from "./form";
 import { Button } from "./ui/button";
 import { Alert, AlertContent, AlertDescription, AlertTitle } from "./ui/alert";
@@ -17,15 +18,9 @@ import { NativeSelect } from "./ui/native-select";
 import { StatCard, StatCardFooter, StatCardHeader, StatCardLabel, StatCardTrend, StatCardValue } from "./ui/stat-card";
 import { Textarea } from "./ui/textarea";
 import { typography } from "./ui/typography";
-import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "./ui/table";
+import { tableAlign, TableView, TableRowView } from "./table-view";
+import { TableCell, TableHead } from "./ui/table";
 import { cn } from "./ui/utils";
-
-function displayCell(value: unknown): string {
-  if (value == null) return "—";
-  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return String(value);
-  try { return JSON.stringify(value) ?? "—"; }
-  catch { return "—"; }
-}
 
 const spacing = { none: 0, sm: 2, md: 4, lg: 6, xl: 8 } as const;
 
@@ -34,8 +29,9 @@ function layoutGap(value: unknown) {
   return steps === undefined ? "1rem" : `calc(var(--spacing, 0.25rem) * ${steps})`;
 }
 
-function CheckboxField({ label, ...props }: ComponentProps<typeof Checkbox> & { label: string }) {
-  const id = useId();
+function CheckboxField({ label, id: controlId, ...props }: ComponentProps<typeof Checkbox> & { label: string }) {
+  const generatedId = useId();
+  const id = controlId ?? generatedId;
   return (
     <div className="flex min-h-11 items-center gap-2">
       <Checkbox id={id} {...props} />
@@ -90,11 +86,15 @@ function SelectControl({ context, options, groups = [], fallbackPlaceholder = fa
   const field = editField(context, key);
   const selected = props[key] as string | string[] | undefined;
   const initial = selected ?? (multiple ? props.defaultValues as string[] | undefined : textProp(props.defaultValue));
-  const validation = useFieldValidation(props, initial, "change", field.bound ? selected : undefined);
   const disabled = new Set(props.disabledOptions as string[] | undefined);
+  const choices = [...options, ...groups.flatMap(group => group.options)].filter(option => !option.disabled && !disabled.has(option.value));
+  const usable = (value: string) => choices.some(option => option.value === value);
   const matchesInitial = (option: Option) => option.value === initial;
   const showPlaceholder = !multiple && (props.placeholder !== undefined || (fallbackPlaceholder && initial !== undefined))
     && !options.some(matchesInitial) && !groups.some(group => group.options.some(matchesInitial));
+  const initialValue = multiple ? (Array.isArray(initial) ? initial.filter(usable) : [])
+    : typeof initial === "string" ? (usable(initial) ? initial : "") : showPlaceholder ? "" : choices[0]?.value ?? "";
+  const validation = useFieldValidation(props, initialValue, "change", field.bound ? initialValue : undefined);
   function option({ value, label, disabled: unavailable }: Option, index: number) {
     return <option key={index} value={value} disabled={unavailable || disabled.has(value)}>{label}</option>;
   }
@@ -139,12 +139,6 @@ function CheckboxControl({ context }: { context: ReactComponentContext }) {
   </FieldFeedback>;
 }
 
-const cellAlign = { start: "text-start", center: "text-center", end: "text-end" };
-
-function tableAlign(value: unknown) {
-  return cellAlign[value as keyof typeof cellAlign];
-}
-
 const textVariants = {
   body: ["p", typography.p], muted: ["p", typography.muted], lead: ["p", typography.lead],
   small: ["small", typography.small], caption: ["small", typography.caption], code: ["code", typography.code],
@@ -182,8 +176,10 @@ const baseComponents = {
         : "12rem";
       return <div className={textProp(props.className)} style={{
         display: "grid", minInlineSize: 0, gap,
+        containerType: "inline-size",
+        "--unfol-grid-gap": gap, "--unfol-grid-columns": columns || 99,
         gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, ${minWidth}), 1fr))`,
-      }}>{children}</div>;
+      } as CSSProperties}>{children}</div>;
     },
   },
   Section: {
@@ -192,7 +188,7 @@ const baseComponents = {
       const title = String(props.title);
       const Heading = (props.headingLevel ?? "h2") as "h1" | "h2" | "h3" | "h4" | "h5" | "h6";
       return (
-        <Card className={textProp(props.className)} role="region" aria-label={title}>
+        <Card className={textProp(props.className)} id={textProp(props.anchor)} role="region" aria-label={title}>
           <CardHeader>
             <Heading className="text-base font-semibold leading-6">{title}</Heading>
             {typeof props.description === "string" && <CardDescription>{props.description}</CardDescription>}
@@ -264,39 +260,11 @@ const baseComponents = {
   },
   Table: {
     ...zunoComponentDefinitions.Table,
-    render({ props, children }) {
-      const columns = props.columnDefinitions as { field: string; label: string; align?: string }[] | undefined ??
-        ((props.columns ?? []) as string[]).map(field => ({ field, label: field, align: undefined }));
-      const rows = (props.rows ?? []) as Record<string, unknown>[];
-      const label = String(props.label);
-      return <>
-        <Table aria-label={label} className={textProp(props.className)} density={props.density as ComponentProps<typeof Table>["density"]}
-          containerProps={{ role: "region", "aria-label": `${label} table`, tabIndex: 0, className: textProp(props.containerClassName) }}>
-          {typeof props.caption === "string" && <TableCaption>{props.caption}</TableCaption>}
-          <TableHeader>
-            <TableRow>
-              {columns.map((column, index) => <TableHead key={index} scope="col" className={tableAlign(column.align)}>{column.label}</TableHead>)}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map((row, index) => <TableRow key={index}>
-              {columns.map((column, columnIndex) => {
-                const value = fieldValue(row, [column.field]);
-                return <TableCell key={columnIndex} className={cn(tableAlign(column.align), typeof value === "number" && "tabular-nums")}>
-                  {displayCell(value)}
-                </TableCell>;
-              })}
-            </TableRow>)}
-            {children}
-          </TableBody>
-        </Table>
-        {!rows.length && Children.count(children) === 0 && <p className="text-sm text-muted-foreground">{String(props.emptyMessage ?? "No records")}</p>}
-      </>;
-    },
+    render: context => <TableView context={context} />,
   },
   TableRow: {
     ...zunoComponentDefinitions.TableRow,
-    render: ({ props, children }) => <TableRow className={textProp(props.className)}>{children}</TableRow>,
+    render: ({ props, children }) => <TableRowView props={props}>{children}</TableRowView>,
   },
   TableCell: {
     ...zunoComponentDefinitions.TableCell,
@@ -331,4 +299,8 @@ const baseComponents = {
   },
 } satisfies Record<string, ReactComponentDefinition>;
 
-export const zunoComponents = { ...baseComponents, ...extraComponents, Input: baseComponents.TextField } satisfies Record<keyof typeof zunoComponentDefinitions, ReactComponentDefinition>;
+export const zunoComponents = {
+  ...baseComponents, ...extraComponents, ...registryComponents, ...blockComponents,
+  Input: baseComponents.TextField, StatCard: baseComponents.Metric,
+  RadioGroup: extraComponents.Radio, NativeSelect: baseComponents.Select, Typography: baseComponents.Text,
+} satisfies Record<keyof typeof zunoComponentDefinitions, ReactComponentDefinition>;

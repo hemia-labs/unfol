@@ -10,23 +10,30 @@ export const ComboboxCollection = BaseCombobox.Collection
 
 const iconButton = "flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
 // The bordered field: focus and invalid styles follow the inner input (focus-within / has-[…]).
-const field = "flex w-full rounded-lg border border-input bg-background text-foreground focus-within:border-ring focus-within:outline-2 focus-within:-outline-offset-1 focus-within:outline-ring has-[[aria-invalid=true]]:border-destructive data-[disabled]:opacity-50"
+const field = "flex w-full min-w-0 rounded-lg border border-input bg-background text-foreground focus-within:border-ring focus-within:outline-2 focus-within:-outline-offset-1 focus-within:outline-ring has-[[aria-invalid=true]]:border-destructive data-[disabled]:opacity-50"
 const input = "min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-muted-foreground"
 
-type ComboboxInputProps = Omit<BaseCombobox.Input.Props, "className"> & { className?: string; showTrigger?: boolean; showClear?: boolean }
+type ComboboxInputProps = Omit<BaseCombobox.Input.Props, "className"> & {
+  className?: string
+  showTrigger?: boolean
+  showClear?: boolean
+  clearLabel?: string
+  triggerLabel?: string
+}
 
 // Single selection: the input group is the anchor, so the list matches its width.
-export function ComboboxInput({ className, showTrigger = true, showClear = false, ...props }: ComboboxInputProps) {
+export function ComboboxInput({ className, showTrigger = true, showClear = false,
+  clearLabel = "Clear selection", triggerLabel = "Show options", ...props }: ComboboxInputProps) {
   return (
     <BaseCombobox.InputGroup className={cn(field, "min-h-11 items-center gap-0.5 pe-1", className)}>
       <BaseCombobox.Input className={cn(input, "px-3 py-2")} {...props} />
       {showClear && (
-        <BaseCombobox.Clear aria-label="Clear selection" className={iconButton}>
+        <BaseCombobox.Clear aria-label={clearLabel} className={iconButton}>
           <svg viewBox="0 0 16 16" fill="none" className="size-4" aria-hidden="true"><path d="m4.5 4.5 7 7m0-7-7 7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
         </BaseCombobox.Clear>
       )}
       {showTrigger && (
-        <BaseCombobox.Trigger aria-label="Show options" className={iconButton}>
+        <BaseCombobox.Trigger aria-label={triggerLabel} className={iconButton}>
           <svg viewBox="0 0 16 16" fill="none" className="size-4" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </BaseCombobox.Trigger>
       )}

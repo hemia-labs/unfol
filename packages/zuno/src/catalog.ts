@@ -1,6 +1,8 @@
 import { starterContracts, type ComponentContract } from "@unfol/core";
 import { extraDefinitions } from "./extra-catalog";
 import { validationProps } from "./form-contracts";
+import { registryDefinitions } from "./registry-catalog";
+import { blockDefinitions } from "./block-catalog";
 
 const text = { type: "string" } as const;
 const number = { type: "number" } as const;
@@ -9,7 +11,7 @@ const label = starterContracts.Button.props.label;
 const className = { ...text, description: "Class names available in the host stylesheet." } as const;
 const value = { ...text, editable: true, description: "Bind to state for a controlled field." } as const;
 const strings = { type: "array", items: text } as const;
-const fieldOptions = { className, disabled: boolean, name: text, required: boolean, invalid: boolean, ...validationProps };
+const fieldOptions = { className, disabled: boolean, name: text, controlId: text, required: boolean, invalid: boolean, ...validationProps };
 const textFieldOptions = {
   ...fieldOptions, value, defaultValue: text, placeholder: text, readOnly: boolean,
   autoComplete: text, minLength: number, maxLength: number,
@@ -60,7 +62,7 @@ const baseDefinitions = {
   },
   Section: {
     ...starterContracts.Section,
-    props: { ...starterContracts.Section.props, className, description: text, headingLevel },
+    props: { ...starterContracts.Section.props, className, description: text, headingLevel, anchor: text },
   },
   Text: {
     description: "Show an instruction, explanation or supporting text.",
@@ -131,24 +133,31 @@ const baseDefinitions = {
   },
   Table: {
     ...starterContracts.Table,
-    description: "Show records. Use columns and rows for a plain table, or columnDefinitions for labels and alignment. For custom cells, repeat TableRow with TableCell children and omit rows.",
+    description: "Show records. For custom cells, repeat TableRow with TableCell children and omit rows. Enable sortable or set it per column. Use pageSize to paginate and selectable with rowKey for plain rows or the repeat key.",
     acceptsChildren: true,
     childTypes: ["TableRow"],
+    requiredSources: [["prop.columns", "prop.columnDefinitions"], ["prop.rows", "children", "repeat"]],
     constraints: [
       { fields: "columns", records: "rows" },
       { fields: "columnDefinitions", records: "rows", fieldKey: "field" },
     ],
     props: {
       ...starterContracts.Table.props, className, emptyMessage: text, caption: text, containerClassName: className,
-      columns: strings, rows: { ...starterContracts.Table.props.rows, required: false },
+      columns: { ...strings, minItems: 1 }, rows: { ...starterContracts.Table.props.rows, required: false },
       columnDefinitions: {
-        type: "array", items: { type: "object",
+        type: "array", minItems: 1, items: { type: "object",
           properties: { field: { ...text, nonBlank: true }, label },
-          optionalProperties: { align: { ...text, values: ["start", "center", "end"] } },
+          optionalProperties: { align: { ...text, values: ["start", "center", "end"] }, sortable: boolean },
         },
       },
       density: { ...text, values: ["comfortable", "compact"] },
+      sortable: boolean, selectable: boolean, rowKey: text,
+      sortBy: value, sortDirection: { ...text, values: ["asc", "desc"], editable: true },
+      selectedRows: { ...strings, editable: true },
+      pageSize: number, page: { ...number, editable: true },
+      previousLabel: text, nextLabel: text, selectRowLabel: text, paginationLabel: text,
     },
+    events: ["sort", "selectionChange", "pageChange"],
   },
   Metric: {
     ...starterContracts.Metric,
@@ -164,5 +173,11 @@ const baseDefinitions = {
 export const zunoComponentDefinitions = {
   ...baseDefinitions,
   ...extraDefinitions,
+  ...registryDefinitions,
+  ...blockDefinitions,
+  StatCard: baseDefinitions.Metric,
+  RadioGroup: extraDefinitions.Radio,
+  NativeSelect: baseDefinitions.Select,
+  Typography: baseDefinitions.Text,
   Input: baseDefinitions.TextField,
 };

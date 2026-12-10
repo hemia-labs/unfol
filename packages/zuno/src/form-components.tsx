@@ -23,27 +23,30 @@ export function placementOf(props: Props) {
 
 export function ComboboxView({ context }: { context: ReactComponentContext }) {
   const { props } = context;
-  const id = useId();
+  const generatedId = useId();
+  const id = textProp(props.controlId) ?? generatedId;
   const field = editField(context, "value");
   const options = props.options as Option[];
   const current = textProp(props.value);
   const initial = current ?? textProp(props.defaultValue);
   const option = options.find(item => item.value === initial) ?? null;
+  const clearValue = textProp(props.clearValue) ?? "";
   const validation = useFieldValidation(props, initial, "change", field.bound ? current : undefined);
   return <FieldFeedback field={validation}>
-    <div className="grid gap-1.5">
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1.5">
       <label htmlFor={id} className="text-sm font-medium">{String(props.label)}</label>
       <Combobox<Option> items={options} name={textProp(props.name)} disabled={props.disabled === true}
         itemToStringLabel={item => item.label} itemToStringValue={item => item.value}
         isItemEqualToValue={(item, selected) => item.value === selected.value}
         value={field.bound ? option : undefined} defaultValue={field.bound ? undefined : option}
         onValueChange={item => {
-          const value = item?.value ?? "";
+          const value = item?.value ?? clearValue;
           validation.change(value);
           field.change(value);
         }}>
         <ComboboxInput id={id} className={textProp(props.className)} placeholder={textProp(props.placeholder)}
-          showClear={props.showClear === true} showTrigger={props.showTrigger !== false}
+          showClear={props.showClear === true && current !== clearValue} showTrigger={props.showTrigger !== false}
+          clearLabel={textProp(props.clearLabel)} triggerLabel={textProp(props.triggerLabel)}
           aria-required={props.required === true || undefined} {...validation.controlProps}
           onFocus={field.onFocus} onBlur={() => { validation.blur(); field.onBlur(); }} />
         <ComboboxContent {...placementOf(props)}>

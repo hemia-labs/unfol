@@ -1,8 +1,8 @@
 import * as v from "valibot";
 import type { CatalogVersion } from "./catalog";
 
-export { allowsEventAction, catalogEntry, matchesShape, recordFieldNames, recordsHaveFields, rejectsChild,
-  type ActionContract, type Catalog, type CatalogVersion, type ComponentContract, type FieldConstraint, type PropContract, type Shape,
+export { allowsEventAction, catalogEntry, matchesShape, missingRequiredSource, recordFieldNames, recordsHaveFields, rejectsChild,
+  type ActionContract, type Catalog, type CatalogVersion, type ComponentContract, type FieldConstraint, type PropContract, type RequiredSource, type Shape,
 } from "./catalog";
 
 export { layoutContracts, layoutGuidance, type LayoutDiagnostic } from "./layout";

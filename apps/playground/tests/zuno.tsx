@@ -6,6 +6,7 @@ import { zunoComponentDefinitions } from "@unfol/zuno/catalog";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { flexibleZunoSpec } from "./zuno-flex";
+import { registryZunoSpec, robustDepartures, robustZunoSpec } from "./zuno-robust";
 import "./zuno.css";
 
 const params = new URLSearchParams(location.search);
@@ -14,6 +15,9 @@ const essentials = params.has("essentials");
 const extendedProps = params.has("props");
 const composition = params.has("composition");
 const flexible = params.has("flex");
+const robust = params.has("robust");
+const completeRegistry = params.has("registry");
+const fullCatalog = extendedProps || composition || flexible || robust || completeRegistry;
 const extra = essentials ? ["Stack", "Grid", "Text", "Badge", "Alert", "Textarea", "Select", "Checkbox", "Metric"] as const : [];
 const catalog: Catalog = {
   editableViews: true,
@@ -24,7 +28,7 @@ const catalog: Catalog = {
     Button: zunoComponentDefinitions.Button,
     ...(includeNote && { TextField: zunoComponentDefinitions.TextField }),
     ...Object.fromEntries(extra.map(name => [name, zunoComponentDefinitions[name]])),
-    ...((extendedProps || composition || flexible) && zunoComponentDefinitions),
+    ...(fullCatalog && zunoComponentDefinitions),
     DepartureStatus: { props: { text: { type: "string", required: true } } },
   },
   actions: {
@@ -44,7 +48,7 @@ const components = {
   Button: zunoComponents.Button,
   ...(includeNote && { TextField: zunoComponents.TextField }),
   ...Object.fromEntries(extra.map(name => [name, zunoComponents[name]])),
-  ...((extendedProps || composition || flexible) && zunoComponents),
+  ...(fullCatalog && zunoComponents),
   DepartureStatus: { render: ({ props }) => <p role="status">{String(props.text)}</p> },
 } satisfies Record<string, ReactComponentDefinition>;
 
@@ -193,11 +197,11 @@ const request: GenerateRequest = {
     receipt: { type: "string" },
   },
 };
-const generate = createGenerator(() => flexible ? flexibleZunoSpec : proposal);
+const generate = createGenerator(() => robust ? robustZunoSpec : completeRegistry ? registryZunoSpec : flexible ? flexibleZunoSpec : proposal);
 const result = await generate(request);
 if (!result.ok) throw new Error(result.message);
 const { spec } = result;
-if (!includeNote && !essentials && !extendedProps && !composition && !flexible) {
+if (!includeNote && !essentials && !fullCatalog) {
   const unavailable = await createGenerator(() => ({ ...proposal, root: note }))(request);
   document.querySelector("output")!.textContent = unavailable.ok ? "Accepted" : unavailable.message;
 }
@@ -211,7 +215,7 @@ function Departures() {
   const [line, setLine] = useState("North");
   const [receipt, setReceipt] = useState("");
   return <UnfolView catalog={catalog} components={components} spec={spec}
-    data={{ departures: departures[line] ?? [], receipt }}
+    data={{ departures: robust ? robustDepartures : departures[line] ?? [], receipt }}
     actions={{
       "departures.filter": ({ line }) => { setLine(String(line)); setReceipt(""); },
       "departures.route": ({ route, accessible, note }) => setReceipt(`${route} · ${accessible ? "step-free" : "standard"} · ${note}`),

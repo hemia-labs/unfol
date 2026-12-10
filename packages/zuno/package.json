@@ -12,13 +12,25 @@
   },
   "publishConfig": {
     "exports": {
-      ".": { "types": "./dist/index.d.mts", "import": "./dist/index.mjs" },
-      "./catalog": { "types": "./dist/catalog.d.mts", "import": "./dist/catalog.mjs" },
+      ".": {
+        "types": "./dist/index.d.mts",
+        "import": "./dist/index.mjs"
+      },
+      "./catalog": {
+        "types": "./dist/catalog.d.mts",
+        "import": "./dist/catalog.mjs"
+      },
       "./styles.css": "./styles.css",
       "./theme.css": "./theme.css"
     }
   },
-  "files": ["dist", "styles.css", "theme.css", "zuno-tokens.css", "LICENSE"],
+  "files": [
+    "dist",
+    "styles.css",
+    "theme.css",
+    "zuno-tokens.css",
+    "LICENSE"
+  ],
   "scripts": {
     "build": "tsdown src/index.tsx src/catalog.ts --dts",
     "typecheck": "tsc --noEmit"
@@ -27,6 +39,7 @@
     "@base-ui/react": "1.8.0",
     "@unfol/core": "workspace:*",
     "clsx": "2.1.1",
+    "react-day-picker": "9.14.0",
     "tailwind-merge": "3.3.1"
   },
   "peerDependencies": {

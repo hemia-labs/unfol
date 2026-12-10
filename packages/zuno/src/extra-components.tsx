@@ -3,7 +3,7 @@
 import type { ReactComponentContext, ReactComponentDefinition } from "@unfol/react";
 import { Children, useId, useRef, useState, type ComponentProps, type CSSProperties } from "react";
 import { extraDefinitions } from "./extra-catalog";
-import { editField, integer, textProp, type Props } from "./fields";
+import { editField, integer, safeUrl, textProp, type Props } from "./fields";
 import { ComboboxView, FieldView, placementOf, RadioView, SwitchView } from "./form-components";
 import { FormView } from "./form";
 import { Accordion, AccordionItem, AccordionTrigger, AccordionContent } from "./ui/accordion";
@@ -75,16 +75,6 @@ function toggled(context: ReactComponentContext, key: "checked" | "pressed") {
     value: field.bound ? booleanProp(props[key]) : undefined,
     initial: field.bound ? undefined : booleanProp(props[key]) ?? booleanProp(key === "checked" ? props.defaultChecked : props.defaultPressed),
   };
-}
-
-function safeUrl(value: unknown) {
-  if (typeof value !== "string" || !value.trim()) return;
-  try {
-    const url = new URL(value, "https://unfol.invalid");
-    if (["https:", "http:"].includes(url.protocol)) return value;
-  } catch {
-    return;
-  }
 }
 
 function TooltipView({ props }: { props: Props }) {
@@ -245,9 +235,9 @@ export const extraComponents = {
   Accordion: {
     ...extraDefinitions.Accordion,
     render(context) {
-      const { props } = context;
+      const { props, children } = context;
       const field = editField(context, "values");
-      const items = props.items as { title: string; content: string; value?: string; disabled?: boolean }[];
+      const items = (props.items ?? []) as { title: string; content: string; value?: string; disabled?: boolean }[];
       return <Accordion className={textProp(props.className)} multiple={props.multiple === true}
         orientation={orientation(props)} disabled={props.disabled === true} hiddenUntilFound={booleanProp(props.hiddenUntilFound)}
         value={field.bound ? props.values as string[] : undefined}
@@ -257,8 +247,16 @@ export const extraComponents = {
           <AccordionTrigger>{title}</AccordionTrigger>
           <AccordionContent>{content}</AccordionContent>
         </AccordionItem>)}
+        {children}
       </Accordion>;
     },
+  },
+  AccordionItem: {
+    ...extraDefinitions.AccordionItem,
+    render: ({ props, children }) => <AccordionItem className={textProp(props.className)} value={String(props.value)} disabled={props.disabled === true}>
+      <AccordionTrigger>{String(props.title)}</AccordionTrigger>
+      <AccordionContent>{children}</AccordionContent>
+    </AccordionItem>,
   },
   Collapsible: {
     ...extraDefinitions.Collapsible,
@@ -434,10 +432,18 @@ export const extraComponents = {
         onValueChange={values => field.onValueChange(values[0] ?? "")}>
         {options(props.items).map(item => <ToggleGroupItem key={item.value} value={item.value} disabled={item.disabled}>{item.label}</ToggleGroupItem>)}
       </ToggleGroup>;
-      return <ButtonGroup aria-label={String(props.label)} className={textProp(props.className)} orientation={orientation(props)}>{children}</ButtonGroup>;
+      return <fieldset disabled={props.disabled === true} aria-label={String(props.label)} className="m-0 min-w-0 border-0 p-0">
+        <ButtonGroup className={textProp(props.className)} orientation={orientation(props)}>{children}</ButtonGroup>
+      </fieldset>;
     },
   },
   Pagination: { ...extraDefinitions.Pagination, render: context => <PaginationView context={context} /> },
+  GridItem: {
+    ...extraDefinitions.GridItem,
+    render: ({ props, children }) => <div className={cn("min-w-0", textProp(props.className))} style={{
+      gridColumnEnd: `span min(${Math.min(6, integer(props.span, 1) ?? 1)}, var(--unfol-grid-columns, 1), max(1, round(down, calc((100cqw + var(--unfol-grid-gap, 0px)) / (12rem + var(--unfol-grid-gap, 0px))), 1)))`,
+    }}>{children}</div>,
+  },
   Combobox: { ...extraDefinitions.Combobox, render: context => <ComboboxView context={context} /> },
   Field: { ...extraDefinitions.Field, render: context => <FieldView context={context} /> },
   Form: { ...extraDefinitions.Form, render: context => <FormView context={context} /> },

@@ -4,7 +4,7 @@ import { BindingIndex } from "./binding-index";
 import { snapshot } from "./host-values";
 export { snapshotValues } from "./host-values";
 import {
-  acceptsCatalog, allowsEventAction, bindingPath, catalogEntry, fieldValue, isPlainObject, localStateTarget, matchesShape, missingRequiredProp, recordFieldNames, recordsHaveFields, rejectsChild, validateSpec,
+  acceptsCatalog, allowsEventAction, bindingPath, catalogEntry, fieldValue, isPlainObject, localStateTarget, matchesShape, missingRequiredProp, missingRequiredSource, recordFieldNames, recordsHaveFields, rejectsChild, validateSpec,
   type Catalog, type ComponentContract, type FieldConstraint, type PropContract, type Shape,
   type BindingPath, type CatalogVersion, type Condition, type Diagnostic, type UINode, type UISpec,
 } from "@unfol/core";
@@ -521,6 +521,10 @@ function assertProps(node: UINode, component: ComponentContract, path: string, s
       message: `Component "${node.type}" requires prop "${missing}".`,
     });
   }
+  const sources = missingRequiredSource(component, node);
+  if (sources) throw new MountError({
+    code: "MISSING_PROP", path, message: `Component "${node.type}" requires ${sources.join(" or ")}.`,
+  });
 
   for (const [name, value] of Object.entries(node.props ?? {})) {
     const contract = Object.hasOwn(declared, name) ? declared[name] : undefined;
@@ -931,6 +935,7 @@ function matchesProp(value: unknown, contract: PropContract, strict: boolean) {
   if (strict) return matchesShape(value, contract);
   // Legacy declarations keep outer-type validation unless opting into the string constraint.
   const { type } = contract;
+  if (type === "array" && contract.minItems !== undefined) return matchesShape(value, contract);
   return type === "string" && (contract.nonBlank || contract.values) ? matchesShape(value, contract) : valueType(value) === type;
 }
 

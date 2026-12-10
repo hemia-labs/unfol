@@ -6,11 +6,12 @@ export type FieldConstraint = { fields: string; records: string; fieldKey?: stri
 export type Shape = (
   | { type: "string"; nonBlank?: true; values?: readonly string[] }
   | { type: "number" | "boolean" }
-  | { type: "array"; items?: Shape }
+  | { type: "array"; items?: Shape; minItems?: number }
   | { type: "object"; properties?: Record<string, Shape>; optionalProperties?: Record<string, Shape> }
 ) & { description?: string };
 
 export type PropContract = Shape & { editable?: boolean; required?: boolean };
+export type RequiredSource = `prop.${string}` | "children" | "repeat";
 
 export type ComponentContract = {
   description?: string;
@@ -27,6 +28,8 @@ export type ComponentContract = {
   acceptsChildren?: boolean;
   /** Accepted types for direct children and the direct repeat template. */
   childTypes?: readonly string[];
+  /** Each group requires at least one declared source. */
+  requiredSources?: readonly (readonly RequiredSource[])[];
 };
 
 export type ActionContract = {
@@ -63,7 +66,8 @@ export function matchesShape(value: unknown, shape: Shape): boolean {
   switch (shape.type) {
     case "array": {
       const { items } = shape;
-      return Array.isArray(value) && (!items || everyItem(value, item => matchesShape(item, items)));
+      return Array.isArray(value) && (shape.minItems === undefined || value.length >= shape.minItems) &&
+        (!items || everyItem(value, item => matchesShape(item, items)));
     }
     case "object":
       return value !== null && typeof value === "object" && !Array.isArray(value) &&
@@ -105,4 +109,13 @@ export function rejectsChild(component: ComponentContract, node: UINode): string
   if (!types) return;
   return node.children?.find(child => !types.includes(child.type))?.type ??
     (node.repeat && !types.includes(node.repeat.template.type) ? node.repeat.template.type : undefined);
+}
+
+export function missingRequiredSource(component: ComponentContract, node: UINode): readonly RequiredSource[] | undefined {
+  return component.requiredSources?.find(group => !group.some(source => {
+    if (source === "children") return Boolean(node.children?.length);
+    if (source === "repeat") return Boolean(node.repeat);
+    const name = source.slice(5);
+    return [node.props, node.bind, node.conditions].some(values => values && Object.hasOwn(values, name));
+  }));
 }

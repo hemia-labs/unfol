@@ -65,7 +65,7 @@ events. React refs, callbacks and render overrides belong to the host.
 | `Filter` | `label`, string `options` | Shared selector props |
 | `Select` | `label` | Shared selector props, `options` with string `label` and `value`, and `groups` with a `label` and their own `options` |
 | `Checkbox` | `label` | Shared field props, `checked`, `defaultChecked`, `indeterminate`, `readOnly`, `value`, `uncheckedValue` |
-| `Table` | `label` | `columns` or `columnDefinitions`, `rows` or `TableRow` children, `density` (`comfortable`, `compact`), `caption`, `emptyMessage`, `containerClassName` |
+| `Table` | `label`, `columns` or `columnDefinitions`, and `rows`, a repeat template, or `TableRow` children | `density`, `caption`, `emptyMessage`, `containerClassName`, sorting, selection and pagination |
 | `Metric` | `label`, numeric `value` | `unit`, `comparison`, `trend` text, `trendDirection` (`up`, `down`, `flat`), `trendSentiment` (`positive`, `negative`, `neutral`) |
 
 The catalog also registers:
@@ -79,7 +79,7 @@ The catalog also registers:
 panels mounted so switching tabs preserves their controls. Use `variant`,
 `shape` and `indicatorPosition` for the tab style. `Popover`, `Tooltip`,
 `DropdownMenu` and `Combobox` accept `side`, `align` and `sideOffset`.
-A `Slider` uses `value` for one thumb or `values` for a range. Set
+A `Slider` uses `value` for one thumb or at least two numbers in `values` for a range. Set
 `thumbLabels` to name the range endpoints, and `showValue` to show the current value.
 
 Bind the `open`
@@ -104,9 +104,21 @@ alignment. Bind `rows` for plain cell values. For custom cells, use
 for each column. Cells can render bound `text` or `number`, or hold
 components such as a badge and a detail button.
 
+Set `sortable` on the table or on individual column definitions. Bind
+`sortBy` and `sortDirection` to state when a host action needs the sort,
+and use the `sort` event to read the updated values. Set `pageSize` for
+local pagination, with optional editable `page` and `pageChange` event.
+Set `selectable` with a stable `rowKey` on plain rows, or use the existing
+repeat key on custom rows. Bind `selectedRows` to an array of strings if
+another component needs the selection. `BulkActionsBar` can bind to that
+same array and clear it. Sorting and paging preserve state in keyed repeated rows.
+
 `Combobox` searches its labeled options. Bind its editable `value` to
 state and handle `change` when the user selects an option. It emits the
 option value through the binding and displays its label in the control.
+For a filter with an explicit “all” option, pair `showClear` with
+`clearValue` set to that option's value. Localize `clearLabel` and
+`triggerLabel` for the two icon buttons.
 
 `Input`, `Textarea`, `Filter`, `Select`, `Combobox`, `Checkbox`,
 `Radio` and `Switch` accept `checks`, `validateOn`, `helpText` and
@@ -135,6 +147,19 @@ Wire the save or validation action to `Form.on.submit`. An invalid field
 blocks the event and receives focus. An input outside a form can wire its
 own `submit` event to Enter. Keep server validation for actions that
 persist a draft.
+
+## Use the ZUNO registry
+
+The adapter registers the 78 components in the [ZUNO gallery](https://zunoui.dev/components),
+including the controls, layouts, navigation, feedback and overlays. `Select`
+and `NativeSelect` share the native implementation. Use `SelectMenu` for
+the popup-select primitive. `Calendar`, `DatePicker` and `DateRangePicker`
+store dates as `YYYY-MM-DD` strings. A date range stores `from` and `to` keys
+with empty strings for unselected ends.
+
+Use `GridItem.span` to give a child more columns when space allows.
+`Accordion` can take `AccordionItem` children containing forms or other
+interactive content. It still accepts text-only `items`.
 
 `Stack` defaults to vertical. A horizontal stack wraps when controls run out
 of space. `Grid.columns` sets a maximum and lets the grid use fewer columns

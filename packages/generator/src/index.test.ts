@@ -25,9 +25,10 @@ it("validates structured column keys and constrains repeated child types", () =>
   const catalog: Catalog = { actions: {}, components: {
     Table: {
       acceptsChildren: true, childTypes: ["TableRow"],
+      requiredSources: [["prop.columns"], ["prop.rows", "children", "repeat"]],
       constraints: [{ fields: "columns", records: "rows", fieldKey: "field" }],
       props: {
-        columns: { type: "array", items: { type: "object",
+        columns: { type: "array", minItems: 1, items: { type: "object",
           properties: { field: { type: "string" }, label: { type: "string" } },
           optionalProperties: { align: { type: "string", values: ["start", "end"] } },
         } },
@@ -45,6 +46,15 @@ it("validates structured column keys and constrains repeated child types", () =>
     bind: { rows: "data.inventory" },
   };
   expect(validate(table)).toMatchObject({ ok: true });
+  expect(validate({ type: "Table" })).toMatchObject({
+    ok: false, message: expect.stringContaining("provide prop.columns"),
+  });
+  expect(validate({ ...table, bind: undefined, children: [] })).toMatchObject({
+    ok: false, message: expect.stringContaining("provide prop.rows or children or repeat"),
+  });
+  expect(validate({ ...table, props: { columns: [] } })).toMatchObject({
+    ok: false, message: expect.stringContaining("invalid property"),
+  });
   expect(validate({ ...table, props: { columns: [{ field: "missing", label: "SKU" }] } })).toMatchObject({
     ok: false, message: expect.stringContaining("must exist in the bound rows"),
   });

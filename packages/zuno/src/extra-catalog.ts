@@ -55,14 +55,20 @@ export const extraDefinitions = {
     },
   },
   Accordion: {
-    description: "Show ranked or related sections that expand independently.",
+    description: "Show related sections. Use items for text or AccordionItem children for interactive content.",
+    acceptsChildren: true, childTypes: ["AccordionItem"],
+    requiredSources: [["prop.items", "children", "repeat"]],
     props: { className, multiple: boolean, disabled: boolean, orientation, hiddenUntilFound: boolean,
       defaultValues: strings, values: { ...strings, editable: true },
-      items: { type: "array", required: true, items: {
+      items: { type: "array", items: {
         type: "object", properties: { title: label, content: text },
         optionalProperties: { value: text, disabled: boolean },
       } } },
     events: change,
+  },
+  AccordionItem: {
+    ...part("An Accordion section with arbitrary child content."),
+    props: { className, title: label, value: label, disabled: boolean },
   },
   Collapsible: {
     description: "Expand or collapse children using a labeled trigger.",
@@ -129,7 +135,7 @@ export const extraDefinitions = {
     description: "Change a number within the declared range.",
     props: { className, label, min: number, max: number, step: number, disabled: boolean,
       value: { ...number, editable: true }, defaultValue: number,
-      values: { type: "array", items: number, editable: true }, defaultValues: { type: "array", items: number },
+      values: { type: "array", minItems: 2, items: number, editable: true }, defaultValues: { type: "array", minItems: 2, items: number },
       orientation, name: text, thumbLabels: strings, showValue: boolean, locale: text,
       minStepsBetweenValues: number,
     }, events: ["change", "commit"],
@@ -164,8 +170,9 @@ export const extraDefinitions = {
   },
   Combobox: {
     description: "Search labeled options by typing. Bind value to state and handle change when an option is selected. Bind options to host data.",
-    props: { ...selection, ...fieldOptions, ...placement, label, options: choices, placeholder: text,
-      emptyMessage: text, showClear: boolean, showTrigger: boolean },
+    props: { ...selection, ...fieldOptions, ...placement, label, options: choices, placeholder: text, controlId: text,
+      emptyMessage: text, showClear: boolean, showTrigger: boolean, clearLabel: text, triggerLabel: text,
+      clearValue: { ...text, description: "Value written on clear. For a filter with an All option, set this to that option's value." } },
     events: ["change", "focus", "blur"],
   },
   Field: {
@@ -199,6 +206,10 @@ export const extraDefinitions = {
   TableRow: {
     ...part("Table body row. Use as the Table repeat template, with only TableCell children."),
     childTypes: ["TableCell"],
+  },
+  GridItem: {
+    ...part("A Grid child that occupies up to span columns when they fit."),
+    props: { className, span: number },
   },
   TableCell: {
     ...part("Table cell. Add child components or bind text or number to a field."),

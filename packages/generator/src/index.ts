@@ -1,6 +1,6 @@
 import {
   acceptsCatalog, allowsEventAction, assertEditableIds, bindingPath, catalogEntry as own, fieldValue, matchesShape, migrateSpec,
-  localStateTarget, missingRequiredProp, recordFieldNames, recordsHaveFields, rejectsChild, snapshotState, SUPPORTED_SCHEMA_VERSION, validateSpec,
+  localStateTarget, missingRequiredProp, missingRequiredSource, recordFieldNames, recordsHaveFields, rejectsChild, snapshotState, SUPPORTED_SCHEMA_VERSION, validateSpec,
   type BindingPath, type Catalog, type LayoutDiagnostic, type MigrationDiagnosticCode, type FieldConstraint, type Shape, type SpecMigration, type UINode, type UISpec,
 } from "@unfol/core";
 import { createQuerySession, type DataCatalog, type QueryHandlers, type QueryResult, type QuerySource } from "./data-catalog";
@@ -55,8 +55,9 @@ function compatible(actual: Shape, expected: Shape): boolean {
     return !expected.nonBlank || actual.nonBlank === true ||
       !!actual.values?.every(value => value.trim().length > 0);
   }
-  if (expected.type === "array" && expected.items) {
-    return actual.type === "array" && !!actual.items && compatible(actual.items, expected.items);
+  if (expected.type === "array" && actual.type === "array") {
+    return (actual.minItems === undefined || actual.minItems >= (expected.minItems ?? 0)) &&
+      (!expected.items || !!actual.items && compatible(actual.items, expected.items));
   }
   if (expected.type === "object" && actual.type === "object") {
     return Object.entries(expected.properties ?? {}).every(([name, shape]) => {
@@ -166,6 +167,8 @@ function checkSpec(spec: UISpec, { catalog, dataShape, state: restored }: SavedV
     if (rejected !== undefined) return `${path}.children: ${node.type} rejects ${rejected}.`;
     const missing = missingRequiredProp(node, component.props);
     if (missing !== undefined) return `${path}.props.${missing}: required property.`;
+    const sources = missingRequiredSource(component, node);
+    if (sources) return `${path}: provide ${sources.join(" or ")}.`;
 
     for (const [prop, value] of Object.entries(node.props ?? {})) {
       const shape = own(component.props, prop);

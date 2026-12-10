@@ -272,3 +272,127 @@ test("uses ZUNO variants, ranges, contextual placement and explicit confirmation
   await expect(alert).toBeHidden();
   await expect(page.getByText("Dispatch reviewed")).toBeVisible();
 });
+
+test("validates native selects consistently and clears a search to the declared all value", async ({ page }) => {
+  await page.goto("/tests/zuno.html?robust");
+  const form = page.getByRole("form", { name: "Required selections" });
+  const priority = form.getByRole("combobox", { name: "Default priority" });
+  const branch = form.getByRole("combobox", { name: "Branch" });
+  const submit = form.getByRole("button", { name: "Validate selections" });
+  await expect(priority).toHaveValue("normal");
+  await submit.click();
+  await expect(branch).toBeFocused();
+  await expect(branch).toHaveAccessibleDescription("Choose an available branch");
+  await expect(priority).not.toHaveAttribute("aria-invalid", "true");
+  await expect(form.getByText("Selection accepted")).toBeHidden();
+  await branch.selectOption("n");
+  await submit.click();
+  await expect(form.getByText("Selection accepted")).toBeVisible();
+  await expect(form.getByRole("alert")).toHaveCount(0);
+  const product = page.getByRole("combobox", { name: "Product" });
+  await expect(product).toHaveValue("Plato");
+  await page.getByRole("button", { name: "Clear product filter" }).click();
+  await expect(product).toHaveValue("All products");
+  await expect(page.getByRole("button", { name: "Clear product filter" })).toHaveCount(0);
+  await expect(branch).toHaveValue("n");
+  await expect(page.getByRole("button", { name: "Archive" })).toBeDisabled();
+});
+
+test("sorts, selects and pages repeated rows while keeping their drafts", async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 850 });
+  await page.goto("/tests/zuno.html?robust");
+  await expect(page.locator(".audit-span")).toHaveCSS("grid-column-end", "span 2");
+  await page.setViewportSize({ width: 390, height: 850 });
+  await expect(page.locator(".audit-span")).toHaveCSS("grid-column-end", "span 1");
+  await page.getByRole("button", { name: "More about trains" }).click();
+  await expect(page.getByRole("button", { name: "Book train" })).toBeVisible();
+  const table = page.getByRole("table", { name: "Movements" });
+  const track = table.getByRole("columnheader", { name: "Track" });
+  const pager = page.getByRole("navigation", { name: "Movement pages" });
+  const note = table.getByRole("textbox", { name: "Row note" });
+  await expect(table.getByRole("rowheader", { name: "Riverfront" })).toBeVisible();
+  await note.fill("Riverfront draft");
+  await track.getByRole("button").click();
+  await expect(track).toHaveAttribute("aria-sort", "ascending");
+  await expect(table.getByRole("rowheader", { name: "North Station" })).toBeVisible();
+  const checkbox = table.getByRole("checkbox", { name: "Select row North Station" });
+  await checkbox.press("Space");
+  await expect(checkbox).toBeChecked();
+  await pager.getByRole("button", { name: "Next" }).click();
+  await expect(table.getByRole("rowheader", { name: "Airport" })).toBeVisible();
+  await pager.getByRole("button", { name: "Next" }).click();
+  await expect(table.getByRole("rowheader", { name: "Riverfront" })).toBeVisible();
+  await expect(note).toHaveValue("Riverfront draft");
+  await page.getByRole("button", { name: "Clear chosen" }).click();
+  await pager.getByRole("button", { name: "Previous" }).click();
+  await pager.getByRole("button", { name: "Previous" }).click();
+  await expect(checkbox).not.toBeChecked();
+  await expect(page.getByRole("group", { name: "Chosen rows" })).toBeHidden();
+});
+
+test("uses ZUNO dates, popup selection, command palette, sheet and notifications", async ({ page }) => {
+  const errors: Error[] = [];
+  page.on("pageerror", error => errors.push(error));
+  await page.goto("/tests/zuno.html?registry");
+  await expect(page.getByRole("heading", { name: "Control registry" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Location" }).getByText("Reports")).toHaveAttribute("aria-current", "page");
+  await expect(page.locator(".test-direction")).toHaveAttribute("dir", "rtl");
+  await expect(page.getByRole("img", { name: "Checked icon" })).toBeVisible();
+  await page.getByRole("group", { name: "Calendar days" }).getByRole("button", { name: /December 12/ }).click();
+  await page.getByRole("button", { name: "Choose day" }).click();
+  const datePicker = page.getByRole("dialog", { name: "Date picker calendar" });
+  await datePicker.getByRole("button", { name: /December 12/ }).click();
+  await expect(datePicker).toBeHidden();
+  await expect(page.getByRole("button", { name: "Choose day" })).toContainText("Dec 12, 2026");
+  await page.getByRole("button", { name: "Choose interval" }).click();
+  const range = page.getByRole("dialog", { name: "Range calendar" });
+  await range.getByRole("button", { name: /December 12/ }).click();
+  await range.getByRole("button", { name: /December 14/ }).click();
+  await expect(range).toBeHidden();
+  const select = page.getByRole("combobox", { name: "Styled select" });
+  await select.click();
+  await page.getByRole("option", { name: "North" }).click();
+  await expect(select).toContainText("North");
+  await expect(page.getByRole("textbox", { name: "Freight cost" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Character 4 of 4" })).toBeVisible();
+  await page.getByRole("button", { name: "Open palette" }).click();
+  await expect(page.getByRole("dialog", { name: "Command palette" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "Command palette" })).toBeHidden();
+  await page.getByRole("button", { name: "Open sheet" }).click();
+  const sheet = page.getByRole("dialog", { name: "Sheet detail" });
+  await expect(sheet.getByText("Sheet panel")).toBeVisible();
+  await sheet.getByRole("button", { name: "Close sheet" }).click();
+  await expect(sheet).toBeHidden();
+  await page.getByRole("button", { name: "Show notification" }).click();
+  const toast = page.getByRole("dialog", { name: "Notice delivered" });
+  await toast.hover();
+  await toast.getByRole("button", { name: "Dismiss notice" }).click();
+  await expect(page.getByText("Notice delivered")).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
+test("renders compound ZUNO blocks and executes local controls", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const errors: Error[] = [];
+  page.on("pageerror", error => errors.push(error));
+  await page.goto("/tests/zuno.html?registry");
+  for (const content of ["Clustered content", "Connection available", "23 shipments", "Carrier",
+    "Responsive card", "Draft saved", "Details area", "Ready", "Arrived", "North office", "Scrollable label"]) {
+    await expect(page.getByText(content, { exact: true })).toBeVisible();
+  }
+  await expect(page.getByRole("table", { name: "Comparison" })).toBeVisible();
+  await page.getByRole("button", { name: "Show password" }).click();
+  await expect(page.getByRole("textbox", { name: "Password" })).toHaveValue("secret");
+  await page.getByRole("button", { name: "Clear shipments" }).click();
+  await expect(page.getByRole("searchbox", { name: "Search shipments" })).toHaveValue("");
+  await page.getByRole("button", { name: "Copy tracking code" }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("NORTH-1");
+  await page.getByRole("button", { name: "Confirm an action" }).click();
+  await page.getByRole("alertdialog", { name: "Confirm shipment" }).getByRole("button", { name: "Ship now" }).click();
+  await expect(page.getByText("Shipment confirmed")).toBeVisible();
+  const stepper = page.getByRole("navigation", { name: "Delivery progress" });
+  await stepper.getByRole("button", { name: /Complete/ }).click();
+  await expect(stepper.getByText("Complete", { exact: true }).locator("..")).toHaveAttribute("aria-current", "step");
+  expect(errors).toEqual([]);
+});
