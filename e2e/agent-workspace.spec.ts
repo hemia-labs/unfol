@@ -65,3 +65,45 @@ test("recovers from an unsupported prompt and supports keyboard editing on mobil
   await expect(page.getByRole("region", { name: "Sales analysis" }).getByLabel("Notes")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
 });
+
+test("uses new query results in previews and host-defined containers for moves", async ({ page }) => {
+  // Boot the same workspace with the observatory host in place of the sales demo.
+  await page.route("**/src/agent-sales.ts*", route => route.fulfill({
+    contentType: "application/javascript", body: 'import "/tests/agent-observatory.ts";',
+  }));
+  await page.goto("/agent/");
+  await page.getByLabel("Ask the agent").fill("Prepare an observing log");
+  await page.getByRole("button", { name: "Generate view" }).click();
+  const preview = page.locator("#preview");
+  await expect(preview.getByText("Vega")).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("advance-observation")));
+  await expect(preview.getByText("62 °")).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("advance-observation")));
+  const blocks = page.getByRole("list", { name: "Blocks" });
+  await blocks.getByRole("button", { name: "reading · Metric" }).click();
+  await expect(page.locator("#binding-list")).toContainText("data.altitude ← sky.altitude");
+
+  const field = page.getByLabel("Observer notes");
+  await field.fill("Observe at dusk");
+  const notes = blocks.getByRole("button", { name: "notes · TextField" });
+  await notes.dragTo(blocks.getByRole("button", { name: "panel · ObservatoryPanel" }));
+  const panel = page.getByRole("region", { name: "Observation log" });
+  await expect(panel.getByLabel("Observer notes")).toHaveValue("Observe at dusk");
+  const destination = page.getByLabel("Move selected block to");
+  await notes.press("Enter");
+  await destination.selectOption("log");
+  await page.getByRole("button", { name: "Move", exact: true }).press("Enter");
+  await expect(panel.getByLabel("Observer notes")).toHaveCount(0);
+  await expect(field).toHaveValue("Observe at dusk");
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(panel.getByLabel("Observer notes")).toHaveValue("Observe at dusk");
+
+  await blocks.getByRole("button", { name: "layout · Grid" }).click();
+  for (const id of ["layout", "panel", "row"]) {
+    await expect(destination.locator(`option[value="${id}"]`)).toHaveCount(0);
+  }
+  const row = blocks.getByRole("button", { name: "row · Grid" });
+  await expect(row).toHaveJSProperty("draggable", false);
+  await row.click();
+  await expect(destination).toBeHidden();
+});

@@ -117,8 +117,9 @@ For progressive generation, return an async iterable of complete, cumulative
 specs from the adapter and pass `onPreview` to `createGenerator`. Each frame
 passes the same validation before the callback receives it with its data.
 Display previews in an inert container and commit the returned result when
-generation finishes successfully. The playground renders the chart before
-the table and notes arrive.
+generation finishes successfully. Mount each preview with the spec and data from
+that frame so a later query can supply new bindings. The playground renders
+the chart before the table and notes arrive.
 
 ### Edit blocks by ID
 
@@ -149,7 +150,9 @@ to preserve their values when moving an editor across parents.
 `inspectView(editor.spec, result.sources)` lists each block's binding paths
 and the registered queries that populated them. Read `editor.lastRejection`
 to show a rejected edit's diagnostic. The playground inspector also accepts
-drag-and-drop and keyboard moves between sections.
+drag-and-drop and keyboard moves into static containers whose catalog contract
+declares `acceptsChildren`, including nested host components. Repeated templates
+can be inspected. Their instances are addressed by record keys at runtime.
 
 ## Render a view with React
 

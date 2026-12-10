@@ -1,5 +1,7 @@
-import { createStarterCatalog, type DataCatalog, type QueryHandlers } from "@unfol/generator";
-import type { UINode, UISpec } from "@unfol/runtime";
+import { createStarterCatalog, type DataCatalog, type QueryHandlers, type ViewChange } from "@unfol/generator";
+import { createUnfol, type UINode, type UISpec } from "@unfol/runtime";
+import { createStarterComponents } from "@unfol/runtime/starter";
+import { startAgentWorkspace } from "./agent";
 
 const sales = [
   { month: "October", branch: "Centro", amount: 2800 },
@@ -9,8 +11,8 @@ const sales = [
   { month: "November", branch: "Norte", amount: 2600 },
   { month: "November", branch: "Norte", amount: 2000 },
 ];
-export const branches = ["All branches", "Centro", "Norte"];
-export const dataCatalog = {
+const branches = ["All branches", "Centro", "Norte"];
+const dataCatalog = {
   queries: {
     "sales.monthlyByBranch": {
       description: "Filter by branch, group sales by month and branch, and calculate totals in MXN.",
@@ -38,16 +40,16 @@ export const dataCatalog = {
   },
 } satisfies DataCatalog;
 
-export const queries: QueryHandlers = {
+const queries: QueryHandlers = {
   "sales.monthlyByBranch": ({ branch }) => summarizeSales(String(branch)),
 };
-export const catalog = createStarterCatalog({
+const catalog = createStarterCatalog({
   actions: {
     "sales.filter": { description: "Refresh the monthly totals for a branch.", args: { branch: { type: "string" } }, updates: ["sales"] },
   },
 });
 
-export function summarizeSales(branch: string) {
+function summarizeSales(branch: string) {
   if (!branches.includes(branch)) throw new Error(`Unknown branch "${branch}".`);
   const monthly = new Map<string, { month: string; branch: string; label: string; value: number }>();
   let total = 0;
@@ -62,11 +64,11 @@ export function summarizeSales(branch: string) {
   return { total, monthly: [...monthly.values()] };
 }
 
-export function salesMetric(route = "data.sales"): UINode {
+function salesMetric(route = "data.sales"): UINode {
   return { id: "metric", type: "Metric", props: { label: "Total sales", unit: "MXN" }, bind: { value: `${route}.total` } };
 }
 
-export function salesSpec(route: string, complete: boolean): UISpec {
+function salesSpec(route: string, complete: boolean): UISpec {
   const analysis: UINode[] = [
     {
       id: "branch", type: "Filter", props: { label: "Branch", options: branches }, bind: { value: "state.branch" },
@@ -91,3 +93,31 @@ export function salesSpec(route: string, complete: boolean): UISpec {
     },
   };
 }
+
+function suggestEdit(text: string): ViewChange | undefined {
+  if (/^move notes? to analysis[.!]?$/i.test(text)) return { op: "move", id: "note", parentId: "analysis" };
+  if (/^move notes? to review notes[.!]?$/i.test(text)) return { op: "move", id: "note", parentId: "notes" };
+  if (/^add (?:a )?metric to analysis[.!]?$/i.test(text)) return { op: "add", parentId: "analysis", beforeId: "chart", node: salesMetric() };
+  const rename = /^rename notes? to (.+)$/i.exec(text)?.[1]?.trim();
+  if (rename) return { op: "replace", id: "note", node: { type: "TextField", props: { label: rename }, bind: { value: "state.note" } } };
+}
+
+const runtime = createUnfol({
+  catalog, components: createStarterComponents(),
+  actions: { "sales.filter": ({ branch }, view) => view.updateData({ sales: summarizeSales(String(branch)) }) },
+});
+
+startAgentWorkspace({
+  runtime, catalog, dataCatalog, queries, suggestEdit,
+  // A scripted adapter keeps the example usable without provider credentials.
+  async *complete(request, _repair, context) {
+    if (!/sales|ventas/i.test(request.prompt)) {
+      yield { ok: false, code: "MISSING_CAPABILITY", message: "The demo agent has access to monthly sales by branch." };
+      return;
+    }
+    const { binding } = await context!.runQuery("sales.monthlyByBranch", { branch: "All branches" });
+    yield salesSpec(binding, false);
+    await new Promise(resolve => setTimeout(resolve, 500));
+    yield salesSpec(binding, true);
+  },
+});
