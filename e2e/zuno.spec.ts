@@ -86,3 +86,49 @@ test("applies layout props while preserving automatic wrapping and defaults", as
   await expect.poll(columns).toBe(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
 });
+
+test("generates and renders the expanded ZUNO props", async ({ page }) => {
+  const errors: Error[] = [];
+  page.on("pageerror", error => errors.push(error));
+  await page.goto("/tests/zuno.html?props");
+  const view = page.getByRole("region", { name: "Dispatch settings" });
+  await expect(view).toHaveClass(/dispatch-settings/);
+  await expect(view.getByRole("heading", { level: 3 })).toHaveText("Dispatch settings");
+  await expect(view.locator("code.route-code")).toHaveText("AX");
+  await expect(view.getByText("Active", { exact: true })).toHaveClass(/active-route/);
+  await expect(view.getByRole("status").filter({ hasText: "Timetable update" })).toHaveClass(/timetable-notice/);
+
+  const email = view.getByRole("textbox", { name: "Email" });
+  await expect(email).toHaveAttribute("type", "email");
+  await expect(email).toHaveAttribute("aria-invalid", "true");
+  await expect(email).toHaveAttribute("maxlength", "60");
+  await expect(email).toHaveClass(/dispatch-email/);
+  await expect(email).toHaveValue("dispatch@example.com");
+  await email.fill("operator@example.com");
+  await expect(email).toHaveValue("operator@example.com");
+
+  const notes = view.getByRole("textbox", { name: "Notes" });
+  await expect(notes).toHaveAttribute("rows", "7");
+  await expect(notes).toHaveAttribute("readonly", "");
+  await expect(notes).toHaveValue("Rail works");
+  await expect(view.getByRole("combobox", { name: "Default line" })).toHaveValue("South");
+  const lines = view.getByRole("listbox", { name: "Lines" });
+  await expect(lines).toHaveAttribute("size", "4");
+  await expect(lines).toHaveValues(["North"]);
+  await expect(lines.getByRole("option", { name: "West" })).toBeDisabled();
+  await lines.selectOption(["North", "South"]);
+  await expect(view.getByText("North, South", { exact: true })).toBeVisible();
+  await expect(view.getByRole("checkbox", { name: "Include stops" })).toHaveAttribute("aria-checked", "mixed");
+
+  await expect(view.getByRole("button", { name: "Preview" })).toHaveCSS("min-height", "32px");
+  const sending = view.getByRole("button", { name: "Sending" });
+  await expect(sending).toHaveAttribute("aria-busy", "true");
+  await expect(sending).toBeDisabled();
+  const table = view.getByRole("table", { name: "Departures" });
+  await expect(table).toHaveClass(/compact-departures/);
+  await expect(table.locator("caption")).toHaveText("Today’s departures");
+  await expect(view.locator(".departures-scroll")).toHaveAttribute("data-density", "compact");
+  await expect(view.locator(".trip-metric [data-direction='up']")).toHaveText("+1");
+  await expect(view.getByText("Since yesterday", { exact: true })).toBeVisible();
+  expect(errors).toEqual([]);
+});

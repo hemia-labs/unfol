@@ -12,6 +12,7 @@ type Values = Record<string, unknown>;
 export type ReactComponentContext = {
   props: Values;
   children: ReactNode;
+  hasEditableBinding?(prop: string): boolean;
   writeBinding(prop: string, value: unknown): void;
   emit(event: string): void;
 };
@@ -1217,6 +1218,10 @@ function RenderNode({ tree, state, scopePlan, store, data, actions, copyValues }
   return plan.component.render({
     props: copyValues(resolveProps(plan, { state, data })),
     children,
+    hasEditableBinding(prop) {
+      const binding = plan.bindings.get(prop);
+      return binding?.source.kind === "state" && binding.contract.editable === true;
+    },
     writeBinding(prop, value) {
       const current = committed.current;
       if (!current) return;

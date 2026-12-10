@@ -47,33 +47,46 @@ and keep its contract in sync.
 
 ## Components and properties
 
-Properties are required unless marked optional. Editable values should bind to
-`state`. Use schema 1.2 to validate nested data such as option records.
+All registered components accept an optional `className` for classes available
+in the host stylesheet. The spec describes serializable props and registered
+events. React refs, callbacks and render overrides belong to the host.
 
-| Component | Properties | Children or events |
+| Component | Required properties | Optional properties and events |
 | --- | --- | --- |
-| `Stack` | Optional `direction` (`vertical`, `horizontal`), `gap`, `align` (`start`, `center`, `end`, `stretch`), and `justify` (`start`, `center`, `end`, `between`, `around`) | Children in reading order |
-| `Grid` | Optional `columns` (`auto`, or `"1"` through `"6"`) and `gap` | Children in responsive columns |
-| `Section` | `title`, optional `description` | Children |
-| `Text` | `text`, optional `variant` (`body`, `muted`) | — |
-| `Badge` | `label`, optional `variant` (`default`, `secondary`, `outline`, `destructive`) | — |
-| `Alert` | `title`, optional `description` and `variant` (`default`, `success`, `warning`, `info`, `destructive`) | — |
-| `Button` | `label`, optional `disabled` and `variant` (`default`, `secondary`, `outline`, `destructive`) | `press` |
-| `TextField` | `label`, editable string `value`, optional `placeholder` and `disabled` | — |
-| `Textarea` | `label`, editable string `value`, optional `placeholder` and `disabled` | — |
-| `Filter` | `label`, string `options`, editable string `value` | `change` |
-| `Select` | `label`, `options` with string `label` and `value`, editable string `value`, optional `placeholder` and `disabled` | `change` |
-| `Checkbox` | `label`, editable boolean `checked`, optional `disabled` | `change` |
-| `Table` | `label`, `columns` containing field names, `rows` containing records, optional `emptyMessage` | — |
-| `Metric` | `label`, numeric `value`, optional `unit` | — |
+| `Stack` | — | Children, `direction` (`vertical`, `horizontal`), `gap`, `align` (`start`, `center`, `end`, `stretch`), and `justify` (`start`, `center`, `end`, `between`, `around`) |
+| `Grid` | — | Children, `columns` (`auto`, or `"1"` through `"6"`), `gap` |
+| `Section` | `title` | Children, `description`, `headingLevel` (`h1`–`h6`, defaults to `h2`) |
+| `Text` | `text` | `variant` (`body`, `muted`, `lead`, `small`, `caption`, `code`, `blockquote`, `h1`–`h4`) |
+| `Badge` | `label` | `variant` (`default`, `secondary`, `outline`, `destructive`) |
+| `Alert` | `title` | `description`, `variant` (`default`, `success`, `warning`, `info`, `destructive`) |
+| `Button` | `label` | `disabled`, `loading`, `size` (`default`, `sm`, `lg`, `icon`), `variant` (`default`, `secondary`, `outline`, `destructive`, `ghost`, `link`), `press` |
+| `TextField` | `label` | Shared text input props, native `type`, string `min`, `max`, `step`, `pattern` |
+| `Textarea` | `label` | Shared text input props, `rows` (defaults to 4), `cols`, `wrap` (`soft`, `hard`, `off`) |
+| `Filter` | `label`, string `options` | Shared selector props |
+| `Select` | `label` | Shared selector props, `options` with string `label` and `value`, and `groups` with a `label` and their own `options` |
+| `Checkbox` | `label` | Shared field props, `checked`, `defaultChecked`, `indeterminate`, `readOnly`, `value`, `uncheckedValue` |
+| `Table` | `label`, `columns` containing field names, `rows` containing records | `density` (`comfortable`, `compact`), `caption`, `emptyMessage`, `containerClassName` |
+| `Metric` | `label`, numeric `value` | `unit`, `comparison`, `trend` text, `trendDirection` (`up`, `down`, `flat`), `trendSentiment` (`positive`, `negative`, `neutral`) |
 
 `Stack` defaults to vertical. A horizontal stack wraps when controls run out
 of space. `Grid.columns` sets a maximum and lets the grid use fewer columns
 when the container is narrow. Both accept the `gap` tokens `none`, `sm`,
 `md`, `lg` and `xl`, with a 1rem gap when omitted.
 
-`Filter`, `Select` and `Checkbox` write state before emitting `change`.
-Register actions in your app and wire them in the spec. When a string prop
+Shared field props are `disabled`, `name`, `required` and `invalid`.
+Text inputs also accept `value`, `defaultValue`, `placeholder`, `readOnly`,
+`autoComplete`, `inputMode`, `minLength` and `maxLength`. Selectors also
+accept `value`, `defaultValue`, `placeholder`, `multiple`, `values`,
+`defaultValues`, `size`, `autoComplete` and `disabledOptions`.
+
+Bind `value` or `checked` to state to keep changes in the view. For multiple
+selection, set `multiple` and bind `values` to an array in state. The
+`defaultValue`, `defaultValues` and `defaultChecked` props initialize local
+controls without a binding. Fields emit `change`, `focus` and `blur` and
+write bound state before emitting `change`. Register actions in your app and
+wire them in the spec. Use schema 1.2 to validate nested option records.
+
+When a string prop
 declares allowed values, the Generator exports them as a JSON Schema `enum`
 and the renderer checks the resolved value. A data binding for a variant
 must declare values contained in that prop's contract.

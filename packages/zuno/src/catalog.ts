@@ -1,9 +1,26 @@
 import { starterContracts, type ComponentContract } from "@unfol/core";
 
 const text = { type: "string" } as const;
+const number = { type: "number" } as const;
+const boolean = { type: "boolean" } as const;
 const label = starterContracts.Button.props.label;
-const disabled = { type: "boolean" } as const;
-const fieldOptions = { placeholder: text, disabled };
+const className = { ...text, description: "Class names available in the host stylesheet." } as const;
+const value = { ...text, editable: true, description: "Bind to state for a controlled field." } as const;
+const strings = { type: "array", items: text } as const;
+const fieldOptions = { className, disabled: boolean, name: text, required: boolean, invalid: boolean };
+const textFieldOptions = {
+  ...fieldOptions, value, defaultValue: text, placeholder: text, readOnly: boolean,
+  autoComplete: text, minLength: number, maxLength: number,
+  inputMode: { ...text, values: ["none", "text", "decimal", "numeric", "tel", "search", "email", "url"] },
+} as const;
+const selectOptions = {
+  ...fieldOptions, value, defaultValue: text, placeholder: text, multiple: boolean, size: number,
+  autoComplete: text, disabledOptions: strings,
+  values: { ...strings, editable: true, description: "Bind to an array in state for multiple selection." },
+  defaultValues: strings,
+} as const;
+const labeledOptions = { type: "array", items: { type: "object", properties: { label, value: text } } } as const;
+const headingLevel = { ...text, values: ["h1", "h2", "h3", "h4", "h5", "h6"] } as const;
 const gap = {
   ...text, values: ["none", "sm", "md", "lg", "xl"],
   description: "Space between children. Omit for the default 1rem gap.",
@@ -15,6 +32,7 @@ export const zunoComponentDefinitions = {
     ...starterContracts.Stack,
     description: "Lay out children vertically by default. Use direction horizontal for related controls in a row that wraps as needed.",
     props: {
+      className,
       direction: { ...text, values: ["vertical", "horizontal"] },
       gap,
       align: { ...text, values: ["start", "center", "end", "stretch"], description: "Alignment across the stack's direction." },
@@ -28,6 +46,7 @@ export const zunoComponentDefinitions = {
     ...starterContracts.Grid,
     description: "Arrange compact peers in responsive columns. Use columns \"2\" to limit metrics to two columns when they fit.",
     props: {
+      className,
       columns: {
         ...text, values: ["auto", "1", "2", "3", "4", "5", "6"],
         description: "Maximum column count as a string. Uses fewer columns when space is limited. Defaults to auto.",
@@ -37,19 +56,20 @@ export const zunoComponentDefinitions = {
   },
   Section: {
     ...starterContracts.Section,
-    props: { ...starterContracts.Section.props, description: text },
+    props: { ...starterContracts.Section.props, className, description: text, headingLevel },
   },
   Text: {
     description: "Show an instruction, explanation or supporting text.",
     props: {
       text: { ...text, required: true },
-      variant: { ...text, values: ["body", "muted"] },
+      className,
+      variant: { ...text, values: ["body", "muted", "lead", "small", "caption", "blockquote", "code", "h1", "h2", "h3", "h4"] },
     },
   },
   Badge: {
     description: "Show a short status label. Include the status in the label.",
     props: {
-      label,
+      label, className,
       variant: { ...text, values: ["default", "secondary", "outline", "destructive"] },
     },
   },
@@ -57,7 +77,7 @@ export const zunoComponentDefinitions = {
     description: "Show an important notice with a title and an explanation when needed.",
     props: {
       title: label,
-      description: text,
+      className, description: text,
       variant: { ...text, values: ["default", "success", "warning", "info", "destructive"] },
     },
   },
@@ -65,34 +85,60 @@ export const zunoComponentDefinitions = {
     ...starterContracts.Button,
     props: {
       ...starterContracts.Button.props,
-      variant: { ...text, values: ["default", "secondary", "outline", "destructive"] },
+      className, loading: boolean,
+      size: { ...text, values: ["default", "sm", "lg", "icon"] },
+      variant: { ...text, values: ["default", "secondary", "outline", "destructive", "ghost", "link"] },
     },
   },
   TextField: {
     ...starterContracts.TextField,
-    props: { ...starterContracts.TextField.props, ...fieldOptions },
+    props: {
+      label, ...textFieldOptions,
+      type: { ...text, values: ["text", "search", "email", "tel", "url", "password", "number", "date", "datetime-local", "month", "time", "week"] },
+      min: text, max: text, step: text, pattern: text,
+    },
+    events: ["change", "focus", "blur"],
   },
   Textarea: {
     description: "Edit a multi-line draft. Bind value to state.",
-    props: { ...starterContracts.TextField.props, ...fieldOptions },
+    props: { label, ...textFieldOptions, rows: number, cols: number, wrap: { ...text, values: ["soft", "hard", "off"] } },
+    events: ["change", "focus", "blur"],
   },
-  Filter: starterContracts.Filter,
+  Filter: {
+    ...starterContracts.Filter,
+    props: { ...starterContracts.Filter.props, ...selectOptions },
+    events: ["change", "focus", "blur"],
+  },
   Select: {
     description: "Choose a value from labeled options. Bind value to state and use change to trigger a registered action.",
     props: {
-      label, ...fieldOptions, value: starterContracts.Filter.props.value,
-      options: { type: "array", required: true, items: { type: "object", properties: { label, value: text } } },
+      label, ...selectOptions, options: labeledOptions,
+      groups: { type: "array", items: { type: "object", properties: { label, options: labeledOptions } } },
     },
-    events: ["change"],
+    events: ["change", "focus", "blur"],
   },
   Checkbox: {
     description: "Toggle a binary choice. Bind checked to state.",
-    props: { label, checked: { ...disabled, required: true, editable: true }, disabled },
-    events: ["change"],
+    props: {
+      label, ...fieldOptions, checked: { ...boolean, editable: true },
+      defaultChecked: boolean, indeterminate: boolean, readOnly: boolean, value: text, uncheckedValue: text,
+    },
+    events: ["change", "focus", "blur"],
   },
   Table: {
     ...starterContracts.Table,
-    props: { ...starterContracts.Table.props, emptyMessage: text },
+    props: {
+      ...starterContracts.Table.props, className, emptyMessage: text, caption: text, containerClassName: className,
+      density: { ...text, values: ["comfortable", "compact"] },
+    },
   },
-  Metric: starterContracts.Metric,
+  Metric: {
+    ...starterContracts.Metric,
+    props: {
+      ...starterContracts.Metric.props, className, comparison: text,
+      trend: { ...text, description: "Visible text for a change, such as +12%." },
+      trendDirection: { ...text, values: ["up", "down", "flat"] },
+      trendSentiment: { ...text, values: ["positive", "negative", "neutral"] },
+    },
+  },
 } as const satisfies Record<string, ComponentContract>;
