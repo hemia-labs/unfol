@@ -2,8 +2,7 @@
 
 import { fieldValue } from "@unfol/core";
 import type { ReactComponentDefinition } from "@unfol/react";
-import { createReactLayoutComponents } from "@unfol/react/layout";
-import { useId, type ComponentProps } from "react";
+import { useId, type ComponentProps, type CSSProperties } from "react";
 import { zunoComponentDefinitions } from "./catalog";
 import { Button } from "./ui/button";
 import { Alert, AlertContent, AlertDescription, AlertTitle } from "./ui/alert";
@@ -24,7 +23,12 @@ function displayCell(value: unknown): string {
   catch { return "—"; }
 }
 
-const { Stack, Grid } = createReactLayoutComponents();
+const spacing = { none: 0, sm: 2, md: 4, lg: 6, xl: 8 } as const;
+
+function layoutGap(value: unknown) {
+  const steps = spacing[value as keyof typeof spacing];
+  return steps === undefined ? "1rem" : `calc(var(--spacing, 0.25rem) * ${steps})`;
+}
 
 function CheckboxField({ label, ...props }: ComponentProps<typeof Checkbox> & { label: string }) {
   const id = useId();
@@ -41,8 +45,39 @@ function fieldProps(props: Record<string, unknown>) {
 }
 
 export const zunoComponents = {
-  Stack,
-  Grid,
+  Stack: {
+    ...zunoComponentDefinitions.Stack,
+    render({ props, children }) {
+      const gap = layoutGap(props.gap);
+      const align = props.align as CSSProperties["alignItems"];
+      const justify = (props.justify === "between" || props.justify === "around"
+        ? `space-${props.justify}` : props.justify) as CSSProperties["justifyContent"];
+      if (props.direction === "horizontal") {
+        return <div className="[&>*]:min-w-0 [&>*]:max-w-full" style={{
+          display: "flex", flexWrap: "wrap", minInlineSize: 0, gap, alignItems: align, justifyContent: justify,
+        }}>{children}</div>;
+      }
+      return <div style={{
+        display: "grid", gridTemplateColumns: "minmax(0, 1fr)", minInlineSize: 0, gap,
+        justifyItems: align, alignContent: justify,
+      }}>{children}</div>;
+    },
+  },
+  Grid: {
+    ...zunoComponentDefinitions.Grid,
+    render({ props, children }) {
+      const gap = layoutGap(props.gap);
+      const columns = Number(props.columns);
+      // Keep the automatic wrap threshold while capping the number of tracks.
+      const minWidth = columns
+        ? `max(12rem, calc((100% - ${columns - 1} * ${gap}) / ${columns}))`
+        : "12rem";
+      return <div style={{
+        display: "grid", minInlineSize: 0, gap,
+        gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, ${minWidth}), 1fr))`,
+      }}>{children}</div>;
+    },
+  },
   Section: {
     ...zunoComponentDefinitions.Section,
     render({ props, children }) {

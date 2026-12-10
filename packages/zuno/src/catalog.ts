@@ -4,11 +4,37 @@ const text = { type: "string" } as const;
 const label = starterContracts.Button.props.label;
 const disabled = { type: "boolean" } as const;
 const fieldOptions = { placeholder: text, disabled };
+const gap = {
+  ...text, values: ["none", "sm", "md", "lg", "xl"],
+  description: "Space between children. Omit for the default 1rem gap.",
+} as const;
 
 /** Pick the definitions that the host exposes to the Generator. */
 export const zunoComponentDefinitions = {
-  Stack: starterContracts.Stack,
-  Grid: starterContracts.Grid,
+  Stack: {
+    ...starterContracts.Stack,
+    description: "Lay out children vertically by default. Use direction horizontal for related controls in a row that wraps as needed.",
+    props: {
+      direction: { ...text, values: ["vertical", "horizontal"] },
+      gap,
+      align: { ...text, values: ["start", "center", "end", "stretch"], description: "Alignment across the stack's direction." },
+      justify: {
+        ...text, values: ["start", "center", "end", "between", "around"],
+        description: "Distribution along the stack's direction.",
+      },
+    },
+  },
+  Grid: {
+    ...starterContracts.Grid,
+    description: "Arrange compact peers in responsive columns. Use columns \"2\" to limit metrics to two columns when they fit.",
+    props: {
+      columns: {
+        ...text, values: ["auto", "1", "2", "3", "4", "5", "6"],
+        description: "Maximum column count as a string. Uses fewer columns when space is limited. Defaults to auto.",
+      },
+      gap,
+    },
+  },
   Section: {
     ...starterContracts.Section,
     props: { ...starterContracts.Section.props, description: text },

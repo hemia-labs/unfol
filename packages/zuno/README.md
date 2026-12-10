@@ -52,8 +52,8 @@ Properties are required unless marked optional. Editable values should bind to
 
 | Component | Properties | Children or events |
 | --- | --- | --- |
-| `Stack` | None | Children in reading order |
-| `Grid` | None | Children in responsive columns |
+| `Stack` | Optional `direction` (`vertical`, `horizontal`), `gap`, `align` (`start`, `center`, `end`, `stretch`), and `justify` (`start`, `center`, `end`, `between`, `around`) | Children in reading order |
+| `Grid` | Optional `columns` (`auto`, or `"1"` through `"6"`) and `gap` | Children in responsive columns |
 | `Section` | `title`, optional `description` | Children |
 | `Text` | `text`, optional `variant` (`body`, `muted`) | — |
 | `Badge` | `label`, optional `variant` (`default`, `secondary`, `outline`, `destructive`) | — |
@@ -66,6 +66,11 @@ Properties are required unless marked optional. Editable values should bind to
 | `Checkbox` | `label`, editable boolean `checked`, optional `disabled` | `change` |
 | `Table` | `label`, `columns` containing field names, `rows` containing records, optional `emptyMessage` | — |
 | `Metric` | `label`, numeric `value`, optional `unit` | — |
+
+`Stack` defaults to vertical. A horizontal stack wraps when controls run out
+of space. `Grid.columns` sets a maximum and lets the grid use fewer columns
+when the container is narrow. Both accept the `gap` tokens `none`, `sm`,
+`md`, `lg` and `xl`, with a 1rem gap when omitted.
 
 `Filter`, `Select` and `Checkbox` write state before emitting `change`.
 Register actions in your app and wire them in the spec. When a string prop

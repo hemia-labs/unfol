@@ -63,3 +63,26 @@ test("composes responsive summaries, feedback and an editable form from the esse
   await expect(view.getByRole("status").filter({ hasText: "AX" })).toHaveText("AX · step-free · Hold for transfer");
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
 });
+
+test("applies layout props while preserving automatic wrapping and defaults", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await page.goto("/tests/zuno.html?essentials");
+
+  const root = page.locator("#view > div");
+  const summary = root.locator(":scope > div").first();
+  const filters = page.getByRole("combobox", { name: "Route" }).locator("xpath=ancestor::label[1]/..");
+  const columns = () => summary.evaluate(element => getComputedStyle(element).gridTemplateColumns.split(" ").length);
+
+  await expect(root).toHaveCSS("gap", "16px");
+  await expect(filters).toHaveCSS("display", "flex");
+  await expect(filters).toHaveCSS("flex-wrap", "wrap");
+  await expect(filters).toHaveCSS("gap", "24px");
+  await expect(filters).toHaveCSS("align-items", "end");
+  await expect(filters).toHaveCSS("justify-content", "space-between");
+  await expect(summary).toHaveCSS("gap", "8px");
+  await expect.poll(columns).toBe(2);
+
+  await page.setViewportSize({ width: 375, height: 820 });
+  await expect.poll(columns).toBe(1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
+});

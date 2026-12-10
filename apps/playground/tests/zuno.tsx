@@ -62,23 +62,26 @@ if (essentials) {
   proposal.state = { route: "", accessible: false, note: "" };
   proposal.root = {
     id: "stack", type: "Stack", children: [
-      { id: "summary", type: "Grid", children: [
+      { id: "summary", type: "Grid", props: { columns: "2", gap: "sm" }, children: [
         { id: "open", type: "Metric", props: { label: "Routes open", value: 2, unit: "routes" } },
         { id: "season", type: "Metric", props: { label: "Trips scheduled", value: 4, unit: "trips" } },
+        { id: "remaining", type: "Metric", props: { label: "Trips remaining", value: 2, unit: "trips" } },
       ] },
       { id: "panel", type: "Section", props: { title: "Route setup", description: "Choose the route for this dispatch." }, children: [
         { id: "badge", type: "Badge", props: { label: "Draft", variant: "outline" } },
         { id: "context", type: "Text", props: { text: "The route code is stored with your dispatch.", variant: "muted" } },
         { id: "notice", type: "Alert", props: { title: "Weekend timetable", description: "Check the departure board.", variant: "warning" } },
-        {
-          id: "route", type: "Select", props: { label: "Route", placeholder: "Choose a route",
-            options: [{ label: "Airport Express", value: "AX" }, { label: "City Loop", value: "CL" }] },
-          bind: { value: "state.route" },
-        },
-        {
-          id: "accessible", type: "Checkbox", props: { label: "Step-free access" },
-          bind: { checked: "state.accessible" },
-        },
+        { id: "filters", type: "Stack", props: { direction: "horizontal", gap: "lg", align: "end", justify: "between" }, children: [
+          {
+            id: "route", type: "Select", props: { label: "Route", placeholder: "Choose a route",
+              options: [{ label: "Airport Express", value: "AX" }, { label: "City Loop", value: "CL" }] },
+            bind: { value: "state.route" },
+          },
+          {
+            id: "accessible", type: "Checkbox", props: { label: "Step-free access" },
+            bind: { checked: "state.accessible" },
+          },
+        ] },
         { id: "draft", type: "Textarea", props: { label: "Dispatch notes" }, bind: { value: "state.note" } },
         {
           id: "update", type: "Button", props: { label: "Save dispatch", variant: "secondary" },
