@@ -23,6 +23,28 @@ The web runtime is an early prototype. It supports nested components, state and 
 
 ## Quick start
 
+### Start an independent app
+
+With Node 24, pnpm 10.33.1 and dependencies installed in this checkout (`pnpm install --frozen-lockfile`), create a project in a new or empty directory:
+
+```sh
+pnpm create:app ../my-unfol-app
+cd ../my-unfol-app
+pnpm dev
+```
+
+From an already empty directory you can also run `node /path/to/unfol/scripts/create-app.mjs .`. Open the printed development URL and edit `view.json`. The browser validates your JSON against the project's catalog and previews it on save. Try typing in the scratchpad and clearing it. The scaffold includes local SDK tarballs, a lockfile and ZUNO components, so the resulting project works independently of this checkout and Fevex.
+
+For a new UI from a real agent, install [Codex CLI](https://developers.openai.com/codex/cli/), run `codex login` and use a second terminal in your new project:
+
+```sh
+pnpm generate "Build a conference signup with a name field, a session selector and a notes area."
+```
+
+Generation replaces `view.json` after validation. Manual and generated views use the same `catalog.mjs` and React renderer. The [starter guide](starters/web/README.md) explains how to extend the catalog or change providers. Run `pnpm build` inside the new project to export a static site.
+
+### Run the SDK playground
+
 Use the Node.js version in [`.nvmrc`](.nvmrc) and pnpm 10.33.1, as pinned in [`package.json`](package.json).
 
 ```bash

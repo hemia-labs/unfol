@@ -1,0 +1,25 @@
+{
+  "schemaVersion": "1.2",
+  "id": "first-view",
+  "state": { "note": "" },
+  "root": {
+    "id": "page",
+    "type": "Section",
+    "props": { "title": "Scratchpad", "headingLevel": "h1" },
+    "children": [
+      {
+        "id": "note",
+        "type": "Textarea",
+        "props": { "label": "Note" },
+        "bind": { "value": "state.note" }
+      },
+      {
+        "id": "clear",
+        "type": "Button",
+        "props": { "label": "Clear note" },
+        "conditions": { "disabled": { "from": "state.note", "equals": "" } },
+        "on": { "press": { "action": "state.set", "setState": { "path": "state.note", "value": "" } } }
+      }
+    ]
+  }
+}

@@ -1,0 +1,19 @@
+# Your Unfol app
+
+Run `pnpm dev` and open the printed URL. Edit `view.json` in your editor. The preview checks the document against `catalog.mjs` on every save and shows the path for contract errors. The initial scratchpad demonstrates a bound field and a button that changes local state.
+
+## Generate a new view
+
+Install a current Codex CLI with `npm install -g @openai/codex` and authenticate with `codex login`. In this directory, run:
+
+```sh
+pnpm generate "Create a reading journal with a title field, a notes area and a button that clears the notes."
+```
+
+The Node command sends your prompt and the component contract to Codex. On success it replaces `view.json` with the validated result. Save a copy or commit the current file first if you want to keep both designs. A rejected generation leaves the existing file intact. The manual preview, build and subsequent reopening of the JSON work without Codex or credentials.
+
+## Customize the catalog
+
+Choose components in `catalog.mjs` from `@unfol/zuno/catalog`. The preview registers the matching ZUNO implementations by name. Both authoring paths use this catalog. To add a host action, declare its arguments under `catalog.actions` and pass its handler through the `actions` prop of `UnfolView` in `main.jsx`. To use a different model provider, replace the `complete` callback in `generate.mjs`.
+
+Run `pnpm build` to create the static site in `dist/`. The local Unfol packages in `vendor/` travel with this project. Commit them and `pnpm-lock.yaml` to install it again on another machine.
