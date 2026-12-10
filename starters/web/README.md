@@ -12,6 +12,19 @@ pnpm generate "Create a reading journal with a title field, a notes area and a b
 
 The Node command sends your prompt and the component contract to Codex. On success it replaces `view.json` with the validated result. Save a copy or commit the current file first if you want to keep both designs. A rejected generation leaves the existing file intact. The manual preview, build and subsequent reopening of the JSON work without Codex or credentials.
 
+## Try selection and combined conditions
+
+In a fresh starter, copy the example files into the app. These commands replace the current view and its host data.
+
+```sh
+cp examples/selection/view.json examples/selection/host.json .
+pnpm dev
+```
+
+Open Ada's row. The view copies her record and ID, clears the note and opens her detail dialog in one `state.patch`. Enter a note to enable **Listo**. Open Lin's row next. Her ID and name appear with an empty note, and **Listo** is already enabled. The same dialog evaluates a nested `any` / `all` condition for both rows.
+
+You can edit the example by hand or run `pnpm generate` with your own request. The agent receives the `dataShape` from `host.json`. The browser supplies its `data` values to the view.
+
 ## Customize the catalog
 
 Choose components in `catalog.mjs` from `@unfol/zuno/catalog`. The preview registers the matching ZUNO implementations by name. Both authoring paths use this catalog. To add a host action, declare its arguments under `catalog.actions` and pass its handler through the `actions` prop of `UnfolView` in `main.jsx`. To use a different model provider, replace the `complete` callback in `generate.mjs`.

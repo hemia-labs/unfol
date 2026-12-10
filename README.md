@@ -221,6 +221,51 @@ prop to `state.detailOpen`. The overlay can close by writing its editable
 binding through the runtime. The component contract can restrict the actions
 allowed on an event, including `state.set`.
 
+### Copy a row and update several fields together
+
+In schema 1.2, a `state.patch` event validates and commits a group of assignments together. In this repeated row, pressing the button copies the record and its ID, clears the draft and opens a shared detail panel.
+
+```json
+{
+  "press": {
+    "action": "state.patch",
+    "patch": {
+      "scope": "view",
+      "set": {
+        "state.person": { "from": "item" },
+        "state.selectedId": { "from": "item.id" },
+        "state.note": "",
+        "state.open": true
+      }
+    }
+  }
+}
+```
+
+Declare the destinations in the initial state with their expected types. Each assignment takes a string, number, boolean or a `from` binding. Objects and arrays read through a binding are copied. Every source reads the values from before the interaction, so a batch can swap two values. A missing or incompatible source, an overlapping destination path, or a rejected binding or catalog constraint leaves the previous state intact.
+
+Sources resolve in the event's scope. Inside `repeat`, `item` is the current record, `item.name` is a field on it and `state.note` is that row's draft. Omitting `scope` writes to the same scope. Setting `"scope": "view"` writes all destinations to the top-level state of the mounted view. If the catalog restricts an event with `eventActions`, allow `state.patch` for that event.
+
+A condition on a read-only boolean prop can combine comparisons using nonempty `all` and `any` arrays. Groups can be nested. The following button stays disabled until a record is selected and any required note has been entered.
+
+```json
+{
+  "conditions": {
+    "disabled": {
+      "any": [
+        { "from": "state.selectedId", "equals": "" },
+        { "all": [
+          { "from": "state.person.requiresNote", "equals": true },
+          { "from": "state.note", "equals": "" }
+        ] }
+      ]
+    }
+  }
+}
+```
+
+The standalone starter includes the [complete table and dialog](starters/web/examples/selection/view.json) and [sample host data](starters/web/examples/selection/host.json).
+
 ## Repeat a template over records
 
 Schema 1.1 adds `repeat` to any registered component that accepts children.

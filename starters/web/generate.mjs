@@ -3,6 +3,7 @@ import { mkdtemp, open, readFile, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createGenerator } from "@unfol/generator";
+import host from "./host.json" with { type: "json" };
 import { catalog } from "./catalog.mjs";
 
 async function complete(_request, _repair, context) {
@@ -47,7 +48,7 @@ async function generate(prompt) {
   const view = new URL("./view.json", import.meta.url);
   const original = await currentView(view);
   console.log("Generating view.json…");
-  const result = await createGenerator(complete)({ prompt, schemaVersion: "1.2", catalog, dataShape: {} });
+  const result = await createGenerator(complete)({ prompt, schemaVersion: "1.2", catalog, dataShape: host.dataShape });
   if (!result.ok) throw new Error(`${result.code}: ${result.message}`);
 
   // Acquire the staging file exclusively so two CLI processes cannot commit over each other.

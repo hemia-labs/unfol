@@ -1,6 +1,6 @@
 import {
   acceptsCatalog, allowsEventAction, assertEditableIds, bindingPath, catalogEntry as own, fieldValue, matchesShape, migrateSpec,
-  localStateTarget, missingRequiredProp, missingRequiredSource, recordFieldNames, recordsHaveFields, rejectsChild, snapshotState, SUPPORTED_SCHEMA_VERSION, validateSpec,
+  foldCondition, statePatchWrites, localStateTarget, missingRequiredProp, missingRequiredSource, recordFieldNames, recordsHaveFields, rejectsChild, snapshotState, SUPPORTED_SCHEMA_VERSION, validateSpec,
   type BindingPath, type Catalog, type LayoutDiagnostic, type MigrationDiagnosticCode, type FieldConstraint, type Shape, type SpecMigration, type UINode, type UISpec,
 } from "@unfol/core";
 import { createQuerySession, type DataCatalog, type QueryHandlers, type QueryResult, type QuerySource } from "./data-catalog";
@@ -158,6 +158,7 @@ function checkSpec(spec: UISpec, { catalog, dataShape, state: restored }: SavedV
     }
   }
 
+  const viewState = state;
   function checkNode(node: UINode, path: string, state: UISpec["state"], data: GenerateRequest["dataShape"], inRecord = false): string | undefined {
     const component = own(catalog.components, node.type);
     if (!component) return `${path}.type: unknown component ${node.type}.`;
@@ -182,11 +183,14 @@ function checkSpec(spec: UISpec, { catalog, dataShape, state: restored }: SavedV
     }
     for (const [prop, condition] of Object.entries(node.conditions ?? {})) {
       const target = own(component.props, prop);
-      const type = typeof condition.equals as "string" | "number" | "boolean";
-      if (target?.type !== "boolean" || target.editable || Object.hasOwn(node.bind ?? {}, prop)
-        || !sourceMatches(condition.from, { type }, state, data, inRecord)) {
-        return `${path}.conditions.${prop}: incompatible condition for ${condition.from}.`;
+      if (target?.type !== "boolean" || target.editable || Object.hasOwn(node.bind ?? {}, prop)) {
+        return `${path}.conditions.${prop}: expected a read-only boolean prop with no other binding.`;
       }
+      const invalid = foldCondition<string | undefined>(condition, term => {
+        const type = typeof term.equals as "string" | "number" | "boolean";
+        return sourceMatches(term.from, { type }, state, data, inRecord) ? undefined : term.from;
+      }, (_op, terms) => terms.find(route => route !== undefined));
+      if (invalid !== undefined) return `${path}.conditions.${prop}: incompatible condition for ${invalid}.`;
     }
     const rules = component.constraints ?? (spec.schemaVersion !== "1.2" && node.type === "Table" ? [{ fields: "columns", records: "rows" }] : []);
     for (const rule of rules) {
@@ -195,6 +199,20 @@ function checkSpec(spec: UISpec, { catalog, dataShape, state: restored }: SavedV
       return `${path}.${source}.${rule.fields}: ${rule.fields} must exist in the bound ${rule.records}.`;
     }
     for (const [event, handler] of Object.entries(node.on ?? {})) {
+      if (handler.patch) {
+        const location = `${path}.on.${event}.patch`;
+        if (!component.events?.includes(event) || !allowsEventAction(component, event, handler.action)) {
+          return `${location}: action is not allowed for this event.`;
+        }
+        try {
+          for (const write of statePatchWrites(handler.patch, handler.patch.scope === "view" ? viewState : state, inRecord)) {
+            if (write.source && typeof write.operand === "object" && !sourceMatches(write.operand.from, write.shape, state, data, inRecord)) {
+              return `${location}.set.${write.path}: incompatible source ${write.operand.from}.`;
+            }
+          }
+        } catch (error) { return `${location}: ${(error as Error).message}`; }
+        continue;
+      }
       if (handler.setState) {
         if (!component.events?.includes(event) || !allowsEventAction(component, event, handler.action) || !localStateTarget(handler, state)) {
           return `${path}.on.${event}.setState: declare a local state field of the same type and use the state.set action.`;

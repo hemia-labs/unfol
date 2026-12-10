@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { UnfolView } from "@unfol/react";
 import { zunoComponents } from "@unfol/zuno";
 import { validateSavedView } from "@unfol/generator";
+import host from "./host.json";
 import { catalog } from "./catalog.mjs";
 import source from "./view.json?raw";
 import "./styles.css";
@@ -20,10 +21,10 @@ const root = createRoot(document.querySelector("#view"), { onUncaughtError: show
 
 function render(source) {
   try {
-    const result = validateSavedView(JSON.parse(source), { catalog, dataShape: {} });
+    const result = validateSavedView(JSON.parse(source), { catalog, dataShape: host.dataShape });
     if (!result.ok) throw new Error(result.message);
     diagnostic.hidden = true;
-    root.render(<UnfolView spec={result.spec} components={components} catalog={catalog} onInvalidSpec={showError} />);
+    root.render(<UnfolView spec={result.spec} components={components} catalog={catalog} data={host.data} onInvalidSpec={showError} />);
   } catch (error) {
     showError(error);
   }

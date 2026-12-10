@@ -518,3 +518,28 @@ describe("openSavedTool", () => {
     });
   });
 });
+
+it("checks every patch target and condition branch in its declared scope", () => {
+  const catalog: Catalog = { actions: {}, components: { List: { acceptsChildren: true }, Button: {
+    events: ["press"], props: { disabled: { type: "boolean" } },
+  } } };
+  const spec = (set: Record<string, string | { from: string }>, scope?: "view") => ({
+    schemaVersion: "1.2", state: { selected: { name: "" } }, root: { type: "List", repeat: {
+      from: "data.rows", key: "name", state: { name: "" }, template: { type: "Button",
+        on: { press: { action: "state.patch", patch: { set, scope } } },
+      },
+    } },
+  });
+  const dataShape = { rows: { type: "array", items: { type: "object", properties: { name: { type: "string" } } } } } as const;
+  const check = (input: unknown) => validateSavedView(input, { catalog, dataShape });
+  expect(check(spec({ "state.selected": { from: "item" } }, "view")).ok).toBe(true);
+  expect(check(spec({ "state.name": { from: "item.name" } })).ok).toBe(true);
+  for (const invalid of [
+    spec({}), spec({ "state.selected": { from: "item" } }), spec({ "state.name": { from: "item" } }),
+    spec({ "state.selected.name": { from: "item.unknown" } }, "view"),
+    spec({ "state.selected": { from: "item" }, "state.selected.name": "other" }, "view"),
+  ]) expect(check(invalid).ok).toBe(false);
+  for (const disabled of [{ any: [] }, { all: [{ from: "state.ready", equals: true }, { from: "state.missing", equals: true }] }]) {
+    expect(check({ schemaVersion: "1.2", state: { ready: false }, root: { type: "Button", conditions: { disabled } } }).ok).toBe(false);
+  }
+});

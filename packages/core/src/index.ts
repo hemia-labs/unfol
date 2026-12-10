@@ -21,12 +21,24 @@ const objectConstructor = Function.prototype.toString.call(Object);
 export type UIAction = {
   status?: string;
   action: string;
+  patch?: StatePatch;
   args?: Record<string, { from: string }>;
   setState?: { path: string; value: string | number | boolean };
 };
 export { localStateTarget } from "./bindings";
 
-export type Condition = { from: string; equals: string | number | boolean; negate?: boolean };
+export type Scalar = string | number | boolean;
+export type StatePatch = { scope?: "view"; set: Record<string, Scalar | { from: string }> };
+export type Comparison = { from: string; equals: Scalar; negate?: boolean };
+export type Condition = Comparison | { all: Condition[] } | { any: Condition[] };
+export { statePatchWrites, type StateWrite } from "./bindings";
+
+export function foldCondition<T>(condition: Condition, compare: (term: Comparison) => T, group: (op: "all" | "any", terms: T[]) => T): T {
+  if ("from" in condition) return compare(condition);
+  const op = "all" in condition ? "all" : "any";
+  const terms = "all" in condition ? condition.all : condition.any;
+  return group(op, terms.map(term => foldCondition(term, compare, group)));
+}
 
 export type UINode = {
   id?: string;
@@ -97,41 +109,64 @@ export function missingRequiredProp(node: UINode, declared?: Readonly<Record<str
   }
 }
 
+const text = v.string();
+const nonempty = v.pipe(text, v.minLength(1));
+const unsupported = v.never();
+const fields = v.record(text, v.unknown());
+
 function documentSchema(collections: boolean, composable = false) {
-  const route = composable ? v.string() : v.pipe(v.string(), v.check(
+  const route = composable ? text : v.pipe(text, v.check(
     path => !path.startsWith("item.") && path.indexOf(".", path.indexOf(".") + 1) === -1,
     "Nested bindings require schema 1.2.",
   ));
-  const ActionSchema = v.object({
-    status: v.optional(composable ? v.pipe(v.string(), v.regex(/^[^.]+$/)) : v.never()),
-    action: v.string(),
-    args: v.optional(v.record(v.string(), v.object({ from: route }))),
-    setState: v.optional(composable ? v.strictObject({
-      path: v.string(), value: v.union([v.string(), v.number(), v.boolean()]),
-    }) : v.never()),
+  const scalar = v.custom<Scalar>(value => typeof value === "string" || typeof value === "number" || typeof value === "boolean", "Expected a string, number or boolean.");
+  const terms = v.pipe(v.array(v.lazy((): v.GenericSchema<Condition> => condition)), v.minLength(1));
+  const comparison = v.object({ from: route, equals: scalar, negate: v.optional(v.boolean()) });
+  const all = v.strictObject({ all: terms });
+  const any = v.strictObject({ any: terms });
+  const condition: v.GenericSchema<Condition> = v.lazy(value => {
+    if (value && typeof value === "object") {
+      if (Object.hasOwn(value, "all")) return all;
+      if (Object.hasOwn(value, "any")) return any;
+    }
+    return comparison;
   });
+  const from = v.strictObject({ from: route });
+  const collectionRoute = composable ? /^(data|item)(\.[^.]+)+$/ : /^data\.[^.]+$/;
+  const ActionSchema = v.pipe(v.object({
+    status: v.optional(composable ? v.pipe(text, v.check(name => name.length > 0 && !name.includes("."), "Expected a state key.")) : unsupported),
+    action: text,
+    args: v.optional(v.record(text, v.object({ from: route }))),
+    patch: v.optional(composable ? v.strictObject({
+      scope: v.optional(v.custom<"view">(scope => scope === "view")),
+      set: v.record(text, v.lazy(value => typeof value === "object" ? from : scalar)),
+    }) : unsupported),
+    setState: v.optional(composable ? v.strictObject({
+      path: text, value: scalar,
+    }) : unsupported),
+  }), v.check(handler => !handler.patch || (handler.action === "state.patch" && !handler.args &&
+    handler.status === undefined && !handler.setState && Object.keys(handler.patch.set).length > 0),
+    "Invalid state.patch handler."));
   const node: v.GenericSchema<UINode> = v.object({
-    id: v.optional(composable ? v.pipe(v.string(), v.minLength(1)) : v.never()),
-    type: v.string(),
-    props: v.optional(v.record(v.string(), v.unknown())),
-    conditions: v.optional(composable ? v.record(v.string(), v.object({
-      from: route, equals: v.union([v.string(), v.number(), v.boolean()]), negate: v.optional(v.boolean()),
-    })) : v.never()),
-    bind: v.optional(v.record(v.string(), route)),
-    on: v.optional(v.record(v.string(), ActionSchema)),
+    id: v.optional(composable ? nonempty : unsupported),
+    type: text,
+    props: v.optional(fields),
+    conditions: v.optional(composable ? v.record(text, condition) : unsupported),
+    bind: v.optional(v.record(text, route)),
+    on: v.optional(v.record(text, ActionSchema)),
     children: v.optional(v.array(v.lazy(() => node))),
     repeat: v.optional(collections ? v.object({
-      from: v.pipe(v.string(), v.regex(composable ? /^(data|item)(\.[^.]+)+$/ : /^data\.[^.]+$/)),
-      key: v.pipe(v.string(), v.minLength(1)),
-      state: v.optional(v.record(v.string(), v.unknown())),
+      from: v.pipe(text, v.check(path => collectionRoute.test(path), "Expected a collection path.")),
+      key: nonempty,
+      state: v.optional(fields),
       template: v.lazy(() => node),
-    }) : v.never()),
+    }) : unsupported),
   });
   return v.object({
-    schemaVersion: v.string(),
-    catalogVersion: v.optional(composable ? v.pipe(v.string(), v.minLength(1)) : v.never()),
-    id: v.optional(v.string()),
-    state: v.optional(v.record(v.string(), v.unknown())),
+    schemaVersion: text,
+    catalogVersion: v.optional(composable ? nonempty : unsupported),
+    id: v.optional(text),
+    state: v.optional(fields),
     root: node,
   });
 }

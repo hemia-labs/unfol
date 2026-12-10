@@ -3,7 +3,7 @@ import { sharedStateKeys } from "./state-graph";
 import { fieldTarget, type BindingPath, type UISpec } from "@unfol/core";
 import {
   ActionTracker, actionArgumentValue, assertDataBindingValue, checkActionResult, captureFocus, createSources, editableBinding, keyedRecords,
-  nodeIdentity, parseViewSpec, planTree, readSource, resolveAction, resolveLocalStateWrite, resolveProps, resolveRows, revisionState, sameView, snapshotValues, trackedActionSlots, validateRecord, validateScopeConstraints, validateStateBindings,
+  nodeIdentity, parseViewSpec, planTree, prepareStatePatch, readSource, resolveAction, resolveLocalStateWrite, resolveProps, resolveRows, revisionState, sameView, snapshotValues, trackedActionSlots, validateRecord, validateScopeConstraints, validateStateBindings,
   type ActionArgument, type ActionContext, type ActionPolicy, type Binding, type ComponentContract, type NodePlan as ViewNodePlan, type RepeatPlan, type RuntimeCatalog, type Sources, type ViewSourcesOptions,
 } from "./view-model";
 
@@ -447,7 +447,7 @@ function mountPlan(plan: NodePlan, runtime: MountRuntime, discardOnFailure?: (()
     subscriptions.push(use);
   }
   function subscribe() {
-    for (const [prop, binding] of plan.bindings) {
+    for (const [prop, binding] of plan.inputs) {
       subscribeUse(binding.source, { instance, prop, binding });
     }
     for (const argument of plan.arguments) subscribeUse(argument.source, { argument });
@@ -746,26 +746,22 @@ function applyStateWrite(runtime: MountRuntime, source: BindingPath, value: unkn
       else stage.changes.set(key, new Set([fields]));
     }
   }
+  publishUpdates(runtime, affected, rollbackOnFailure ? () => {
+    target.owner[target.key] = oldValue;
+    runtime.sharedState = undefined;
+  } : undefined);
+}
+
+function publishUpdates(runtime: MountRuntime, affected: Set<() => void>, rollback?: () => void) {
   for (const update of affected) runtime.pendingUpdates.add(update);
-  if (!runtime.mountingPlan) {
-    try {
-      refresh(runtime);
-    } catch (error) {
-      for (const update of affected) runtime.pendingUpdates.add(update);
-      if (!rollbackOnFailure) {
-        // An action status is authoritative even when its first paint fails.
-        // Retry the status so a later data refresh can surface the result.
-        try { refresh(runtime); } catch { throw error; }
-        return;
-      }
-      // A failed paint must not leave the unpublished edit in state. The
-      // component that rejected the value keeps the last accepted value, so
-      // retry the affected renders with it instead of exposing the write.
-      target.owner[target.key] = oldValue;
-      runtime.sharedState = undefined;
-      try { refresh(runtime); } catch { /* Keep the retry pending. */ }
-      throw error;
-    }
+  if (runtime.mountingPlan) return;
+  try { refresh(runtime); }
+  catch (error) {
+    rollback?.();
+    for (const update of affected) runtime.pendingUpdates.add(update);
+    // Retry with the restored state, or with authoritative action status.
+    try { refresh(runtime); } catch { throw error; }
+    if (rollback) throw error;
   }
 }
 
@@ -781,6 +777,22 @@ function dispatch(plan: NodePlan, event: string, runtime: MountRuntime): void {
   for (let scope: MountRuntime | undefined = runtime; scope; scope = scope.parent) {
     if (!scope.active || scope.host.refreshing || scope.pendingUpdates.size > 0) return;
     root = scope;
+  }
+
+  const patch = plan.node.on?.[event]?.patch;
+  if (patch) {
+    const target = patch.scope === "view" ? root : runtime;
+    if (!target.plan || !root.view || root.host.revision) return;
+    try {
+      const next = prepareStatePatch(patch, runtime, target, target.plan, runtime !== root);
+      const affected = new Set<() => void>();
+      for (const key of next.keys) collectUpdates(target, "state", key, next.state[key], affected);
+      const previous = target.state;
+      target.state = next.state;
+      target.sharedState = undefined;
+      publishUpdates(target, affected, () => { target.state = previous; });
+    } catch (error) { reportActionError(runtime, root.view, "state.patch", error); }
+    return;
   }
 
   if (plan.node.on?.[event]?.setState) {

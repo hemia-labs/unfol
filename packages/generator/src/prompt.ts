@@ -21,6 +21,23 @@ const localStateAction = object({
   },
 }, ["action", "setState"]);
 
+const scalar = { anyOf: [string, { type: "number" }, { type: "boolean" }] };
+const conditionRef = { $ref: "#/$defs/condition" };
+const group = { type: "array", minItems: 1, items: conditionRef };
+const condition = { oneOf: [
+  object({ from: { ...string, pattern: "^(data|state|item)(\\.[^.]+)+$" }, equals: scalar, negate: { type: "boolean" } }, ["from", "equals"]),
+  object({ all: group }, ["all"]), object({ any: group }, ["any"]),
+] };
+const patchAction = object({
+  action: { const: "state.patch" },
+  patch: object({
+    scope: { const: "view", description: "Write to the top-level view state, including from a repeated row. Omit to write to the current scope." },
+    set: { type: "object", minProperties: 1, propertyNames: { pattern: "^state(\\.[^.]+)+$" },
+      additionalProperties: { anyOf: [scalar, object({ from: { ...string, pattern: "^(item|(state|data|item)(\\.[^.]+)+)$" } }, ["from"])] } },
+  }, ["set"]),
+}, ["action", "patch"]);
+const interactionDefinitions = { localStateAction, patchAction, condition };
+
 function shapeSchema(shape: Shape): Schema {
   const description = shape.description === undefined ? {} : { description: shape.description };
   if (shape.type === "object" && (shape.properties || shape.optionalProperties)) {
@@ -43,9 +60,6 @@ function shapeSchema(shape: Shape): Schema {
 function nodesFor({ catalog, schemaVersion }: Pick<GenerateRequest, "catalog" | "schemaVersion">, requireIds: boolean): Schema {
   const version12 = schemaVersion === "1.2";
   const route = { ...string, pattern: version12 ? "^(data|state|item)(\\.[^.]+)+$" : "^(data|state)\\.[^.]+$" };
-  const condition = object({
-    from: route, equals: { anyOf: [string, { type: "number" }, { type: "boolean" }] }, negate: { type: "boolean" },
-  }, ["from", "equals"]);
   const components = Object.entries(catalog.components).map(([type, component]) => {
     const props: Record<string, Schema> = {};
     const bind: Record<string, Schema> = {};
@@ -54,7 +68,7 @@ function nodesFor({ catalog, schemaVersion }: Pick<GenerateRequest, "catalog" | 
     for (const [name, contract] of Object.entries(component.props ?? {})) {
       props[name] = shapeSchema(contract);
       bind[name] = contract.editable ? { ...route, pattern: version12 ? "^state(\\.[^.]+)+$" : "^state\\.[^.]+$" } : route;
-      if (version12 && contract.type === "boolean" && !contract.editable) conditions[name] = condition;
+      if (version12 && contract.type === "boolean" && !contract.editable) conditions[name] = conditionRef;
       if (contract.required) requirements.push({
         anyOf: ["props", "bind", ...(conditions[name] ? ["conditions"] : [])].map(key => ({
           required: [key], properties: { [key]: { ...record, properties: { [name]: {} }, required: [name] } },
@@ -87,6 +101,7 @@ function nodesFor({ catalog, schemaVersion }: Pick<GenerateRequest, "catalog" | 
       if (version12 && allowsEventAction(component, event, "state.set")) {
         variants.push({ $ref: "#/$defs/localStateAction" });
       }
+      if (version12 && allowsEventAction(component, event, "state.patch")) variants.push({ $ref: "#/$defs/patchAction" });
       if (variants.length) on[event] = { oneOf: variants };
     }
     return {
@@ -115,7 +130,7 @@ function catalogPrompt(request: GenerateRequest) {
   const fields = describeData(request.dataShape, dataCatalog);
   return [
     "Use the registered components, actions and data paths. Put editable fields in state and bind them with state.<field>.",
-    ...(schemaVersion === "1.2" ? ["Give the view and each block a stable, unique ID so the host can edit them later."] : []),
+    ...(schemaVersion === "1.2" ? ["Give the view and each block a stable, unique ID so the host can edit them later. Use state.patch to copy values and apply assignments together. In repeat, use patch.scope=view for shared selection and {from: item.field} for a row value. Conditions combine comparisons recursively with all and any."] : []),
     `Visual catalog: ${JSON.stringify(catalog)}`,
     `Available data fields: ${JSON.stringify(fields)}`,
     `Registered queries: ${JSON.stringify(dataCatalog?.queries ?? {})}`,
@@ -138,7 +153,7 @@ export function prepareGeneration(request: GenerateRequest) {
     })),
     schema: {
       $schema: "https://json-schema.org/draft/2020-12/schema",
-      $defs: { node: nodesFor(request, true), ...(schemaVersion === "1.2" && { localStateAction }) },
+      $defs: { node: nodesFor(request, true), ...(schemaVersion === "1.2" && interactionDefinitions) },
       oneOf: [
         object({
           schemaVersion: { const: schemaVersion }, id: schemaVersion === "1.2" ? id : string, root: node, state: record,
@@ -163,7 +178,7 @@ export function prepareViewEdit(request: GenerateRequest & { spec: UISpec; baseR
     schema: {
       $schema: "https://json-schema.org/draft/2020-12/schema",
       $defs: { node: nodesFor(request, true), replacement: nodesFor(request, false),
-        ...(request.schemaVersion === "1.2" && { localStateAction }) },
+        ...(request.schemaVersion === "1.2" && interactionDefinitions) },
       ...object({
         baseRevision: { const: request.baseRevision },
         operations: {

@@ -2158,3 +2158,41 @@ it("calls an action method with its registration as the receiver", () => {
   host.querySelector("button")!.click();
   expect(action.calls).toBe(1);
 });
+
+it("copies the current keyed row into one view-state commit and rolls back a rejected batch", () => {
+  const paints: unknown[][] = [];
+  const onError = vi.fn();
+  const Summary = defineComponent({
+    props: { first: { type: "string" }, second: { type: "string", values: ["initial", "A", "B"] }, disabled: { type: "boolean" } },
+    mount({ props }) {
+      const element = document.createElement("output");
+      const update = (next: Record<string, unknown>) => { paints.push([next.first, next.second, next.disabled]); };
+      update(props);
+      return { element, update };
+    },
+  });
+  const runtime = createUnfol({ components: { Stack, Button, Summary } }, { onError });
+  const target = document.createElement("main");
+  const view = runtime.mount(target, {
+    schemaVersion: "1.2", state: { first: "initial", second: "initial" }, root: { type: "Stack", children: [
+      { type: "Summary", bind: { first: "state.first", second: "state.second" }, conditions: { disabled: { any: [
+        { from: "state.first", equals: "A" }, { all: [{ from: "state.first", equals: "B" }, { from: "state.second", equals: "B" }] },
+      ] } } },
+      { type: "Stack", repeat: { from: "data.rows", key: "id", template: { type: "Button", bind: { text: "item.id" }, on: {
+        press: { action: "state.patch", patch: { scope: "view", set: { "state.first": { from: "item.id" }, "state.second": { from: "item.value" } } } },
+      } } } },
+      { type: "Button", props: { text: "swap" }, on: { press: { action: "state.patch", patch: { set: {
+        "state.first": { from: "state.second" }, "state.second": { from: "state.first" },
+      } } } } },
+    ] },
+  }, { data: { rows: [{ id: "A", value: "B" }, { id: "B", value: "invalid" }] } });
+  const [a, b, swap] = target.querySelectorAll("button");
+  a!.click();
+  swap!.click();
+  b!.click();
+  expect(onError).toHaveBeenCalledTimes(1);
+  expect(paints).toEqual([["initial", "initial", false], ["A", "B", true], ["B", "A", false]]);
+  view.updateData({ rows: [{ id: "B", value: "B" }, { id: "A", value: "A" }] });
+  b!.click();
+  expect(paints.at(-1)).toEqual(["B", "B", true]);
+});

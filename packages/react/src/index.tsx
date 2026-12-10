@@ -3,7 +3,7 @@
 import { Component, createContext, memo, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   ActionTracker, sharedStateKeys, replaceField, assertCatalogVersion, captureFocus, checkActionResult, createSources, editableBinding, keyedRecords, nodeIdentity, parseViewSpec,
-  planTree, readSource, resolveAction, resolveLocalStateWrite, resolveProps, revisionState, sameView, snapshotValues, trackedActionSlots, validateRecord, validateScopeConstraints, validateStateBindings,
+  planTree, prepareStatePatch, readSource, resolveAction, resolveLocalStateWrite, resolveProps, revisionState, sameView, snapshotValues, trackedActionSlots, validateRecord, validateScopeConstraints, validateStateBindings,
   type ActionContext, type ActionPolicy, type Binding, type ComponentContract, type NodePlan, type RuntimeCatalog,
 } from "@unfol/runtime/view-model";
 
@@ -51,7 +51,7 @@ function createView(input: unknown, initialState: Values | undefined, generation
   return { input, spec, generation, defaults: initial, store: createState(initial), copyValues };
 }
 
-type ActiveActions = Pick<UnfolViewProps, "onError"> & { writeStatus(slot: string, value: string): void };
+type ActiveActions = Pick<UnfolViewProps, "onError"> & { view: Frame; writeStatus(slot: string, value: string): void };
 type ActionLifetime = {
   tracker: ActionTracker;
   current: ActiveActions | null;
@@ -279,6 +279,10 @@ function createState(initial: Values, lifetime: ActionLifetime = { tracker: new 
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
+    },
+    commitPatch(next: Values) {
+      shared = undefined;
+      publish(next);
     },
     writeStatus(key: string, value: string) {
       if (!Object.is(state[key], value)) publish({ ...state, [key]: value });
@@ -632,7 +636,7 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
           }
         }, 0);
       } : undefined;
-      store.lifetime.current = { onError, writeStatus };
+      store.lifetime.current = { view: frame!, onError, writeStatus };
       lifetime.arm = () => this.ensureMarker();
       lifetime.start = () => this.startCancellable(lifetime);
       lifetime.finish = () => this.finishCancellable(lifetime);
@@ -1241,6 +1245,20 @@ function RenderNode({ tree, state, scopePlan, store, data, actions, copyValues }
       const current = committed.current;
       if (!current) return;
       const { store } = current;
+      const patch = current.plan.node.on?.[event]?.patch;
+      if (patch) {
+        const frame = store.lifetime.current?.view;
+        if (!frame) return;
+        try {
+          const sources = { state: store.getState(), data: current.data };
+          const target = patch.scope === "view" ? frame.view.store : store;
+          const viewScope = target === frame.view.store;
+          const next = prepareStatePatch(patch, sources, { state: target.getState(), data: viewScope ? frame.data : current.data },
+            viewScope ? frame.tree.plan : current.scopePlan, store !== frame.view.store);
+          target.commitPatch(next.state);
+        } catch (error) { reportError(store, error, "state.patch"); }
+        return;
+      }
       if (current.plan.node.on?.[event]?.setState) {
         try {
           const write = resolveLocalStateWrite(current.plan.node, event, store.getState(), current.plan.path);
