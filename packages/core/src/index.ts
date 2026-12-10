@@ -11,6 +11,8 @@ export { assertEditableIds, createViewEditor, type EditResult, type EditDiagnost
 export { bindingPath, fieldTarget, fieldValue, replaceField, type BindingPath } from "./bindings";
 export { snapshotState } from "./snapshot";
 
+export { createQueryHost, planViewQueries, declaredValue, type QueryContract, type ViewQueryContract, type ViewQueryCatalog, type ViewQueryHandlers, type ViewQueries, type ViewQueryFactory } from "./queries";
+
 export const SUPPORTED_SCHEMA_VERSION = "1.2";
 
 const MAX_SPEC_DEPTH = 64;
@@ -64,6 +66,7 @@ export function acceptsCatalog(version: string | undefined, catalog?: CatalogVer
 }
 
 export type UISpec = {
+  queries?: { query: string; args?: Record<string, Scalar | { from: string }> }[];
   catalogVersion?: string;
   schemaVersion: string;
   id?: string;
@@ -109,19 +112,23 @@ export function missingRequiredProp(node: UINode, declared?: Readonly<Record<str
   }
 }
 
-const text = v.string();
-const nonempty = v.pipe(text, v.minLength(1));
-const unsupported = v.never();
-const fields = v.record(text, v.unknown());
+const text = v.custom<string>(value => typeof value === "string", "Expected a string.");
+function checkedText(check: (value: string) => boolean, message: string) {
+  return v.custom<string>(value => typeof value === "string" && check(value), message);
+}
+const nonempty = checkedText(value => value.length > 0, "Expected a nonempty string.");
+const unsupported = v.custom<never>(() => false, "Unsupported in this schema version.");
+const fields = v.record(text, v.custom<unknown>(() => true));
 
 function documentSchema(collections: boolean, composable = false) {
-  const route = composable ? text : v.pipe(text, v.check(
+  const route = composable ? text : checkedText(
     path => !path.startsWith("item.") && path.indexOf(".", path.indexOf(".") + 1) === -1,
     "Nested bindings require schema 1.2.",
-  ));
+  );
   const scalar = v.custom<Scalar>(value => typeof value === "string" || typeof value === "number" || typeof value === "boolean", "Expected a string, number or boolean.");
-  const terms = v.pipe(v.array(v.lazy((): v.GenericSchema<Condition> => condition)), v.minLength(1));
-  const comparison = v.object({ from: route, equals: scalar, negate: v.optional(v.boolean()) });
+  const children = v.array(v.lazy((): v.GenericSchema<Condition> => condition));
+  const terms = v.lazy(value => Array.isArray(value) && value.length === 0 ? unsupported : children);
+  const comparison = v.object({ from: route, equals: scalar, negate: v.optional(v.custom<boolean>(value => typeof value === "boolean", "Expected a boolean.")) });
   const all = v.strictObject({ all: terms });
   const any = v.strictObject({ any: terms });
   const condition: v.GenericSchema<Condition> = v.lazy(value => {
@@ -132,21 +139,20 @@ function documentSchema(collections: boolean, composable = false) {
     return comparison;
   });
   const from = v.strictObject({ from: route });
+  const operand = v.lazy(value => typeof value === "object" ? from : scalar);
   const collectionRoute = composable ? /^(data|item)(\.[^.]+)+$/ : /^data\.[^.]+$/;
-  const ActionSchema = v.pipe(v.object({
-    status: v.optional(composable ? v.pipe(text, v.check(name => name.length > 0 && !name.includes("."), "Expected a state key.")) : unsupported),
+  const ActionSchema = v.object({
+    status: v.optional(composable ? checkedText(name => name.length > 0 && !name.includes("."), "Expected a state key.") : unsupported),
     action: text,
     args: v.optional(v.record(text, v.object({ from: route }))),
     patch: v.optional(composable ? v.strictObject({
       scope: v.optional(v.custom<"view">(scope => scope === "view")),
-      set: v.record(text, v.lazy(value => typeof value === "object" ? from : scalar)),
+      set: v.record(text, operand),
     }) : unsupported),
     setState: v.optional(composable ? v.strictObject({
       path: text, value: scalar,
     }) : unsupported),
-  }), v.check(handler => !handler.patch || (handler.action === "state.patch" && !handler.args &&
-    handler.status === undefined && !handler.setState && Object.keys(handler.patch.set).length > 0),
-    "Invalid state.patch handler."));
+  });
   const node: v.GenericSchema<UINode> = v.object({
     id: v.optional(composable ? nonempty : unsupported),
     type: text,
@@ -156,13 +162,14 @@ function documentSchema(collections: boolean, composable = false) {
     on: v.optional(v.record(text, ActionSchema)),
     children: v.optional(v.array(v.lazy(() => node))),
     repeat: v.optional(collections ? v.object({
-      from: v.pipe(text, v.check(path => collectionRoute.test(path), "Expected a collection path.")),
+      from: checkedText(path => collectionRoute.test(path), "Expected a collection path."),
       key: nonempty,
       state: v.optional(fields),
       template: v.lazy(() => node),
     }) : unsupported),
   });
   return v.object({
+    queries: v.optional(composable ? v.array(v.strictObject({ query: nonempty, args: v.optional(v.record(text, operand)) })) : unsupported),
     schemaVersion: text,
     catalogVersion: v.optional(composable ? nonempty : unsupported),
     id: v.optional(text),
@@ -171,9 +178,11 @@ function documentSchema(collections: boolean, composable = false) {
   });
 }
 
-const legacySchema = documentSchema(false);
-const collectionSchema = documentSchema(true);
-const currentSchema = documentSchema(true, true);
+const versions = new Map([
+  ["1.0", documentSchema(false)],
+  ["1.1", documentSchema(true)],
+  [SUPPORTED_SCHEMA_VERSION, documentSchema(true, true)],
+]);
 
 /** Validates a UI spec. The schema version check lives only here. */
 export function validateSpec(input: unknown): ValidateResult {
@@ -196,7 +205,8 @@ function validateDocument(input: object): ValidateResult {
   const problem = checkDocument(input);
   if (problem) return fail("", problem.reference, problem.message);
 
-  if (schemaVersion !== "1.0" && schemaVersion !== "1.1" && schemaVersion !== SUPPORTED_SCHEMA_VERSION) {
+  const schema = versions.get(schemaVersion);
+  if (!schema) {
     return {
       ok: false,
       diagnostic: {
@@ -208,7 +218,7 @@ function validateDocument(input: object): ValidateResult {
     };
   }
 
-  const result = v.safeParse(schemaVersion === "1.0" ? legacySchema : schemaVersion === "1.1" ? collectionSchema : currentSchema, input, { abortEarly: true });
+  const result = v.safeParse(schema, input, { abortEarly: true });
   if (!result.success) {
     const issue = result.issues[0]!;
     const path = issue.path
@@ -219,8 +229,8 @@ function validateDocument(input: object): ValidateResult {
   }
 
   if (schemaVersion === "1.2") {
-    const duplicate = duplicateNodeId(result.output.root, "root");
-    if (duplicate) return fail(duplicate, undefined, "Sibling node IDs must be unique.");
+    const problem = checkNode(result.output.root, "root");
+    if (problem) return problem;
   }
   return { ok: true, spec: result.output };
 }
@@ -235,7 +245,7 @@ export function migrateSpec(input: unknown, options: {
 }): MigrationResult {
   const saved = validateSpec(input);
   if (!saved.ok) return saved;
-  if (options.to !== "1.0" && options.to !== "1.1" && options.to !== SUPPORTED_SCHEMA_VERSION) {
+  if (!versions.has(options.to)) {
     return migrationFailure("UNSUPPORTED_SCHEMA_VERSION", "schemaVersion", options.to,
       `Unsupported target schemaVersion "${options.to}".`);
   }
@@ -343,16 +353,22 @@ function errorText(error: unknown): string {
   }
 }
 
-function duplicateNodeId(node: UINode, path: string): string | undefined {
+function checkNode(node: UINode, path: string): Extract<ValidateResult, { ok: false }> | undefined {
+  for (const [event, handler] of Object.entries(node.on ?? {})) {
+    if (handler.patch && (handler.action !== "state.patch" || handler.args || handler.status !== undefined ||
+        handler.setState || !Object.keys(handler.patch.set).length)) {
+      return fail(`${path}.on.${event}`, undefined, "Invalid state.patch handler.");
+    }
+  }
   const seen = new Set<string>();
   for (const [index, child] of (node.children ?? []).entries()) {
     const childPath = `${path}.children[${index}]`;
-    if (child.id && seen.has(child.id)) return `${childPath}.id`;
+    if (child.id && seen.has(child.id)) return fail(`${childPath}.id`, undefined, "Sibling node IDs must be unique.");
     if (child.id) seen.add(child.id);
-    const duplicate = duplicateNodeId(child, childPath);
-    if (duplicate) return duplicate;
+    const problem = checkNode(child, childPath);
+    if (problem) return problem;
   }
-  if (node.repeat) return duplicateNodeId(node.repeat.template, `${path}.repeat.template`);
+  if (node.repeat) return checkNode(node.repeat.template, `${path}.repeat.template`);
 }
 
 function checkDocument(input: object): Pick<Diagnostic, "reference" | "message"> | undefined {
@@ -426,6 +442,6 @@ export function isPlainObject(value: object): boolean {
     && Function.prototype.toString.call(constructor) === objectConstructor;
 }
 
-function fail(path: string, reference: string | undefined, message: string): ValidateResult {
+function fail(path: string, reference: string | undefined, message: string): Extract<ValidateResult, { ok: false }> {
   return { ok: false, diagnostic: { code: "INVALID_SPEC", path, reference, message } };
 }

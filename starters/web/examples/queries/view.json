@@ -1,0 +1,23 @@
+{
+  "schemaVersion": "1.2",
+  "id": "library",
+  "state": { "term": "" },
+  "queries": [{ "query": "searchBooks", "args": { "term": { "from": "state.term" } } }],
+  "root": {
+    "id": "library-section", "type": "Section", "props": { "title": "Biblioteca", "headingLevel": "h1" },
+    "children": [
+      { "id": "filter", "type": "TextField", "props": { "label": "Buscar por título", "type": "search" }, "bind": { "value": "state.term" } },
+      { "id": "loading", "type": "Text", "props": { "text": "Buscando libros…", "role": "status" },
+        "conditions": { "hidden": { "from": "data.booksStatus", "equals": "loading", "negate": true } } },
+      { "id": "empty", "type": "Text", "props": { "text": "Ningún libro coincide con la búsqueda.", "role": "status" },
+        "conditions": { "hidden": { "from": "data.booksStatus", "equals": "empty", "negate": true } } },
+      { "id": "error", "type": "Text", "props": { "text": "No se pudieron cargar los libros.", "role": "alert" },
+        "conditions": { "hidden": { "from": "data.booksStatus", "equals": "error", "negate": true } } },
+      { "id": "books", "type": "Stack",
+        "repeat": { "from": "data.books", "key": "id",
+          "template": { "id": "title", "type": "Text", "bind": { "text": "item.title" } }
+        }
+      }
+    ]
+  }
+}

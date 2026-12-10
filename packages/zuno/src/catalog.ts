@@ -68,6 +68,7 @@ const baseDefinitions = {
     description: "Show an instruction, explanation or supporting text.",
     props: {
       text: { ...text, required: true },
+      hidden: boolean, role: { ...text, values: ["status", "alert"] },
       className,
       variant: { ...text, values: ["body", "muted", "lead", "small", "caption", "blockquote", "code", "h1", "h2", "h3", "h4"] },
     },

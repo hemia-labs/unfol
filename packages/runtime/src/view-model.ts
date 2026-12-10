@@ -5,15 +5,15 @@ import { snapshot } from "./host-values";
 export { snapshotValues } from "./host-values";
 import {
   acceptsCatalog, allowsEventAction, bindingPath, catalogEntry, fieldTarget, fieldValue, foldCondition, statePatchWrites, isPlainObject, localStateTarget, matchesShape, missingRequiredProp, missingRequiredSource, recordFieldNames, recordsHaveFields, rejectsChild, validateSpec,
-  type Catalog, type ComponentContract, type FieldConstraint, type PropContract, type Shape,
+  type ViewQueryFactory, type Catalog, type ComponentContract, type FieldConstraint, type PropContract, type Shape,
   type BindingPath, type CatalogVersion, type Comparison, type StatePatch, type Diagnostic, type UINode, type UISpec,
 } from "@unfol/core";
 
 export { ActionTracker, type ActionContext, type ActionPolicy, type ActionStatus } from "./action-status";
 
-export { replaceField, type Catalog, type CatalogVersion, type ComponentContract, type PropContract } from "@unfol/core";
+export { type ViewQueries, type ViewQueryFactory, replaceField, type Catalog, type CatalogVersion, type ComponentContract, type PropContract } from "@unfol/core";
 
-export type RuntimeCatalog = CatalogVersion & (
+export type RuntimeCatalog = CatalogVersion & Pick<Catalog, "queries"> & (
   { components?: never; actions?: never } | Pick<Catalog, "components" | "actions">
 );
 
@@ -92,6 +92,12 @@ export function parseViewSpec(input: unknown, catalog?: RuntimeCatalog): UISpec 
   if (!result.ok) throw new MountError(result.diagnostic);
   assertCatalogVersion(result.spec, catalog);
   return result.spec;
+}
+
+export function prepareQueries(spec: UISpec, sources: Sources, host: { catalog?: RuntimeCatalog; queries?: ViewQueryFactory }) {
+  if (!spec.queries?.length) return;
+  if (!host.queries) throw new Error("Register a query host for this view.");
+  return host.queries(spec, host.catalog?.queries, sources.state, sources.data);
 }
 
 export function assertCatalogVersion(spec: UISpec, catalog?: RuntimeCatalog): void {

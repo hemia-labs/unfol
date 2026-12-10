@@ -1,6 +1,6 @@
 import {
   acceptsCatalog, allowsEventAction, assertEditableIds, bindingPath, catalogEntry as own, fieldValue, matchesShape, migrateSpec,
-  foldCondition, statePatchWrites, localStateTarget, missingRequiredProp, missingRequiredSource, recordFieldNames, recordsHaveFields, rejectsChild, snapshotState, SUPPORTED_SCHEMA_VERSION, validateSpec,
+  planViewQueries, foldCondition, statePatchWrites, localStateTarget, missingRequiredProp, missingRequiredSource, recordFieldNames, recordsHaveFields, rejectsChild, snapshotState, SUPPORTED_SCHEMA_VERSION, validateSpec,
   type BindingPath, type Catalog, type LayoutDiagnostic, type MigrationDiagnosticCode, type FieldConstraint, type Shape, type SpecMigration, type UINode, type UISpec,
 } from "@unfol/core";
 import { createQuerySession, type DataCatalog, type QueryHandlers, type QueryResult, type QuerySource } from "./data-catalog";
@@ -158,6 +158,14 @@ function checkSpec(spec: UISpec, { catalog, dataShape, state: restored }: SavedV
     }
   }
 
+  if (spec.queries?.length) {
+    try {
+      const { fields } = planViewQueries(spec, catalog.queries, state ?? {}, dataShape);
+      dataShape = { ...dataShape, ...fields };
+    } catch (error) {
+      return error instanceof Error ? error.message : "Invalid view queries.";
+    }
+  }
   const viewState = state;
   function checkNode(node: UINode, path: string, state: UISpec["state"], data: GenerateRequest["dataShape"], inRecord = false): string | undefined {
     const component = own(catalog.components, node.type);
@@ -357,7 +365,7 @@ export function createGenerator(complete: Complete, options?: GeneratorOptions) 
     let session: ReturnType<typeof createQuerySession> | undefined;
     let context: GenerationContext | undefined;
     try {
-      if (request.catalog.editableViews || request.dataCatalog || options?.onPreview) {
+      if (request.catalog.editableViews || request.catalog.queries || request.dataCatalog || options?.onPreview) {
         session = createQuerySession(request.dataCatalog ?? { queries: {} }, options?.queries ?? {}, request.dataShape);
         context = { ...prepareGeneration(request), runQuery: session.runQuery };
       }

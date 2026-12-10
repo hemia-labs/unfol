@@ -1,12 +1,6 @@
-import { bindingPath, catalogEntry, fieldValue, isPlainObject, matchesShape, type Shape } from "@unfol/core";
+import { bindingPath, catalogEntry, declaredValue, type QueryContract, isPlainObject, matchesShape, type Shape } from "@unfol/core";
 
-export type QueryContract = {
-  description: string;
-  args: Record<string, Shape>;
-  /** The result becomes available at data.<output>. Each query owns a distinct top-level key. */
-  output: string;
-  result: Shape;
-};
+export type { QueryContract } from "@unfol/core";
 
 export type DataCatalog = {
   fields?: Record<string, Shape>;
@@ -16,21 +10,6 @@ export type DataCatalog = {
 export type QueryHandlers = Record<string, (args: Record<string, unknown>) => unknown>;
 export type QuerySource = { query: string; output: string };
 export type QueryResult = { binding: string; value: unknown };
-
-function declaredValue(value: unknown, shape: Shape): unknown {
-  if (shape.type === "array" && shape.items) {
-    const itemShape = shape.items;
-    return (value as unknown[]).map(item => declaredValue(item, itemShape));
-  }
-  if (shape.type === "object" && (shape.properties || shape.optionalProperties)) {
-    const fields = [
-      ...Object.entries(shape.properties ?? {}),
-      ...Object.entries(shape.optionalProperties ?? {}).filter(([key]) => fieldValue(value, [key]) !== undefined),
-    ];
-    return Object.fromEntries(fields.map(([key, field]) => [key, declaredValue(fieldValue(value, [key]), field)]));
-  }
-  return value;
-}
 
 export function describeData(fields: Record<string, Shape>, catalog?: DataCatalog) {
   const dataShape = { ...fields, ...catalog?.fields };

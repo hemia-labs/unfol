@@ -131,6 +131,7 @@ function catalogPrompt(request: GenerateRequest) {
   return [
     "Use the registered components, actions and data paths. Put editable fields in state and bind them with state.<field>.",
     ...(schemaVersion === "1.2" ? ["Give the view and each block a stable, unique ID so the host can edit them later. Use state.patch to copy values and apply assignments together. In repeat, use patch.scope=view for shared selection and {from: item.field} for a row value. Conditions combine comparisons recursively with all and any."] : []),
+    ...(schemaVersion === "1.2" && catalog.queries ? ["Declare reactive reads in the top-level queries array. Each runs on open and whenever an argument bound to state changes. Bind data.<output> for the result and data.<output>Status for loading, ready, empty or error. An empty array produces empty. Put status messages in the view scope as siblings of the results list. Inside a repeat template, item and data both refer to the current row and only its declared fields are available."] : []),
     `Visual catalog: ${JSON.stringify(catalog)}`,
     `Available data fields: ${JSON.stringify(fields)}`,
     `Registered queries: ${JSON.stringify(dataCatalog?.queries ?? {})}`,
@@ -157,6 +158,15 @@ export function prepareGeneration(request: GenerateRequest) {
       oneOf: [
         object({
           schemaVersion: { const: schemaVersion }, id: schemaVersion === "1.2" ? id : string, root: node, state: record,
+          ...(schemaVersion === "1.2" && catalog.queries && Object.keys(catalog.queries).length > 0 && {
+            queries: { type: "array", items: { oneOf: Object.entries(catalog.queries).map(([name, contract]) => {
+              const args = Object.entries(contract.args);
+              return object({ query: { const: name }, args: object(Object.fromEntries(args.map(([key, shape]) => [
+                key, { anyOf: [object({ from: { ...string, pattern: "^state(\\.[^.]+)+$" } }, ["from"]),
+                  ...(shape.type === "object" || shape.type === "array" ? [] : [shapeSchema(shape)])] },
+              ])), Object.keys(contract.args)) }, args.length ? ["query", "args"] : ["query"]);
+            }) } },
+          }),
           ...(schemaVersion === "1.2" && { catalogVersion: catalog.version ? { const: catalog.version } : id }),
         }, schemaVersion === "1.2" ? ["schemaVersion", "id", "root"] : ["schemaVersion", "root"]),
         object({ ok: { const: false }, code: { const: "MISSING_CAPABILITY" }, message: string }, ["ok", "code", "message"]),

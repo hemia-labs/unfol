@@ -25,6 +25,19 @@ Open Ada's row. The view copies her record and ID, clears the note and opens her
 
 You can edit the example by hand or run `pnpm generate` with your own request. The agent receives the `dataShape` from `host.json`. The browser supplies its `data` values to the view.
 
+## Try reactive queries
+
+In a fresh app, install the library example and start the preview.
+
+```sh
+cp examples/queries/* .
+pnpm dev
+```
+
+Open the view to load the library. Enter `atlas` to see two titles, or `xyz` to see the empty state. To see the error state, switch the browser network to offline and change the filter. Restore the network and change the filter to load results again.
+
+The query in `view.json` reads `state.term`. Its registered handler in `queries.mjs` fetches the local fixture. The result is available at `data.books` and its phase at `data.booksStatus`. The three status messages, their conditions and the repeated titles are all declared in the view. Reloading the page runs a fresh query. To have the agent create another view using that same read, run `pnpm generate "Create a searchable library with loading, empty and error messages using searchBooks."`
+
 ## Customize the catalog
 
 Choose components in `catalog.mjs` from `@unfol/zuno/catalog`. The preview registers the matching ZUNO implementations by name. Both authoring paths use this catalog. To add a host action, declare its arguments under `catalog.actions` and pass its handler through the `actions` prop of `UnfolView` in `main.jsx`. To use a different model provider, replace the `complete` callback in `generate.mjs`.

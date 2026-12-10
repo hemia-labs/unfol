@@ -202,7 +202,7 @@ const baseComponents = {
     ...zunoComponentDefinitions.Text,
     render({ props }) {
       const [Element, style] = textVariants[props.variant as keyof typeof textVariants] ?? textVariants.body;
-      return <Element className={cn(style, textProp(props.className))}>{String(props.text)}</Element>;
+      return <Element hidden={props.hidden === true} role={textProp(props.role)} className={cn(style, textProp(props.className))}>{String(props.text)}</Element>;
     },
   },
   Badge: {

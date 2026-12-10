@@ -1,9 +1,9 @@
 import { BindingIndex } from "./binding-index";
 import { sharedStateKeys } from "./state-graph";
-import { fieldTarget, type BindingPath, type UISpec } from "@unfol/core";
+import { fieldTarget, type BindingPath, type UISpec, type ViewQueryFactory } from "@unfol/core";
 import {
   ActionTracker, actionArgumentValue, assertDataBindingValue, checkActionResult, captureFocus, createSources, editableBinding, keyedRecords,
-  nodeIdentity, parseViewSpec, planTree, prepareStatePatch, readSource, resolveAction, resolveLocalStateWrite, resolveProps, resolveRows, revisionState, sameView, snapshotValues, trackedActionSlots, validateRecord, validateScopeConstraints, validateStateBindings,
+  nodeIdentity, prepareQueries, parseViewSpec, planTree, prepareStatePatch, readSource, resolveAction, resolveLocalStateWrite, resolveProps, resolveRows, revisionState, sameView, snapshotValues, trackedActionSlots, validateRecord, validateScopeConstraints, validateStateBindings,
   type ActionArgument, type ActionContext, type ActionPolicy, type Binding, type ComponentContract, type NodePlan as ViewNodePlan, type RepeatPlan, type RuntimeCatalog, type Sources, type ViewSourcesOptions,
 } from "./view-model";
 
@@ -39,6 +39,7 @@ export type ActionDefinition<Result = void | Promise<void>> = ActionPolicy & { r
 export type ActionRegistration = ActionHandler<unknown> | ActionDefinition<unknown>;
 
 export type Registry = {
+  queries?: ViewQueryFactory;
   catalog?: RuntimeCatalog;
   components: Record<string, ComponentDefinition>;
   actions?: Record<string, ActionRegistration>;
@@ -108,6 +109,7 @@ type ViewHost = {
 };
 
 type MountRuntime = Sources & {
+  queryChanged?(): void;
   mountingPlan?: NodePlan;
   plan?: NodePlan;
   revisionMount?: { state?: Sources["state"]; changes: Map<string, Set<readonly string[]>>; affected: Set<() => void> };
@@ -165,7 +167,13 @@ function mountView(
     copyValues: values => snapshotValues(values, spec.schemaVersion !== "1.2"),
   };
   const sources = createSources(spec, { state: initialState, data: host.copyValues(data ?? {}) });
-  const runtime = createScope(sources, host);
+  const hostData = sources.data;
+  let queries = prepareQueries(spec, sources, registry);
+  const runtime = createScope({ ...sources, data: queries?.withData(hostData) ?? hostData }, host);
+  function startQueries() {
+    runtime.queryChanged = queries && (() => queries!.update(runtime.state, patch => updateViewData(runtime, patch)));
+    runtime.queryChanged?.();
+  }
   let acceptedDefaults = structuredClone(runtime.state);
   const plan = planTree(spec.root, runtime, registry);
 
@@ -219,7 +227,10 @@ function mountView(
       if (!sameView(spec, next)) throw new Error("An incremental revision requires the same view ID and schema 1.2.");
       const defaults = createSources(next, { state: initialState }).state;
       const state = revisionState(defaults, runtime.state, acceptedDefaults);
-      const nextPlan = planTree(next.root, { state, data: runtime.data }, registry);
+      const nextQueries = prepareQueries(next, { state, data: hostData }, registry);
+      const previousData = runtime.data;
+      const nextData = nextQueries?.withData(hostData) ?? hostData;
+      const nextPlan = planTree(next.root, { state, data: nextData }, registry);
       const focus = captureFocus(container);
       const previousState = runtime.state;
       const previousTree = mountedTree;
@@ -229,6 +240,7 @@ function mountView(
       try {
         try {
           runtime.state = state;
+          runtime.data = nextData;
           mountedTree = reviseScope(runtime, nextPlan, revision, () => {
             if (nodeIdentity(spec.root, 0) === nodeIdentity(next.root, 0)) {
               mountedTree.revise(nextPlan, revision);
@@ -242,6 +254,7 @@ function mountView(
           if (mountedTree.element.parentNode !== container) container.replaceChildren(mountedTree.element);
         } catch (error) {
           runtime.state = previousState;
+          runtime.data = previousData;
           mountedTree = previousTree;
           try {
             runAll(revision.undo.reverse());
@@ -253,6 +266,8 @@ function mountView(
           finishCleanup(revision.discard, "rejected");
           throw error;
         }
+        queries?.close();
+        queries = nextQueries;
         spec = next;
         acceptedDefaults = defaults;
         finishCleanup(revision.onCommit, "committed");
@@ -261,11 +276,15 @@ function mountView(
         runtime.host.refreshing = false;
         focus();
       }
+      startQueries();
     },
     updateData(patch) {
       if (!runtime.active) return;
       if (runtime.host.refreshing) throw new Error("Unfol: cannot update data during a component update.");
-      updateViewData(runtime, host.copyValues(patch));
+      const copy = host.copyValues(patch);
+      queries?.checkData(copy);
+      updateViewData(runtime, copy);
+      if (queries) Object.assign(hostData, copy);
     },
     unmount() {
       if (!runtime.active) return;
@@ -275,6 +294,7 @@ function mountView(
   };
   function unmount() {
     deactivate(runtime);
+    queries?.close();
     try {
       mountedTree.unmount();
     } finally {
@@ -283,6 +303,7 @@ function mountView(
   }
   runtime.view = view;
   activeViews.set(container, view);
+  startQueries();
   if (cleanupFailure) reportCleanupError(cleanupFailure.error, "committed");
   return view;
 }
@@ -763,6 +784,7 @@ function publishUpdates(runtime: MountRuntime, affected: Set<() => void>, rollba
     try { refresh(runtime); } catch { throw error; }
     if (rollback) throw error;
   }
+  runtime.queryChanged?.();
 }
 
 function writeActionStatus(runtime: MountRuntime, status: string, slot: string): void {

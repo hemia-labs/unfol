@@ -1,3 +1,4 @@
+import { createQueryHost } from "@unfol/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { captureFocus, revisionState } from "./view-model";
 import {
@@ -154,6 +155,57 @@ function typeQuery(input: HTMLInputElement, query: string): void {
   input.value = query;
   input.dispatchEvent(new Event("input"));
 }
+
+it("refreshes registered reads once per filter patch and isolates late results across revisions and unmount", async () => {
+  const calls: { args: Record<string, unknown>; signal: AbortSignal; finish(value: unknown): void }[] = [];
+  const catalog = { queries: { lookup: { description: "Search", args: { term: { type: "string" }, page: { type: "number" } },
+    initial: "", result: { type: "string" }, output: "answer" } } } as const;
+  const queries = createQueryHost({ lookup: (args, { signal }) =>
+    new Promise(resolve => calls.push({ args, signal, finish: resolve })) });
+  const runtime = createUnfol({ components: { Stack, Button, Input }, queries, catalog });
+  const container = document.createElement("div");
+  const querySpec: UISpec = {
+    schemaVersion: "1.2", id: "search", state: { filters: { term: "a" }, page: 4, note: "" },
+    queries: [{ query: "lookup", args: { term: { from: "state.filters.term" }, page: { from: "state.page" } } }],
+    root: { type: "Stack", children: [
+      { type: "Input", props: { label: "" }, bind: { value: "state.note" } },
+      { type: "Button", bind: { text: "data.answerStatus" }, on: { press: { action: "state.patch", patch: {
+        set: { "state.filters.term": "b", "state.page": 1 },
+      } } } },
+      { type: "Button", bind: { text: "data.answer" } },
+    ] },
+  };
+  const view = runtime.mount(container, querySpec);
+  const buttons = container.querySelectorAll("button");
+  typeQuery(container.querySelector("input")!, "draft");
+  expect(calls.map(call => call.args)).toEqual([{ term: "a", page: 4 }]);
+  buttons[0]!.click();
+  buttons[0]!.click();
+  expect(calls.map(call => call.args)).toEqual([{ term: "a", page: 4 }, { term: "b", page: 1 }]);
+  expect(calls[0]!.signal.aborted).toBe(true);
+  expect(buttons[0]!.textContent).toBe("loading");
+  expect(() => view.updateSpec({ ...querySpec, queries: [{ query: "missing" }] })).toThrow("unknown query");
+  calls[1]!.finish("latest");
+  calls[0]!.finish("obsolete");
+  await Promise.resolve();
+  expect(container.textContent).toBe("readylatest");
+  view.updateSpec(querySpec);
+  expect(calls).toHaveLength(3);
+  calls[2]!.finish(123);
+  await Promise.resolve();
+  expect(container.textContent).toBe("error");
+  expect(() => view.updateData({ answer: "external" })).toThrow("read-only");
+  view.updateSpec(querySpec);
+  view.unmount();
+  expect(calls[3]!.signal.aborted).toBe(true);
+  calls[3]!.finish("late");
+  await Promise.resolve();
+  expect(container.textContent).toBe("");
+  const reopened = runtime.mount(container, querySpec);
+  calls[4]!.signal.addEventListener("abort", () => container.querySelector("button")!.click());
+  reopened.unmount();
+  expect(calls).toHaveLength(5);
+});
 
 it("writes only the current repeat row and leaves the view state intact", () => {
   const runtime = createUnfol({ components: { Stack, Input, Button } });

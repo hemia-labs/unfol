@@ -1,5 +1,7 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
+import { createQueryHost } from "@unfol/core";
+import { queryHandlers } from "./queries.mjs";
 import { UnfolView } from "@unfol/react";
 import { zunoComponents } from "@unfol/zuno";
 import { validateSavedView } from "@unfol/generator";
@@ -8,6 +10,7 @@ import { catalog } from "./catalog.mjs";
 import source from "./view.json?raw";
 import "./styles.css";
 
+const queries = createQueryHost(queryHandlers);
 const diagnostic = document.querySelector("#diagnostic");
 const components = Object.fromEntries(Object.keys(catalog.components).map(name => [name, zunoComponents[name]]));
 
@@ -24,7 +27,7 @@ function render(source) {
     const result = validateSavedView(JSON.parse(source), { catalog, dataShape: host.dataShape });
     if (!result.ok) throw new Error(result.message);
     diagnostic.hidden = true;
-    root.render(<UnfolView spec={result.spec} components={components} catalog={catalog} data={host.data} onInvalidSpec={showError} />);
+    root.render(<UnfolView spec={result.spec} components={components} catalog={catalog} queries={queries} data={host.data} onInvalidSpec={showError} />);
   } catch (error) {
     showError(error);
   }

@@ -1,3 +1,4 @@
+import host from "./host.json" with { type: "json" };
 import { zunoComponentDefinitions } from "@unfol/zuno/catalog";
 
 const names = [
@@ -7,6 +8,7 @@ const names = [
 
 export const catalog = {
   editableViews: true,
+  queries: host.queries,
   components: Object.fromEntries(names.map(name => [name, zunoComponentDefinitions[name]])),
   actions: {},
 };

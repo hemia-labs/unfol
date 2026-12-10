@@ -225,3 +225,23 @@ describe("localized view editing", () => {
     expect(commit).not.toHaveBeenCalled();
   });
 });
+
+
+it("advertises view reads and validates their bindings without running generation tools", async () => {
+  const query = { ...dataCatalog.queries["inventory.totals"], initial: 0 };
+  const live = { ...request, dataCatalog: undefined, catalog: { ...catalog, queries: { stock: query } } };
+  const spec = { ...view, queries: [{ query: "stock", args: { product: { from: "state.note" } } }],
+    state: { note: "part" } };
+  expect(prepareGeneration(live).schema.oneOf[0]).toHaveProperty("properties.queries");
+  expect(await createGenerator(() => spec)(live)).toMatchObject({ ok: true, spec: { queries: spec.queries } });
+  expect(validateSavedView(spec, live)).toMatchObject({ ok: true });
+  for (const args of [{ product: { from: "item.id" } }, { product: { from: "state.missing" } }, { product: 123 }, {}]) {
+    expect(validateSavedView({ ...spec, queries: [{ query: "stock", args }] }, live)).toMatchObject({
+      ok: false, message: expect.stringContaining("queries[0].args"),
+    });
+  }
+  expect(validateSavedView({ ...spec, queries: [{ query: "unregistered" }] }, live)).toMatchObject({ ok: false });
+  expect(validateSavedView({ ...spec, queries: [...spec.queries, ...spec.queries] }, live)).toMatchObject({ ok: false });
+  expect(validateSavedView(spec, { ...live, dataShape: { totalsStatus: { type: "string" } } })).toMatchObject({ ok: false });
+  expect(validateSavedView({ ...spec, schemaVersion: "1.1" }, live)).toMatchObject({ ok: false });
+});

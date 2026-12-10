@@ -3,8 +3,8 @@
 import { Component, createContext, memo, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   ActionTracker, sharedStateKeys, replaceField, assertCatalogVersion, captureFocus, checkActionResult, createSources, editableBinding, keyedRecords, nodeIdentity, parseViewSpec,
-  planTree, prepareStatePatch, readSource, resolveAction, resolveLocalStateWrite, resolveProps, revisionState, sameView, snapshotValues, trackedActionSlots, validateRecord, validateScopeConstraints, validateStateBindings,
-  type ActionContext, type ActionPolicy, type Binding, type ComponentContract, type NodePlan, type RuntimeCatalog,
+  planTree, prepareQueries, prepareStatePatch, readSource, resolveAction, resolveLocalStateWrite, resolveProps, revisionState, sameView, snapshotValues, trackedActionSlots, validateRecord, validateScopeConstraints, validateStateBindings,
+  type ViewQueries, type ViewQueryFactory, type ActionContext, type ActionPolicy, type Binding, type ComponentContract, type NodePlan, type RuntimeCatalog,
 } from "@unfol/runtime/view-model";
 
 type Values = Record<string, unknown>;
@@ -30,6 +30,7 @@ export type ReactActionDefinition<Result = void | Promise<void>> = ActionPolicy 
 export type ReactActionRegistration = ReactActionHandler<unknown> | ReactActionDefinition<unknown>;
 
 export type UnfolViewProps = {
+  queries?: ViewQueryFactory;
   catalog?: RuntimeCatalog;
   spec: unknown;
   components: Readonly<Record<string, ReactComponentDefinition>>;
@@ -421,6 +422,8 @@ function prepareNode(plan: Plan, data: Values, scopes: PreparedScope[], stores: 
 }
 
 type Frame = {
+  inputs: UnfolViewProps;
+  queries?: ViewQueries;
   view: ReturnType<typeof createView>;
   tree: PreparedNode;
   data: Values;
@@ -445,8 +448,11 @@ function prepareView(props: UnfolViewProps, previous?: Frame): Frame {
     assertCatalogVersion(view.spec, props.catalog);
   }
   const { data: inputData = emptyData, components, actions, catalog } = props;
-  const data = previous?.inputData === inputData && previous.view.spec.schemaVersion === view.spec.schemaVersion
-    ? previous.data : view.copyValues(inputData);
+  const reuseQueries = previous && previous.view.input === props.spec &&
+    previous.inputs.queries === props.queries && previous.catalog === catalog;
+  const queries = reuseQueries ? previous.queries : prepareQueries(view.spec, { state: view.store.getState(), data: inputData }, props);
+  const reuseData = previous?.inputData === inputData && !previous.queries && previous.view.spec.schemaVersion === view.spec.schemaVersion;
+  const data = queries ? view.copyValues(queries.withData(inputData)) : reuseData ? previous.data : view.copyValues(inputData);
   const validated = planTree(view.spec.root, { state: view.store.getState(), data }, { components, actions, catalog });
   const reusable = !!previous && previous.view.input === props.spec
     && previous.catalog === catalog && sameRecord(previous.components, components) && sameRecord(previous.actions, actions);
@@ -460,13 +466,13 @@ function prepareView(props: UnfolViewProps, previous?: Frame): Frame {
   stores.push(store);
   validateScopeConstraints(plan, { state: store.getState(), data });
   const tree = prepareNode(plan, data, scopes, stores, priorTree);
-  return { view, tree, actions, components, catalog, inputData, data, scopes, stores };
+  return { inputs: props, queries, view, tree, actions, components, catalog, inputData, data, scopes, stores };
 }
 
 type Rejection = { error: unknown };
 
 function sameInputs(a: UnfolViewProps, b: UnfolViewProps) {
-  return a.spec === b.spec && a.data === b.data && a.components === b.components
+  return a.queries === b.queries && a.spec === b.spec && a.data === b.data && a.components === b.components
     && a.actions === b.actions && a.catalog === b.catalog && a.initialState === b.initialState;
 }
 
@@ -498,6 +504,15 @@ export function UnfolView(props: UnfolViewProps) {
     return null;
   }
   return <RevisionBoundary frame={frame} onError={props.onError}
+    onQueryData={active => {
+      // Validate the result before accepting it. A malformed collection becomes a query error.
+      const next = prepareView(active.inputs, active);
+      setAttempt(current => {
+        if (current.frame.queries !== active.queries) return current;
+        const frame = current.frame.inputs === active.inputs ? next : prepareView(current.frame.inputs, current.frame);
+        return { ...current, frame };
+      });
+    }}
     onRetry={prepare}
     onCommit={() => { if (!rejection) notified.current = null; }}
     onReject={(accepted, error) => setAttempt({ frame: accepted, inputs, rejection: { error } })} />;
@@ -506,6 +521,7 @@ export function UnfolView(props: UnfolViewProps) {
 type BoundaryProps = Pick<UnfolViewProps, "onError"> & {
   frame: Frame;
   onCommit(): void;
+  onQueryData(frame: Frame): void;
   onReject(accepted: Frame, error: unknown): void;
   onRetry(accepted: Frame): void;
 };
@@ -515,6 +531,7 @@ type BoundaryState = { failure: Rejection | null; accepted: Frame | null; marker
 class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   state: BoundaryState = { failure: null, accepted: null, markerReady: false };
   private active?: Frame;
+  private stopQueries?: () => void;
   private marker?: HTMLTemplateElement;
   private boundary?: Node;
   private portalTop?: Node;
@@ -568,8 +585,22 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
     });
   }
   private activate(frame?: Frame) {
+    const previous = this.active;
+    this.active = frame;
+    if (frame?.queries !== previous?.queries || frame?.view.store !== previous?.view.store || !this.stopQueries) {
+      this.stopQueries?.();
+      this.stopQueries = undefined;
+      const session = frame?.queries;
+      if (session && frame) {
+        const store = frame.view.store;
+        const sync = () => session.update(store.getState(), () => this.props.onQueryData(this.active ?? frame));
+        const unsubscribe = store.subscribe(sync);
+        this.stopQueries = () => { unsubscribe(); session.close(); };
+        sync();
+      }
+    }
     const nextLifetimes = new Set((frame?.stores ?? []).map(store => store.lifetime));
-    for (const store of this.active?.stores ?? []) {
+    for (const store of previous?.stores ?? []) {
       store.lifetime.current = null;
       if (!nextLifetimes.has(store.lifetime)) {
         // Disposed views and removed keyed rows cancel host work they declared cancellable.
@@ -588,7 +619,6 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
         lifetime.tracker.abort();
       }
     }
-    this.active = frame;
     if (!frame) {
       this.watched?.disconnect();
       this.watched = undefined;
@@ -658,6 +688,8 @@ class RevisionBoundary extends Component<BoundaryProps, BoundaryState> {
   }
   componentWillUnmount() {
     this.unmounting = true;
+    this.stopQueries?.();
+    this.stopQueries = undefined;
     // React calls this hook when Suspense or Activity hides a tree too. Those
     // keep the host nodes mounted; a disconnection in the same commit is a real
     // unmount. A boundary that is itself detached and still contains the marker

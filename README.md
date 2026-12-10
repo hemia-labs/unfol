@@ -87,6 +87,23 @@ const view = runtime.mount("#app", {
 
 Use `view.unmount()` when the host screen closes. The [interactive search example](apps/playground/src/search-core.ts) shows how an input writes to `state.query`, a button dispatches a host action, and `view.updateData()` updates a table bound to `data.orders`.
 
+### Run queries on open and filter changes
+
+In schema 1.2, declare a registered read in the top-level `queries` array. This fragment runs `searchBooks` on mount, then again whenever `state.term` changes.
+
+```json
+{
+  "state": { "term": "" },
+  "queries": [{ "query": "searchBooks", "args": { "term": { "from": "state.term" } } }]
+}
+```
+
+Register its description, argument shapes, result shape, initial value and output key in `catalog.queries.searchBooks`. Create the host with `createQueryHost({ searchBooks })` from `@unfol/core` and pass it as `queries` to `createUnfol` or `UnfolView`. Each handler receives its arguments and an `AbortSignal` as `(args, { signal })`. The generator and the saved-view validator use the same catalog to check the declaration.
+
+If the output key is `books`, bind rows to `data.books` and conditions to `data.booksStatus`. Each read owns both keys. The runtime publishes the typed initial value during `loading` and on `error`. A successful empty array produces `empty`. Other successful results produce `ready`. A state patch that changes several arguments starts one read. Old responses are ignored even if the handler finishes after cancellation. Reopening the view or accepting a new spec starts fresh reads.
+
+Try the [standalone library example](starters/web/README.md#try-reactive-queries).
+
 ## Generate a view
 
 `createGenerator(complete)` in `@unfol/generator` accepts a model adapter that returns a JSON object or string. Call the returned `generate` function with `prompt`, `schemaVersion: "1.0"`, `catalog`, and `dataShape`. The result contains either a validated `spec` or a diagnostic with `MISSING_CAPABILITY`, `INVALID_SPEC`, or `MODEL_ERROR`. The catalog describes the host's registered components and actions. Current data stays with the host and is supplied when mounting the view or applying a patch.
