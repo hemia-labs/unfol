@@ -4,7 +4,7 @@ export type CatalogVersion = { version?: string; compatibleVersions?: readonly s
 export type FieldConstraint = { fields: string; records: string };
 
 export type Shape = (
-  | { type: "string"; nonBlank?: true }
+  | { type: "string"; nonBlank?: true; values?: readonly string[] }
   | { type: "number" | "boolean" }
   | { type: "array"; items?: Shape }
   | { type: "object"; properties?: Record<string, Shape> }
@@ -70,7 +70,8 @@ export function matchesShape(value: unknown, shape: Shape): boolean {
     case "number":
       return typeof value === "number" && Number.isFinite(value);
     case "string":
-      return typeof value === "string" && (!shape.nonBlank || value.trim().length > 0);
+      return typeof value === "string" && (!shape.nonBlank || value.trim().length > 0) &&
+        (!shape.values || shape.values.includes(value));
     default:
       return typeof value === shape.type;
   }

@@ -49,7 +49,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function compatible(actual: Shape, expected: Shape): boolean {
   if (actual.type !== expected.type) return false;
-  if (expected.type === "string" && expected.nonBlank) return actual.type === "string" && actual.nonBlank === true;
+  if (actual.type === "string" && expected.type === "string") {
+    const { values } = expected;
+    if (values && !actual.values?.every(value => values.includes(value))) return false;
+    return !expected.nonBlank || actual.nonBlank === true ||
+      !!actual.values?.every(value => value.trim().length > 0);
+  }
   if (expected.type === "array" && expected.items) {
     return actual.type === "array" && !!actual.items && compatible(actual.items, expected.items);
   }

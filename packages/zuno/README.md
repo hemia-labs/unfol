@@ -3,7 +3,7 @@
 Pick the components your agent can compose. Each entry has an Unfol contract
 in `@unfol/zuno/catalog` and a matching React implementation in `@unfol/zuno`.
 The catalog entry point can be imported on the server without loading React.
-The package includes `Section`, `Button`, `TextField`, `Filter`, and `Table`.
+The package covers layout, forms, summaries and feedback.
 
 ## Choose components
 
@@ -43,9 +43,35 @@ export function StationView({ spec }: { spec: unknown }) {
 ```
 
 To use your own implementation under a ZUNO name, register it under that name
-and keep its contract in sync. A `Filter` or `TextField` should bind `value` to
-`state` so it is editable. `Filter` emits `change` after writing the new value
-and `Button` emits `press`. Connect these events to actions registered by your app.
+and keep its contract in sync.
+
+## Components and properties
+
+Properties are required unless marked optional. Editable values should bind to
+`state`. Use schema 1.2 to validate nested data such as option records.
+
+| Component | Properties | Children or events |
+| --- | --- | --- |
+| `Stack` | None | Children in reading order |
+| `Grid` | None | Children in responsive columns |
+| `Section` | `title`, optional `description` | Children |
+| `Text` | `text`, optional `variant` (`body`, `muted`) | — |
+| `Badge` | `label`, optional `variant` (`default`, `secondary`, `outline`, `destructive`) | — |
+| `Alert` | `title`, optional `description` and `variant` (`default`, `success`, `warning`, `info`, `destructive`) | — |
+| `Button` | `label`, optional `disabled` and `variant` (`default`, `secondary`, `outline`, `destructive`) | `press` |
+| `TextField` | `label`, editable string `value`, optional `placeholder` and `disabled` | — |
+| `Textarea` | `label`, editable string `value`, optional `placeholder` and `disabled` | — |
+| `Filter` | `label`, string `options`, editable string `value` | `change` |
+| `Select` | `label`, `options` with string `label` and `value`, editable string `value`, optional `placeholder` and `disabled` | `change` |
+| `Checkbox` | `label`, editable boolean `checked`, optional `disabled` | `change` |
+| `Table` | `label`, `columns` containing field names, `rows` containing records, optional `emptyMessage` | — |
+| `Metric` | `label`, numeric `value`, optional `unit` | — |
+
+`Filter`, `Select` and `Checkbox` write state before emitting `change`.
+Register actions in your app and wire them in the spec. When a string prop
+declares allowed values, the Generator exports them as a JSON Schema `enum`
+and the renderer checks the resolved value. A data binding for a variant
+must declare values contained in that prop's contract.
 
 ## Styles
 
@@ -63,5 +89,5 @@ package's utilities. The theme and stylesheet are explicit CSS imports.
 
 The packaged ZUNO primitives and theme are distributed under the
 [ZUNO MIT license](./LICENSE). Button, Native Select, Table and the theme use
-the versions already installed in the Unfol playground. Card and Input come
-from [ZUNO c79f702](https://github.com/zuno-ui/zuno/tree/c79f70284d3f412635c5d7db4a0e9f75866d3177/registry/ui).
+the versions already installed in the Unfol playground. The other primitives come
+from [ZUNO c79f702](https://github.com/zuno-ui/zuno/tree/c79f70284d3f412635c5d7db4a0e9f75866d3177/registry).

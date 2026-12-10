@@ -46,3 +46,23 @@ it("rejects unnamed sections even when the host only registers the renderer", ()
   expect(target.querySelector("h2")?.textContent).toBe("Readings");
   view.unmount();
 });
+
+it("keeps the accepted value when a patch supplies an undeclared string choice", () => {
+  const target = document.createElement("div");
+  const runtime = createUnfol({ components: {
+    Label: {
+      props: { tone: { type: "string", values: ["neutral", "warning"] } },
+      mount({ props }) {
+        const element = document.createElement("span");
+        element.textContent = String(props.tone);
+        return { element };
+      },
+    },
+  } });
+  const view = runtime.mount(target, {
+    schemaVersion: "1.2", root: { type: "Label", bind: { tone: "data.tone" } },
+  }, { data: { tone: "warning" } });
+  expect(() => view.updateData({ tone: "danger" })).toThrow(/one of "neutral", "warning"/);
+  expect(target.textContent).toBe("warning");
+  view.unmount();
+});

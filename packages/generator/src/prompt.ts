@@ -19,7 +19,11 @@ function shapeSchema(shape: Shape): Schema {
     return { ...record, ...description, properties, required: Object.keys(properties) };
   }
   if (shape.type === "array" && shape.items) return { type: "array", ...description, items: shapeSchema(shape.items) };
-  if (shape.type === "string" && shape.nonBlank) return { ...string, ...description, pattern: "\\S" };
+  if (shape.type === "string") return {
+    ...string, ...description,
+    ...(shape.nonBlank && { pattern: "\\S" }),
+    ...(shape.values && { enum: shape.values }),
+  };
   return { type: shape.type, ...description };
 }
 

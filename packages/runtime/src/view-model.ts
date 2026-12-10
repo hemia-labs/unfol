@@ -893,14 +893,18 @@ function propShapeMessage(prop: string, component: string, expected: string, act
 }
 
 function propShapeName(contract: PropContract) {
-  return contract.type === "string" && contract.nonBlank ? "a non-blank string" : contract.type;
+  if (contract.type === "string") {
+    if (contract.values) return `one of ${contract.values.map(value => JSON.stringify(value)).join(", ")}`;
+    if (contract.nonBlank) return "a non-blank string";
+  }
+  return contract.type;
 }
 
 function matchesProp(value: unknown, contract: PropContract, strict: boolean) {
   if (strict) return matchesShape(value, contract);
   // Legacy declarations keep outer-type validation unless opting into the string constraint.
   const { type } = contract;
-  return type === "string" && contract.nonBlank ? matchesShape(value, contract) : valueType(value) === type;
+  return type === "string" && (contract.nonBlank || contract.values) ? matchesShape(value, contract) : valueType(value) === type;
 }
 
 function matchesBinding(value: unknown, binding: Binding) {

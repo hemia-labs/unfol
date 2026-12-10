@@ -47,6 +47,24 @@ describe("catalog-driven generation", () => {
     });
   });
 
+  it("exports closed choices and rejects literals and data bindings outside them", () => {
+    const variant = { type: "string", values: ["neutral", "warning"] } as const;
+    const local = { ...request, catalog: createStarterCatalog({
+      components: { Notice: { props: { variant: { ...variant, required: true } } } },
+    }) };
+    expect(prepareGeneration(local).schema.$defs.node.oneOf).toEqual(expect.arrayContaining([
+      expect.objectContaining({ properties: expect.objectContaining({
+        type: { const: "Notice" },
+        props: expect.objectContaining({ properties: { variant: { type: "string", enum: variant.values } } }),
+      }) }),
+    ]));
+    const literal = { ...initial, root: { id: "notice", type: "Notice", props: { variant: "danger" } } };
+    expect(validateSavedView(literal, local)).toMatchObject({ ok: false, code: "INVALID_SPEC" });
+    const bound = { ...literal, root: { id: "notice", type: "Notice", bind: { variant: "data.tone" } } };
+    expect(validateSavedView(bound, { ...local, dataShape: { tone: { type: "string" } } })).toMatchObject({ ok: false });
+    expect(validateSavedView(bound, { ...local, dataShape: { tone: { type: "string", values: ["warning"] } } })).toMatchObject({ ok: true });
+  });
+
   it("rejects non-addressable generated views while legacy generation still accepts anonymous blocks", async () => {
     const legacyCatalog = { components: catalog.components, actions: catalog.actions };
     const candidates: [UISpec, string][] = [
