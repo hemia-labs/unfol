@@ -4,6 +4,8 @@ import { fieldValue } from "@unfol/core";
 import type { ReactComponentContext, ReactComponentDefinition } from "@unfol/react";
 import { useId, type ComponentProps, type CSSProperties } from "react";
 import { zunoComponentDefinitions } from "./catalog";
+import { editField, fieldProps, integer, textProp } from "./fields";
+import { extraComponents } from "./extra-components";
 import { Button } from "./ui/button";
 import { Alert, AlertContent, AlertDescription, AlertTitle } from "./ui/alert";
 import { Badge } from "./ui/badge";
@@ -39,36 +41,6 @@ function CheckboxField({ label, ...props }: ComponentProps<typeof Checkbox> & { 
       <label htmlFor={id} className="text-sm font-medium">{label}</label>
     </div>
   );
-}
-
-type Props = ReactComponentContext["props"];
-
-function integer(value: unknown, minimum = 0) {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= minimum ? value : undefined;
-}
-
-function textProp(value: unknown) {
-  return typeof value === "string" ? value : undefined;
-}
-
-function fieldProps(props: Props) {
-  return {
-    className: textProp(props.className), name: textProp(props.name),
-    disabled: props.disabled === true, required: props.required === true, "aria-invalid": props.invalid === true || undefined,
-  };
-}
-
-function editField(context: ReactComponentContext, prop: string) {
-  const bound = context.hasEditableBinding?.(prop) ?? context.props[prop] !== undefined;
-  return {
-    bound,
-    change(value: unknown) {
-      if (bound) context.writeBinding(prop, value);
-      context.emit("change");
-    },
-    onFocus: () => context.emit("focus"),
-    onBlur: () => context.emit("blur"),
-  };
 }
 
 function textControl(context: ReactComponentContext) {
@@ -132,7 +104,7 @@ const textVariants = {
   h3: ["h3", typography.h3], h4: ["h4", typography.h4],
 } as const;
 
-export const zunoComponents = {
+const baseComponents = {
   Stack: {
     ...zunoComponentDefinitions.Stack,
     render({ props, children }) {
@@ -312,4 +284,6 @@ export const zunoComponents = {
       </StatCard>
     ),
   },
-} satisfies Record<keyof typeof zunoComponentDefinitions, ReactComponentDefinition>;
+} satisfies Record<string, ReactComponentDefinition>;
+
+export const zunoComponents = { ...baseComponents, ...extraComponents, Input: baseComponents.TextField } satisfies Record<keyof typeof zunoComponentDefinitions, ReactComponentDefinition>;

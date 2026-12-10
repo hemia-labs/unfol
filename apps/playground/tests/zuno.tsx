@@ -11,6 +11,7 @@ const params = new URLSearchParams(location.search);
 const includeNote = params.has("note");
 const essentials = params.has("essentials");
 const extendedProps = params.has("props");
+const composition = params.has("composition");
 const extra = essentials ? ["Stack", "Grid", "Text", "Badge", "Alert", "Textarea", "Select", "Checkbox", "Metric"] as const : [];
 const catalog: Catalog = {
   editableViews: true,
@@ -21,7 +22,7 @@ const catalog: Catalog = {
     Button: zunoComponentDefinitions.Button,
     ...(includeNote && { TextField: zunoComponentDefinitions.TextField }),
     ...Object.fromEntries(extra.map(name => [name, zunoComponentDefinitions[name]])),
-    ...(extendedProps && zunoComponentDefinitions),
+    ...((extendedProps || composition) && zunoComponentDefinitions),
     DepartureStatus: { props: { text: { type: "string", required: true } } },
   },
   actions: {
@@ -41,7 +42,7 @@ const components = {
   Button: zunoComponents.Button,
   ...(includeNote && { TextField: zunoComponents.TextField }),
   ...Object.fromEntries(extra.map(name => [name, zunoComponents[name]])),
-  ...(extendedProps && zunoComponents),
+  ...((extendedProps || composition) && zunoComponents),
   DepartureStatus: { render: ({ props }) => <p role="status">{String(props.text)}</p> },
 } satisfies Record<string, ReactComponentDefinition>;
 
@@ -128,11 +129,64 @@ if (extendedProps) {
     ] },
   ] };
 }
+if (composition) {
+  const details: UINode = { id: "departures", type: "Stack", repeat: {
+    from: "data.departures", key: "Destination", state: { open: false }, template: {
+      id: "departure", type: "Card", bind: { title: "item.Destination" }, children: [
+        { id: "open", type: "Button", props: { label: "Details" }, on: {
+          press: { action: "state.set", setState: { path: "state.open", value: true } },
+        } },
+        { id: "drawer", type: "Drawer", props: { closeLabel: "Close departure" }, bind: {
+          open: "state.open", title: "item.Destination",
+        }, children: [{ id: "time", type: "Text", bind: { text: "item.Time" } }] },
+      ],
+    },
+  } };
+  proposal.root = { id: "composition", type: "Stack", children: [
+    { id: "line", type: "Filter", props: { label: "Train line", options: ["North", "South"] },
+      bind: { value: "state.line" }, on: { change: { action: "departures.filter", args: { line: { from: "state.line" } } } } },
+    { id: "tabs", type: "Tabs", props: { label: "Dispatch views", tabs: [
+      { label: "Departures", value: "departures" }, { label: "Controls", value: "controls" },
+    ] }, children: [details, { id: "other", type: "Stack", children: [
+      { id: "heading", type: "Heading", props: { text: "Controls" } },
+      { id: "separator", type: "Separator" },
+      { id: "accordion", type: "Accordion", props: { items: [{ title: "Station", content: "Platform changes" }] } },
+      { id: "collapsible", type: "Collapsible", props: { title: "Expand help" }, children: [
+        { id: "help", type: "Text", props: { text: "Arrival times" } },
+      ] },
+      { id: "dialog-trigger", type: "Button", props: { label: "Open notice" }, on: {
+        press: { action: "state.set", setState: { path: "state.notice", value: true } },
+      } },
+      { id: "dialog", type: "Dialog", props: { title: "Service notice" }, bind: { open: "state.notice" } },
+      { id: "carousel", type: "Carousel", props: { label: "Service updates", items: [
+        { title: "Today", description: "Normal service" }, { title: "Tomorrow", description: "Updated timetable" },
+      ] } },
+      { id: "image", type: "Image", props: { src: "unsafe:ignored", alt: "Station map" } },
+      { id: "avatar", type: "Avatar", props: { name: "Ana Rivera" } },
+      { id: "progress", type: "Progress", props: { label: "Track work", value: 35 } },
+      { id: "skeleton", type: "Skeleton", props: { className: "test-skeleton" } },
+      { id: "spinner", type: "Spinner", props: { label: "Checking departures" } },
+      { id: "tooltip", type: "Tooltip", props: { label: "More information", content: "Service details" } },
+      { id: "popover", type: "Popover", props: { label: "Context", content: "Switch to the next train" } },
+      { id: "input", type: "Input", props: { label: "Message" } },
+      { id: "radio", type: "Radio", props: { label: "Line", options: [{ label: "North", value: "north" }] } },
+      { id: "switch", type: "Switch", props: { label: "Show disruptions" } },
+      { id: "slider", type: "Slider", props: { label: "Distance" } },
+      { id: "link", type: "Link", props: { label: "Station site", href: "javascript:alert(1)" } },
+      { id: "menu", type: "DropdownMenu", props: { label: "Display mode", items: [{ label: "Board", value: "board" }] } },
+      { id: "toggle", type: "Toggle", props: { label: "Pin" } },
+      { id: "toggle-group", type: "ToggleGroup", props: { label: "Direction", items: [{ label: "South", value: "south" }] } },
+      { id: "button-group", type: "ButtonGroup", props: { label: "Density", items: [{ label: "Compact", value: "compact" }] } },
+      { id: "pages", type: "Pagination", props: { label: "Departure pages", totalPages: 4 } },
+    ] }] },
+  ] };
+  proposal.state = { line: "North", notice: false };
+}
 const request: GenerateRequest = {
   catalog, prompt: "Show upcoming departures and confirm the selected line.", schemaVersion: "1.2",
   dataShape: {
     departures: { type: "array", items: { type: "object", properties: {
-      Destination: { type: "string" }, Time: { type: "string" }, Platform: { type: "number" },
+      Destination: { type: "string", nonBlank: true }, Time: { type: "string" }, Platform: { type: "number" },
     } } },
     receipt: { type: "string" },
   },
@@ -141,7 +195,7 @@ const generate = createGenerator(() => proposal);
 const result = await generate(request);
 if (!result.ok) throw new Error(result.message);
 const { spec } = result;
-if (!includeNote && !essentials && !extendedProps) {
+if (!includeNote && !essentials && !extendedProps && !composition) {
   const unavailable = await createGenerator(() => ({ ...proposal, root: note }))(request);
   document.querySelector("output")!.textContent = unavailable.ok ? "Accepted" : unavailable.message;
 }

@@ -4,7 +4,7 @@ import { BindingIndex } from "./binding-index";
 import { snapshot } from "./host-values";
 export { snapshotValues } from "./host-values";
 import {
-  acceptsCatalog, allowsEventAction, bindingPath, catalogEntry, fieldValue, isPlainObject, matchesShape, missingRequiredProp, recordsHaveFields, validateSpec,
+  acceptsCatalog, allowsEventAction, bindingPath, catalogEntry, fieldValue, isPlainObject, localStateTarget, matchesShape, missingRequiredProp, recordsHaveFields, validateSpec,
   type Catalog, type ComponentContract, type FieldConstraint, type PropContract, type Shape,
   type BindingPath, type CatalogVersion, type Condition, type Diagnostic, type UINode, type UISpec,
 } from "@unfol/core";
@@ -642,6 +642,15 @@ function planArguments(
       });
     }
 
+    const location = `${path}.on.${event}`;
+    if (!allowsEventAction(component, event, handler.action)) {
+      throw new MountError({ code: "UNKNOWN_ACTION", path: `${location}.action`, reference: handler.action,
+        message: `Action "${handler.action}" is not allowed for "${event}".` });
+    }
+    if (handler.setState) {
+      resolveLocalStateWrite(node, event, sources.state, path);
+      continue;
+    }
     const contract = catalogEntry(contracts, handler.action);
     if (!actions || !Object.hasOwn(actions, handler.action) || (contracts && !contract)) {
       throw new MountError({
@@ -652,11 +661,6 @@ function planArguments(
       });
     }
 
-    const location = `${path}.on.${event}`;
-    if (!allowsEventAction(component, event, handler.action)) {
-      throw new MountError({ code: "UNKNOWN_ACTION", path: `${location}.action`, reference: handler.action,
-        message: `Action "${handler.action}" is not allowed for "${event}".` });
-    }
     if (contract && Object.keys(handler.args ?? {}).length !== Object.keys(contract.args).length) {
       throw new MountError({ code: "INVALID_ARGUMENT", path: `${location}.args`, reference: handler.action,
         message: `Invalid arguments for "${handler.action}".` });
@@ -728,7 +732,10 @@ export function validateRecord(plan: NodePlan<ComponentContract>, kind: keyof So
     assertArgument({ ...arg, path: `${path}.on.${arg.event}.args.${arg.name}` }, resolved.value);
   }
   if (kind === "state") {
-    for (const [event, handler] of Object.entries(plan.node.on ?? {})) validateStatus(handler.status, sources.state, path, event);
+    for (const [event, handler] of Object.entries(plan.node.on ?? {})) {
+      validateStatus(handler.status, sources.state, path, event);
+      if (handler.setState) resolveLocalStateWrite(plan.node, event, sources.state, path);
+    }
   }
   if (checkConstraints) assertFieldConstraints(plan, sources, path);
   for (const [index, child] of plan.children.entries()) validateRecord(child, kind, sources, `${path}.children[${index}]`, checkConstraints);
@@ -830,6 +837,19 @@ export function trackedActionSlots(plan: NodePlan<ComponentContract>): ReadonlyM
   visit(plan);
   slotsByPlan.set(plan, slots);
   return slots;
+}
+
+export function resolveLocalStateWrite(node: UINode, event: string, state: Sources["state"], path: string) {
+  const handler = catalogEntry(node.on, event);
+  if (!handler?.setState) return;
+  const target = localStateTarget(handler, state);
+  if (!target) {
+    throw new MountError({
+      code: "INVALID_ARGUMENT", path: `${path}.on.${event}.setState`, reference: handler.setState.path,
+      message: "Declare a local state field of the same type and use the state.set action.",
+    });
+  }
+  return { target, value: handler.setState.value };
 }
 
 export function resolveAction<T>(

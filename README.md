@@ -179,6 +179,26 @@ entries you want and register them alongside your app's own components.
 The [package guide](packages/zuno/README.md) shows the catalog, renderer and
 Tailwind configuration.
 
+### Change local state from an event
+
+With schema 1.2, wire a declared event to `state.set` to assign a string,
+number or boolean to an existing field of the same type. This uses the state
+of the current view or repeated row and needs no host action registration.
+
+```json
+{
+  "press": {
+    "action": "state.set",
+    "setState": { "path": "state.detailOpen", "value": true }
+  }
+}
+```
+
+Declare `detailOpen: false` in the same scope and bind an overlay's `open`
+prop to `state.detailOpen`. The overlay can close by writing its editable
+binding through the runtime. The component contract can restrict the actions
+allowed on an event, including `state.set`.
+
 ## Repeat a template over records
 
 Schema 1.1 adds `repeat` to any registered component that accepts children.

@@ -155,6 +155,27 @@ function typeQuery(input: HTMLInputElement, query: string): void {
   input.dispatchEvent(new Event("input"));
 }
 
+it("writes only the current repeat row and leaves the view state intact", () => {
+  const runtime = createUnfol({ components: { Stack, Input, Button } });
+  const container = document.createElement("div");
+  document.body.append(container);
+  runtime.mount(container, {
+    schemaVersion: "1.2", state: { value: "filter" }, root: { type: "Stack", children: [
+      { type: "Input", bind: { value: "state.value" } },
+      { type: "Stack", repeat: { from: "data.records", key: "id", state: { value: "closed" }, template: {
+        type: "Stack", children: [
+          { type: "Input", bind: { value: "state.value" } },
+          { type: "Button", props: { text: "Open" }, on: {
+            press: { action: "state.set", setState: { path: "state.value", value: "open" } },
+          } },
+        ],
+      } } },
+    ] },
+  }, { data: { records: [{ id: "a" }, { id: "b" }] } });
+  container.querySelector("button")!.click();
+  expect(Array.from(container.querySelectorAll("input"), input => input.value)).toEqual(["filter", "open", "closed"]);
+});
+
 beforeEach(() => {
   document.body.innerHTML = "";
 });

@@ -3,7 +3,7 @@
 import { Component, createContext, memo, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   ActionTracker, sharedStateKeys, replaceField, assertCatalogVersion, captureFocus, checkActionResult, createSources, editableBinding, keyedRecords, nodeIdentity, parseViewSpec,
-  planTree, readSource, resolveAction, resolveProps, revisionState, sameView, snapshotValues, trackedActionSlots, validateRecord, validateScopeConstraints, validateStateBindings,
+  planTree, readSource, resolveAction, resolveLocalStateWrite, resolveProps, revisionState, sameView, snapshotValues, trackedActionSlots, validateRecord, validateScopeConstraints, validateStateBindings,
   type ActionContext, type ActionPolicy, type Binding, type ComponentContract, type NodePlan, type RuntimeCatalog,
 } from "@unfol/runtime/view-model";
 
@@ -1233,6 +1233,15 @@ function RenderNode({ tree, state, scopePlan, store, data, actions, copyValues }
       const current = committed.current;
       if (!current) return;
       const { store } = current;
+      if (current.plan.node.on?.[event]?.setState) {
+        try {
+          const write = resolveLocalStateWrite(current.plan.node, event, store.getState(), current.plan.path);
+          if (write) store.edit(current.scopePlan, current.data, write.target, write.value);
+        } catch (error) {
+          reportError(store, error, "state.set");
+        }
+        return;
+      }
       const invocation = resolveAction(current.plan, event, { state: store.getState(), data: current.data }, current.actions);
       if (!invocation) return;
       const { name, action } = invocation;

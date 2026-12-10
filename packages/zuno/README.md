@@ -68,6 +68,20 @@ events. React refs, callbacks and render overrides belong to the host.
 | `Table` | `label`, `columns` containing field names, `rows` containing records | `density` (`comfortable`, `compact`), `caption`, `emptyMessage`, `containerClassName` |
 | `Metric` | `label`, numeric `value` | `unit`, `comparison`, `trend` text, `trendDirection` (`up`, `down`, `flat`), `trendSentiment` (`positive`, `negative`, `neutral`) |
 
+The catalog also registers:
+
+- Layout and navigation: `Card`, `Separator`, `Heading`, `Tabs`, `Accordion`, `Collapsible`, `Carousel`, `Link` and `Pagination`.
+- Detail and contextual UI: `Dialog`, `Drawer`, `Popover`, `Tooltip` and `DropdownMenu`.
+- Inputs and selection: `Input` (same contract as `TextField`), `Radio`, `Switch`, `Slider`, `Toggle`, `ToggleGroup` and `ButtonGroup`.
+- Media and feedback: `Image`, `Avatar`, `Progress`, `Skeleton` and `Spinner`.
+
+`Tabs` pairs its `tabs` entries with child panels in the same order. It keeps
+panels mounted so switching tabs preserves their controls. Bind the `open`
+prop of a `Drawer` or `Dialog` to the boolean it should update on close.
+Use `on: { press: { action: "state.set", setState: { path: "state.open",
+value: true } } }` on a sibling button to open it. Declare `open: false` in
+`state` for one drawer per view or `repeat.state` for one drawer per record.
+
 `Stack` defaults to vertical. A horizontal stack wraps when controls run out
 of space. `Grid.columns` sets a maximum and lets the grid use fewer columns
 when the container is narrow. Both accept the `gap` tokens `none`, `sm`,
@@ -109,3 +123,5 @@ The packaged ZUNO primitives and theme are distributed under the
 [ZUNO MIT license](./LICENSE). Button, Native Select, Table and the theme use
 the versions already installed in the Unfol playground. The other primitives come
 from [ZUNO c79f702](https://github.com/zuno-ui/zuno/tree/c79f70284d3f412635c5d7db4a0e9f75866d3177/registry).
+The added navigation, overlay, feedback and selection primitives use
+[ZUNO fc35a71](https://github.com/zuno-ui/zuno/tree/fc35a71664437e81696142eef53d106fb5133d26/registry/ui).

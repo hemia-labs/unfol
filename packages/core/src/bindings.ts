@@ -1,3 +1,5 @@
+import type { UIAction } from "./index";
+
 /** Paths walk named JSON object fields. Arrays are addressed through repeat and its record key. */
 export type BindingPath = { kind: "data" | "state"; key: string; fields: string[] };
 
@@ -16,6 +18,15 @@ export function fieldValue(value: unknown, fields: readonly string[], missing?: 
     value = property.value;
   }
   return value;
+}
+
+export function localStateTarget(handler: UIAction, state: Record<string, unknown> | undefined): BindingPath | undefined {
+  const write = handler.setState;
+  if (!write || handler.action !== "state.set" || handler.args || handler.status !== undefined) return;
+  const target = bindingPath(write.path);
+  if (target?.kind !== "state") return;
+  const current = fieldValue(state, [target.key, ...target.fields]);
+  if (typeof current === typeof write.value) return target;
 }
 
 /** Locate an existing editable data property without invoking host getters. */

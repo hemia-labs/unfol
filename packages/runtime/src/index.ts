@@ -3,7 +3,7 @@ import { sharedStateKeys } from "./state-graph";
 import { fieldTarget, type BindingPath, type UISpec } from "@unfol/core";
 import {
   ActionTracker, actionArgumentValue, assertDataBindingValue, checkActionResult, captureFocus, createSources, editableBinding, keyedRecords,
-  nodeIdentity, parseViewSpec, planTree, readSource, resolveAction, resolveProps, resolveRows, revisionState, sameView, snapshotValues, trackedActionSlots, validateRecord, validateScopeConstraints, validateStateBindings,
+  nodeIdentity, parseViewSpec, planTree, readSource, resolveAction, resolveLocalStateWrite, resolveProps, resolveRows, revisionState, sameView, snapshotValues, trackedActionSlots, validateRecord, validateScopeConstraints, validateStateBindings,
   type ActionArgument, type ActionContext, type ActionPolicy, type Binding, type ComponentContract, type NodePlan as ViewNodePlan, type RepeatPlan, type RuntimeCatalog, type Sources, type ViewSourcesOptions,
 } from "./view-model";
 
@@ -781,6 +781,16 @@ function dispatch(plan: NodePlan, event: string, runtime: MountRuntime): void {
   for (let scope: MountRuntime | undefined = runtime; scope; scope = scope.parent) {
     if (!scope.active || scope.host.refreshing || scope.pendingUpdates.size > 0) return;
     root = scope;
+  }
+
+  if (plan.node.on?.[event]?.setState) {
+    try {
+      const write = resolveLocalStateWrite(plan.node, event, runtime.state, plan.path);
+      if (write) applyStateWrite(runtime, write.target, write.value);
+    } catch (error) {
+      if (root.view) reportActionError(runtime, root.view, "state.set", error);
+    }
+    return;
   }
 
   const invocation = resolveAction(plan, event, runtime, runtime.host.registry.actions);

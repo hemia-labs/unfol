@@ -22,7 +22,9 @@ export type UIAction = {
   status?: string;
   action: string;
   args?: Record<string, { from: string }>;
+  setState?: { path: string; value: string | number | boolean };
 };
+export { localStateTarget } from "./bindings";
 
 export type Condition = { from: string; equals: string | number | boolean; negate?: boolean };
 
@@ -104,6 +106,9 @@ function documentSchema(collections: boolean, composable = false) {
     status: v.optional(composable ? v.pipe(v.string(), v.regex(/^[^.]+$/)) : v.never()),
     action: v.string(),
     args: v.optional(v.record(v.string(), v.object({ from: route }))),
+    setState: v.optional(composable ? v.strictObject({
+      path: v.string(), value: v.union([v.string(), v.number(), v.boolean()]),
+    }) : v.never()),
   });
   const node: v.GenericSchema<UINode> = v.object({
     id: v.optional(composable ? v.pipe(v.string(), v.minLength(1)) : v.never()),

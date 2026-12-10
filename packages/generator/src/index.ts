@@ -1,6 +1,6 @@
 import {
   acceptsCatalog, allowsEventAction, assertEditableIds, bindingPath, catalogEntry as own, fieldValue, matchesShape, migrateSpec,
-  missingRequiredProp, recordsHaveFields, snapshotState, SUPPORTED_SCHEMA_VERSION, validateSpec,
+  localStateTarget, missingRequiredProp, recordsHaveFields, snapshotState, SUPPORTED_SCHEMA_VERSION, validateSpec,
   type BindingPath, type Catalog, type LayoutDiagnostic, type MigrationDiagnosticCode, type FieldConstraint, type Shape, type SpecMigration, type UINode, type UISpec,
 } from "@unfol/core";
 import { createQuerySession, type DataCatalog, type QueryHandlers, type QueryResult, type QuerySource } from "./data-catalog";
@@ -183,6 +183,12 @@ function checkSpec(spec: UISpec, { catalog, dataShape, state: restored }: SavedV
       return `${path}.${source}.${rule.fields}: ${rule.fields} must exist in the bound ${rule.records}.`;
     }
     for (const [event, handler] of Object.entries(node.on ?? {})) {
+      if (handler.setState) {
+        if (!component.events?.includes(event) || !allowsEventAction(component, event, handler.action) || !localStateTarget(handler, state)) {
+          return `${path}.on.${event}.setState: declare a local state field of the same type and use the state.set action.`;
+        }
+        continue;
+      }
       if (handler.status && typeof own(state, handler.status) !== "string") return `${path}.on.${event}.status: expected a declared string state field.`;
       const action = own(catalog.actions, handler.action);
       if (!component.events?.includes(event) || !action) return `${path}.on.${event}: unknown event or action ${handler.action}.`;

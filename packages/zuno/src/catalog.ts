@@ -1,4 +1,5 @@
 import { starterContracts, type ComponentContract } from "@unfol/core";
+import { extraDefinitions } from "./extra-catalog";
 
 const text = { type: "string" } as const;
 const number = { type: "number" } as const;
@@ -27,7 +28,7 @@ const gap = {
 } as const;
 
 /** Pick the definitions that the host exposes to the Generator. */
-export const zunoComponentDefinitions = {
+const baseDefinitions = {
   Stack: {
     ...starterContracts.Stack,
     description: "Lay out children vertically by default. Use direction horizontal for related controls in a row that wraps as needed.",
@@ -142,3 +143,9 @@ export const zunoComponentDefinitions = {
     },
   },
 } as const satisfies Record<string, ComponentContract>;
+
+export const zunoComponentDefinitions = {
+  ...baseDefinitions,
+  ...extraDefinitions,
+  Input: baseDefinitions.TextField,
+};

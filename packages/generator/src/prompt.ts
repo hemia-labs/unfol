@@ -12,6 +12,15 @@ function object(properties: Record<string, Schema>, required: string[] = []): Sc
   return { ...record, properties, required, additionalProperties: false };
 }
 
+const localStateAction = object({
+  action: { const: "state.set" },
+  setState: {
+    ...object({ path: { ...string, pattern: "^state(\\.[^.]+)+$" },
+      value: { anyOf: [string, { type: "boolean" }, { type: "number" }] } }, ["path", "value"]),
+    description: "Write a literal to a declared field in the current view or repeat row. To open a controlled overlay, initialize a boolean in that scope, bind open to it, and set it to true on Button press.",
+  },
+}, ["action", "setState"]);
+
 function shapeSchema(shape: Shape): Schema {
   const description = shape.description === undefined ? {} : { description: shape.description };
   if (shape.type === "object" && shape.properties) {
@@ -51,15 +60,18 @@ function nodesFor({ catalog, schemaVersion }: Pick<GenerateRequest, "catalog" | 
     const on: Record<string, Schema> = {};
     for (const event of component.events ?? []) {
       const actions = Object.entries(catalog.actions).filter(([action]) => allowsEventAction(component, event, action));
-      if (!actions.length) continue;
-      on[event] = { oneOf: actions.map(([action, contract]) => {
+      const variants = actions.map(([action, contract]) => {
         const args = Object.keys(contract.args);
         return object({
           action: { const: action },
           args: object(Object.fromEntries(args.map(name => [name, object({ from: route }, ["from"])])), args),
           ...(version12 && { status: { ...string, pattern: "^[^.]+$" } }),
         }, args.length ? ["action", "args"] : ["action"]);
-      }) };
+      });
+      if (version12 && allowsEventAction(component, event, "state.set")) {
+        variants.push({ $ref: "#/$defs/localStateAction" });
+      }
+      if (variants.length) on[event] = { oneOf: variants };
     }
     return {
       ...object({
@@ -110,7 +122,7 @@ export function prepareGeneration(request: GenerateRequest) {
     })),
     schema: {
       $schema: "https://json-schema.org/draft/2020-12/schema",
-      $defs: { node: nodesFor(request, true) },
+      $defs: { node: nodesFor(request, true), ...(schemaVersion === "1.2" && { localStateAction }) },
       oneOf: [
         object({
           schemaVersion: { const: schemaVersion }, id: schemaVersion === "1.2" ? id : string, root: node, state: record,
@@ -134,7 +146,8 @@ export function prepareViewEdit(request: GenerateRequest & { spec: UISpec; baseR
     ].join("\n"),
     schema: {
       $schema: "https://json-schema.org/draft/2020-12/schema",
-      $defs: { node: nodesFor(request, true), replacement: nodesFor(request, false) },
+      $defs: { node: nodesFor(request, true), replacement: nodesFor(request, false),
+        ...(request.schemaVersion === "1.2" && { localStateAction }) },
       ...object({
         baseRevision: { const: request.baseRevision },
         operations: {

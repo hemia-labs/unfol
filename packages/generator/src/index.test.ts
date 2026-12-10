@@ -3,6 +3,24 @@ import { layoutContracts } from "@unfol/core";
 import type { Catalog, SpecMigration, UISpec } from "@unfol/core";
 import { createGenerator, openSavedTool, validateSavedView, type GenerateRequest, type LayoutDiagnostic } from "./index";
 
+it("validates a local state action against the current scope and event", () => {
+  const catalog: Catalog = { components: { Button: { events: ["press"] } }, actions: {} };
+  const makeSpec = (path = "state.detail.open", value: string | boolean = true): UISpec => ({
+    schemaVersion: "1.2", state: { detail: { open: false } }, root: {
+      type: "Button", on: { press: { action: "state.set", setState: { path, value } } },
+    },
+  });
+  const validate = (input: UISpec) => validateSavedView(input, { catalog, dataShape: {} });
+  expect(validate(makeSpec())).toMatchObject({ ok: true });
+  for (const path of ["data.detail.open", "state.absent", "item.detail.open"]) {
+    expect(validate(makeSpec(path))).toMatchObject({ ok: false, message: expect.stringContaining("setState") });
+  }
+  expect(validate(makeSpec("state.detail.open", "true"))).toMatchObject({ ok: false });
+  expect(validateSavedView(makeSpec(), { dataShape: {}, catalog: {
+    ...catalog, components: { Button: { events: ["press"], eventActions: { press: [] } } },
+  } })).toMatchObject({ ok: false });
+});
+
 const request: GenerateRequest = {
   prompt: "Search orders by number and show their status",
   schemaVersion: "1.0",

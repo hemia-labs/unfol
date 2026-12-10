@@ -132,3 +132,69 @@ test("generates and renders the expanded ZUNO props", async ({ page }) => {
   await expect(view.getByText("Since yesterday", { exact: true })).toBeVisible();
   expect(errors).toEqual([]);
 });
+
+test("composes row details and restores focus without losing the filter", async ({ page }) => {
+  await page.goto("/tests/zuno.html?composition");
+  const filter = page.getByRole("combobox", { name: "Train line" });
+  await filter.selectOption("South");
+  const trigger = page.getByRole("button", { name: "Details" });
+  await trigger.press("Enter");
+  const detail = page.getByRole("dialog", { name: "Riverfront" });
+  await expect(detail).toBeVisible();
+  await expect(detail.getByText("08:15")).toBeVisible();
+  await detail.getByRole("button", { name: "Close departure" }).click();
+  await expect(detail).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(filter).toHaveValue("South");
+  await page.getByRole("tab", { name: "Controls" }).click();
+  await expect(page.getByRole("heading", { name: "Controls" })).toBeVisible();
+  await page.getByRole("button", { name: "Open notice" }).click();
+  await expect(page.getByRole("dialog", { name: "Service notice" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "Service notice" })).toBeHidden();
+  await page.getByRole("tab", { name: "Departures" }).click();
+  await expect(filter).toHaveValue("South");
+  await expect(page.getByText("Riverfront")).toBeVisible();
+});
+
+test("renders the remaining ZUNO adapters and runs their controls", async ({ page }) => {
+  const errors: Error[] = [];
+  page.on("pageerror", error => errors.push(error));
+  await page.goto("/tests/zuno.html?composition");
+  await page.getByRole("tab", { name: "Controls" }).click();
+  await page.getByRole("button", { name: "Station" }).click();
+  await expect(page.getByText("Platform changes")).toBeVisible();
+  await page.getByRole("button", { name: "Expand help" }).click();
+  await expect(page.getByText("Arrival times")).toBeVisible();
+  await expect(page.getByRole("img", { name: "Ana Rivera" })).toBeVisible();
+  await expect(page.locator("img[alt='Station map']")).not.toHaveAttribute("src");
+  await expect(page.getByRole("progressbar", { name: "Track work" })).toHaveAttribute("aria-valuenow", "35");
+  await expect(page.locator(".test-skeleton")).toBeVisible();
+  await expect(page.getByRole("status", { name: "Checking departures" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Service updates" })).toContainText("Updated timetable");
+  await page.getByRole("button", { name: "More information" }).hover();
+  await expect(page.getByRole("tooltip")).toHaveText("Service details");
+  await page.getByRole("button", { name: "Context" }).click();
+  await expect(page.getByText("Switch to the next train")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("textbox", { name: "Message" }).fill("Report");
+  await page.getByRole("radio", { name: "North" }).click();
+  await expect(page.getByRole("radio", { name: "North" })).toBeChecked();
+  await page.getByRole("switch", { name: "Show disruptions" }).click();
+  await expect(page.getByRole("switch", { name: "Show disruptions" })).toBeChecked();
+  const slider = page.getByRole("slider", { name: "Distance" });
+  await slider.press("ArrowRight");
+  await expect(slider).toHaveAttribute("aria-valuenow", "1");
+  await expect(page.getByText("Station site")).not.toHaveAttribute("href");
+  await page.getByRole("button", { name: "Display mode" }).click();
+  await page.getByRole("menuitem", { name: "Board" }).click();
+  for (const name of ["Pin", "South", "Compact"]) {
+    const button = page.getByRole("button", { name, exact: true });
+    await button.click();
+    await expect(button).toHaveAttribute("aria-pressed", "true");
+  }
+  const pages = page.getByRole("navigation", { name: "Departure pages" });
+  await pages.getByRole("button", { name: "Next" }).click();
+  await expect(pages.getByRole("button", { name: "2", exact: true })).toHaveAttribute("aria-current", "page");
+  expect(errors).toEqual([]);
+});
