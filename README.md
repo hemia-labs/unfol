@@ -171,6 +171,14 @@ their React identity during data updates, including the sample input’s focus.
 See the [React search example](apps/playground/src/react-demo.tsx) and
 its [browser tests](e2e/react-adapter.spec.ts).
 
+### Use ZUNO components in React
+
+The optional [`@unfol/zuno` package](packages/zuno) provides matching
+contracts and React implementations for selected ZUNO controls. Choose the
+entries you want and register them alongside your app's own components.
+The [package guide](packages/zuno/README.md) shows the catalog, renderer and
+Tailwind configuration.
+
 ## Repeat a template over records
 
 Schema 1.1 adds `repeat` to any registered component that accepts children.
@@ -466,6 +474,7 @@ To run the Chromium acceptance suite against the two checkouts, run `pnpm test:e
 | [`packages/runtime`](packages/runtime) | DOM mounting, bindings, action dispatch, data patches, and cleanup. |
 | [`packages/generator`](packages/generator) | Provider-neutral generation and validation against host capabilities. |
 | [`packages/react`](packages/react) | Optional React renderer, component registration, and view state. |
+| [`packages/zuno`](packages/zuno) | Optional ZUNO contracts and React components. |
 | [`apps/playground`](apps/playground) | Vite host and runnable examples. |
 | [`e2e`](e2e) | Playwright acceptance tests in Chromium. |
 | [`e2e-fevex`](e2e-fevex) | Playwright acceptance tests for the Fevex chat integration. |
