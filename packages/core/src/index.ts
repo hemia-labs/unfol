@@ -1,5 +1,6 @@
 import * as v from "valibot";
 import type { CatalogVersion } from "./catalog";
+import type { CollectionQuery, QueryOperand } from "./collection-query";
 
 export { allowsEventAction, catalogEntry, matchesShape, missingRequiredSource, recordFieldNames, recordsHaveFields, rejectsChild,
   type ActionContract, type Catalog, type CatalogVersion, type ComponentContract, type FieldConstraint, type PropContract, type RequiredSource, type Shape,
@@ -12,6 +13,8 @@ export { bindingPath, fieldTarget, fieldValue, replaceField, type BindingPath } 
 export { snapshotState } from "./snapshot";
 
 export { createQueryHost, planViewQueries, declaredValue, type QueryContract, type ViewQueryContract, type ViewQueryCatalog, type ViewQueryHandlers, type ViewQueries, type ViewQueryFactory } from "./queries";
+export type { CollectionCatalog, CollectionQuery, CollectionQueryExecutor, DataCollection, ResolvedCollectionQuery } from "./collection-query";
+export { executeInMemoryQuery } from "./in-memory-query";
 
 export const SUPPORTED_SCHEMA_VERSION = "1.2";
 
@@ -65,8 +68,10 @@ export function acceptsCatalog(version: string | undefined, catalog?: CatalogVer
   return !version || version === catalog?.version || !!catalog?.compatibleVersions?.includes(version);
 }
 
+export type ViewQuery = { query: string; args?: Record<string, QueryOperand> } | CollectionQuery;
+
 export type UISpec = {
-  queries?: { query: string; args?: Record<string, Scalar | { from: string }> }[];
+  queries?: ViewQuery[];
   catalogVersion?: string;
   schemaVersion: string;
   id?: string;
@@ -140,6 +145,25 @@ function documentSchema(collections: boolean, composable = false) {
   });
   const from = v.strictObject({ from: route });
   const operand = v.lazy(value => typeof value === "object" ? from : scalar);
+  const choice = <T extends string>(...options: T[]) =>
+    v.custom<T>(value => options.includes(value as T), `Expected one of: ${options.join(", ")}.`);
+  const projection = { field: nonempty, as: v.optional(nonempty) };
+  const sum = v.strictObject({ op: choice("sum"), field: nonempty, as: nonempty });
+  const count = v.strictObject({ op: choice("count"), as: nonempty });
+  const registered = v.strictObject({ query: nonempty, args: v.optional(v.record(text, operand)) });
+  const collectionQuery = v.strictObject({
+    name: nonempty,
+    collection: nonempty,
+    filters: v.optional(v.array(v.strictObject({
+      field: nonempty, op: choice("eq", "ne", "gt", "gte", "lt", "lte"), value: operand,
+    }))),
+    groupBy: v.optional(v.array(v.strictObject(projection))),
+    measures: v.optional(v.array(v.lazy(value => ownsValue(value, "op") === "count" ? count : sum))),
+    orderBy: v.optional(v.array(v.strictObject({ field: nonempty, direction: choice("asc", "desc") }))),
+    limit: v.optional(v.custom<number>(value => Number.isSafeInteger(value) && (value as number) > 0, "Expected a positive integer.")),
+  });
+  const query: v.GenericSchema<ViewQuery> = v.lazy(value =>
+    value && typeof value === "object" && Object.hasOwn(value, "collection") ? collectionQuery : registered);
   const collectionRoute = composable ? /^(data|item)(\.[^.]+)+$/ : /^data\.[^.]+$/;
   const ActionSchema = v.object({
     status: v.optional(composable ? checkedText(name => name.length > 0 && !name.includes("."), "Expected a state key.") : unsupported),
@@ -169,13 +193,17 @@ function documentSchema(collections: boolean, composable = false) {
     }) : unsupported),
   });
   return v.object({
-    queries: v.optional(composable ? v.array(v.strictObject({ query: nonempty, args: v.optional(v.record(text, operand)) })) : unsupported),
+    queries: v.optional(composable ? v.array(query) : unsupported),
     schemaVersion: text,
     catalogVersion: v.optional(composable ? nonempty : unsupported),
     id: v.optional(text),
     state: v.optional(fields),
     root: node,
   });
+}
+
+function ownsValue(value: unknown, key: string): unknown {
+  return value && typeof value === "object" ? Object.getOwnPropertyDescriptor(value, key)?.value : undefined;
 }
 
 const versions = new Map([

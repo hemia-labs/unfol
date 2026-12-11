@@ -46,6 +46,92 @@ test("renders the model proposal, inspects its source and filters without regene
   expect(prompts[0]).toContain("Compare monthly sales by branch");
 });
 
+test("shares a product ranking, then revises the query and blocks while preserving the branch", async ({ page }) => {
+  const query = {
+    name: "ranking", collection: "sales",
+    filters: [{ field: "branch", op: "eq", value: { from: "state.branch" } }],
+    groupBy: [{ field: "product", as: "label" }],
+    measures: [{ op: "sum", field: "amount", as: "value" }],
+    orderBy: [{ field: "value", direction: "desc" }],
+    limit: 5,
+  };
+  const chart = { id: "chart", type: "BarChart", props: { label: "Ventas por producto", unit: "MXN" }, bind: { rows: "data.ranking" } };
+  const table = { id: "table", type: "Table", props: { label: "Importes en MXN", columns: ["label", "value"] }, bind: { rows: "data.ranking" } };
+  const monthly = {
+    ...query, name: "monthly", groupBy: [{ field: "month", as: "label" }],
+    filters: [...query.filters, { field: "amount", op: "gte", value: { from: "state.minimum" } }],
+    orderBy: [{ field: "label", direction: "asc" }],
+  };
+  const prompts = await modelReplies(page, {
+    id: "ranking", schemaVersion: "1.2", state: { branch: "Norte" }, queries: [query],
+    root: { id: "root", type: "Stack", children: [
+      { id: "branch", type: "Filter", props: { label: "Sucursal", options: ["Centro", "Norte"] }, bind: { value: "state.branch" } },
+      chart, table,
+    ] },
+  }, {
+    baseRevision: 0,
+    state: { branch: "Norte", minimum: 0 },
+    queries: [monthly],
+    operations: [
+      { op: "replace", id: "chart", node: { ...chart, props: { ...chart.props, label: "Ventas por mes" }, bind: { rows: "data.monthly" } } },
+      { op: "replace", id: "table", node: { ...table, bind: { rows: "data.monthly" } } },
+    ],
+  }, {
+    baseRevision: 1,
+    queries: [{ ...monthly, measures: [{ op: "sum", field: "product", as: "value" }] }],
+    operations: [{ op: "remove", id: "chart" }],
+  });
+
+  await page.setViewportSize({ width: 390, height: 850 });
+  await page.goto("/agent/");
+  const prompt = page.getByLabel("Ask the agent");
+  await prompt.fill("Muéstrame los cinco productos con más ventas en Norte, con una gráfica y una tabla; déjame cambiar de sucursal");
+  await prompt.press("Enter");
+  const view = page.locator("#view");
+  const branch = view.getByRole("combobox", { name: "Sucursal", exact: true });
+  const tableRows = view.locator("tbody tr");
+  const bars = view.locator("figure li");
+
+  async function expectTotals(labels: string[], amounts: string[]) {
+    await expect(bars.locator("span:first-child")).toHaveText(labels);
+    await expect(bars.locator(".unfol-number")).toHaveText(amounts.map(value => `${value} MXN`));
+    await expect(tableRows.locator("td:first-child")).toHaveText(labels);
+    await expect(tableRows.locator("td:last-child")).toHaveText(amounts);
+  }
+
+  await expect(branch).toHaveValue("Norte");
+  await expectTotals(["Mesa", "Silla", "Lámpara", "Repisa", "Banco"], ["2900", "1800", "1500", "850", "750"]);
+  await branch.focus();
+  await expect(branch).toBeFocused();
+  await branch.selectOption("Centro");
+  await expect(branch).toHaveValue("Centro");
+  await expectTotals(["Lámpara", "Silla", "Mesa", "Banco", "Espejo"], ["2800", "2100", "1400", "1300", "1000"]);
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]).toContain("One sale line");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  await page.setViewportSize({ width: 1280, height: 900 });
+
+  await prompt.fill("ahora por mes");
+  await prompt.press("Enter");
+  await expect(page.locator("#revision")).toHaveText("Revision 1");
+  await expect(branch).toHaveValue("Centro");
+  await expectTotals(["2026-10", "2026-11"], ["4200", "5100"]);
+  await expect(page.locator("#binding-list")).toContainText("data.monthly ← sales");
+  expect(prompts).toHaveLength(2);
+
+  await prompt.fill("Suma el producto y deja solo la tabla");
+  await prompt.press("Enter");
+  await expect(page.getByRole("alert")).toContainText('queries[0].measures[0].field: sum requires a numeric field, received "product"');
+  await expect(page.locator("#revision")).toHaveText("Revision 1");
+  await expectTotals(["2026-10", "2026-11"], ["4200", "5100"]);
+
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(page.locator("#revision")).toHaveText("Revision 2");
+  await expect(branch).toHaveValue("Centro");
+  await expectTotals(["Lámpara", "Silla", "Mesa", "Banco", "Espejo"], ["2800", "2100", "1400", "1300", "1000"]);
+  expect(prompts).toHaveLength(3);
+});
+
 test("moves a draft between sections by prompt and mouse and undoes edits", async ({ page }) => {
   const metric = { op: "add", parentId: "analysis", node: { id: "metric", type: "Metric", props: { label: "Total", unit: "MXN" }, bind: { value: "data.sales.total" } } };
   const prompts = await modelReplies(page, salesView,

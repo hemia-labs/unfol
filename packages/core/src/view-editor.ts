@@ -4,9 +4,15 @@ type Placement = { parentId: string; beforeId?: string };
 export type ViewChange =
   | ({ op: "move"; id: string } & Placement)
   | ({ op: "add"; node: UINode } & Placement)
+  | { op: "remove"; id: string }
   | { op: "replace"; id: string; node: UINode };
 
-export type ViewEdit = { baseRevision: number; operations: readonly ViewChange[] };
+export type ViewEdit = {
+  baseRevision: number;
+  operations: readonly ViewChange[];
+  queries?: UISpec["queries"];
+  state?: UISpec["state"];
+};
 export type EditDiagnostic = {
   code: "STALE_REVISION" | "INVALID_EDIT" | "REJECTED_SPEC";
   message: string;
@@ -48,7 +54,7 @@ function readSpec(input: unknown) {
 }
 
 function changeSpec(spec: UISpec, nodes: Map<string, Location>, change: ViewChange) {
-  if (!change || !["move", "add", "replace"].includes(change.op)) throw new Error("Unknown edit operation.");
+  if (!change || !["move", "add", "replace", "remove"].includes(change.op)) throw new Error("Unknown edit operation.");
   function locate(id: string) {
     const location = nodes.get(id);
     if (!location || location.inRepeat) throw new Error(`Unknown editable block "${id}".`);
@@ -56,6 +62,12 @@ function changeSpec(spec: UISpec, nodes: Map<string, Location>, change: ViewChan
   }
   function newNode(node: unknown) {
     return structuredClone(readSpec({ schemaVersion: "1.2", root: node }).root);
+  }
+  if (change.op === "remove") {
+    const { node, parent } = locate(change.id);
+    if (!parent) throw new Error("The root block cannot be removed.");
+    parent.node.children!.splice(parent.node.children!.indexOf(node), 1);
+    return;
   }
   if (change.op === "replace") {
     const { node, parent } = locate(change.id);
@@ -134,10 +146,12 @@ export function createViewEditor(initial: unknown, commit: (spec: UISpec) => voi
     apply(edit: ViewEdit): EditResult {
       const stale = check(edit?.baseRevision);
       if (stale) return stale;
-      if (!Array.isArray(edit.operations) || !edit.operations.length) {
-        return reject({ code: "INVALID_EDIT", message: "An edit needs at least one operation." });
+      if (!Array.isArray(edit.operations) || (!edit.operations.length && edit.queries === undefined && edit.state === undefined)) {
+        return reject({ code: "INVALID_EDIT", message: "An edit needs an operation, queries, or state." });
       }
       const next = structuredClone(spec);
+      if (edit.queries !== undefined) next.queries = edit.queries;
+      if (edit.state !== undefined) next.state = edit.state;
       let nodes = indexNodes(next.root);
       for (const [operation, change] of edit.operations.entries()) {
         try {
@@ -148,7 +162,7 @@ export function createViewEditor(initial: unknown, commit: (spec: UISpec) => voi
           return reject({ code: "INVALID_EDIT", message: errorMessage(error), operation, nodeId });
         }
       }
-      try { return publish(readSpec(next), false); }
+      try { return publish(structuredClone(readSpec(next)), false); }
       catch (error) { return reject({ code: "INVALID_EDIT", message: errorMessage(error) }); }
     },
     undo(baseRevision: number): EditResult {

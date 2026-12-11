@@ -50,7 +50,10 @@ export function startAgentWorkspace({ catalog, dataCatalog, queries, runtime, co
   function renderInspector() {
     if (!editor) return;
     const spec = editor.spec;
-    const blocks = inspectView(spec, sources);
+    const reads = (spec.queries ?? []).map(query => "collection" in query
+      ? { query: query.collection, output: query.name }
+      : { query: query.query, output: catalog.queries![query.query]!.output });
+    const blocks = inspectView(spec, [...sources, ...reads]);
     if (!selected || !blocks.some(block => block.id === selected)) {
       selected = blocks.find(block => block.links.some(link => link.query))?.id ?? spec.root.id!;
     }
@@ -176,8 +179,7 @@ export function startAgentWorkspace({ catalog, dataCatalog, queries, runtime, co
         if (!checked.ok) throw new Error(checked.message);
         view.updateSpec(checked.spec);
       });
-      const reads = (result.spec.queries ?? []).map(({ query }) => ({ query, output: catalog.queries![query]!.output }));
-      sources = [...(result.sources ?? []), ...reads];
+      sources = result.sources ?? [];
       renderInspector();
       send.textContent = "Send edit";
       prompt.value = "";

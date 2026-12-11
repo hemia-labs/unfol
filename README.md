@@ -160,11 +160,52 @@ Display previews in an inert container and commit the returned result when
 generation finishes successfully. Mount each preview with the spec and data from
 that frame so a later query can supply new bindings.
 
+### Declare a query over a collection
+
+Register collections in `catalog.collections` and share that catalog between the
+Generator and the Runtime. Each collection describes what a row represents.
+Declare scalar fields with their types, units where applicable, and allowed
+operations (`filter`, `group`, `sum`). The collection separately grants
+`count`, `sort` and `limit`.
+
+```json
+{
+  "name": "topProducts",
+  "collection": "sales",
+  "filters": [{ "field": "branch", "op": "eq", "value": { "from": "state.branch" } }],
+  "groupBy": [{ "field": "product", "as": "label" }],
+  "measures": [{ "op": "sum", "field": "amount", "as": "value" }],
+  "orderBy": [{ "field": "value", "direction": "desc" }],
+  "limit": 5
+}
+```
+
+Put this entry in the spec's `queries` array and declare a valid initial
+`state.branch`. Bind the selector to `state.branch` and the chart and table to
+`data.topProducts`. The aliases satisfy the chart's `label` and `value` fields
+and give the table two columns. Both displays use the same result.
+
+Filters combine with AND. Use `eq` or `ne` on any filterable field, or
+`gt`, `gte`, `lt` and `lte` on filterable numbers and strings. Queries
+return one row per group, or one totals row when there are only measures.
+`count` counts matching rows. Sorting uses the projected fields and runs before
+the limit. The runtime publishes progress under `data.topProductsStatus` and
+reruns the query when a bound filter changes.
+
+Pass a collection executor as the second argument to
+`createQueryHost(registeredHandlers, executeCollection)` from `@unfol/core`.
+The executor receives the collection query with literal filter values and an
+abort signal. The playground passes authorized sample rows to
+`executeInMemoryQuery`. An ERP host can send the plan to its backend, which
+validates the plan against the session's collection catalog and applies the
+session's row permissions before aggregating. Existing registered queries
+continue to use `{ "query": "...", "args": { ... } }`.
+
 ### Edit blocks by ID
 
 Use schema 1.2 with a document ID and unique IDs for the blocks you name.
 `prepareViewEdit({ ...request, spec, baseRevision })` prepares a prompt and
-schema for a model to propose `move`, `add` or `replace` operations. Capture
+schema for a model to propose `move`, `add`, `remove` or `replace` operations. Capture
 the revision before contacting the model and submit its batch to the same
 editor used for mouse or keyboard edits.
 
@@ -183,6 +224,10 @@ the ID of the block it replaces. One successful batch
 advances the revision once, as does undo. The commit callback must run
 synchronously and throw if the host rejects the proposed spec. A stale
 batch or rejected commit leaves the accepted revision available.
+An edit can also include the revised `queries` array and `state` declarations.
+The editor commits them with the block operations in one revision. Omit either
+section to keep its current declarations. Compatible live state, including an
+active branch filter, survives the revision.
 Edits address the static view tree. Bind form drafts to Unfol `state`
 to preserve their values when moving an editor across parents.
 

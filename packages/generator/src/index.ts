@@ -160,7 +160,7 @@ function checkSpec(spec: UISpec, { catalog, dataShape, state: restored }: SavedV
 
   if (spec.queries?.length) {
     try {
-      const { fields } = planViewQueries(spec, catalog.queries, state ?? {}, dataShape);
+      const { fields } = planViewQueries(spec, catalog.queries, state ?? {}, dataShape, catalog.collections);
       dataShape = { ...dataShape, ...fields };
     } catch (error) {
       return error instanceof Error ? error.message : "Invalid view queries.";
@@ -365,7 +365,7 @@ export function createGenerator(complete: Complete, options?: GeneratorOptions) 
     let session: ReturnType<typeof createQuerySession> | undefined;
     let context: GenerationContext | undefined;
     try {
-      if (request.catalog.editableViews || request.catalog.queries || request.dataCatalog || options?.onPreview) {
+      if (request.catalog.editableViews || request.catalog.queries || request.catalog.collections || request.dataCatalog || options?.onPreview) {
         session = createQuerySession(request.dataCatalog ?? { queries: {} }, options?.queries ?? {}, request.dataShape);
         context = { ...prepareGeneration(request), runQuery: session.runQuery };
       }

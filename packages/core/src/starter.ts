@@ -11,7 +11,7 @@ const full = { preferredWidth: "full" } as const;
 export const starterContracts = {
   ...layoutContracts,
   Table: {
-    description: "Show records with named columns, in the requested order. Bind rows to host data.",
+    description: "Show records with named columns, in the requested order. Bind rows to host data or a query result.",
     props: { label, columns: choices, rows },
     constraints: [{ fields: "columns", records: "rows" }],
     layout: full,
@@ -30,7 +30,7 @@ export const starterContracts = {
     props: { label, value: { type: "number", required: true }, unit: { type: "string" } },
   },
   Filter: {
-    description: "Choose one option. Bind value to state and wire change to a registered action when the results need refreshing.",
+    description: "Choose one option. Bind value to state. A query reading that state refreshes automatically. For action-driven results, wire change to a registered action.",
     props: { label, options: choices, value: editable },
     events: ["change"],
   },

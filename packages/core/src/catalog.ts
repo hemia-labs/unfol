@@ -1,4 +1,5 @@
 import type { ViewQueryCatalog } from "./queries";
+import type { CollectionCatalog } from "./collection-query";
 import type { UINode } from "./index";
 
 export type CatalogVersion = { version?: string; compatibleVersions?: readonly string[] };
@@ -43,6 +44,7 @@ export type ActionContract = {
 /** The serializable metadata can be shared with every renderer and the Generator. */
 export type Catalog = CatalogVersion & {
   queries?: ViewQueryCatalog;
+  collections?: CollectionCatalog;
   components: Record<string, ComponentContract>;
   actions: Record<string, ActionContract>;
   /** Prepare the model request and require addressable blocks when generating schema 1.2 views. */

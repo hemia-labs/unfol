@@ -13,7 +13,7 @@ export { ActionTracker, type ActionContext, type ActionPolicy, type ActionStatus
 
 export { type ViewQueries, type ViewQueryFactory, replaceField, type Catalog, type CatalogVersion, type ComponentContract, type PropContract } from "@unfol/core";
 
-export type RuntimeCatalog = CatalogVersion & Pick<Catalog, "queries"> & (
+export type RuntimeCatalog = CatalogVersion & Pick<Catalog, "queries" | "collections"> & (
   { components?: never; actions?: never } | Pick<Catalog, "components" | "actions">
 );
 
@@ -97,7 +97,7 @@ export function parseViewSpec(input: unknown, catalog?: RuntimeCatalog): UISpec 
 export function prepareQueries(spec: UISpec, sources: Sources, host: { catalog?: RuntimeCatalog; queries?: ViewQueryFactory }) {
   if (!spec.queries?.length) return;
   if (!host.queries) throw new Error("Register a query host for this view.");
-  return host.queries(spec, host.catalog?.queries, sources.state, sources.data);
+  return host.queries(spec, host.catalog?.queries, sources.state, sources.data, host.catalog?.collections);
 }
 
 export function assertCatalogVersion(spec: UISpec, catalog?: RuntimeCatalog): void {
