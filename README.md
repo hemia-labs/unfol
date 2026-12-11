@@ -580,6 +580,13 @@ pnpm prepare:fevex ../fevex/examples/nest-api/.fevex/unfol
 
 Set `FEVEX_UNFOL_DIR` to the absolute path of that directory when starting `bun run dev:nest` in Fevex with a configured model provider. Run `bun run dev:next` and open the [sales dashboard chat](http://localhost:3000/?agent=sales-dashboard). The demo uses sample monthly sales and stores artifact bytes, message history, and the last loaded month on disk.
 
+In a Fevex checkout with the **Crear vistas** agent, open the
+[data views chat](http://localhost:3000/?agent=data-views) to compose a new view
+over sales, inventory, or support tickets. The chat saves each view as an
+artifact. The session-authorized Nest route runs its queries when you open
+the view or change a filter. For local composition, sign in to Codex CLI and
+set `FEVEX_PROVIDER=codex` and `FEVEX_DEMO_AUTH=1` on the Nest process.
+
 ## Review ERP orders with Fevex and ZUNO
 
 The [ERP review example](apps/playground/erp-review/) lives in Unfol's Vite
