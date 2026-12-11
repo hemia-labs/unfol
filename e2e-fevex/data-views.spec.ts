@@ -73,3 +73,60 @@ test("creates independent Fevex views, queries authorized sample data and reopen
     await expect(card).toHaveCount(0);
   }
 });
+
+test("applies a chat revision to the mounted view and keeps the live branch", async ({ page, request }) => {
+  const agents = await (await request.get(`${api}/agents`)).json() as { name: string }[];
+  test.skip(!agents.some(({ name }) => name === "data-views"), "This Fevex checkout predates the collection demo.");
+  await page.setViewportSize({ width: 390, height: 850 });
+  await page.goto("/?agent=data-views");
+  const input = page.getByRole("textbox", { name: "Prompt" });
+  async function send(prompt: string) {
+    await expect(input).toBeEnabled();
+    await input.fill(prompt);
+    await input.press("Enter");
+  }
+  await page.getByRole("button", { name: cases[0]!.prompt }).click();
+  await input.press("Enter");
+  const card = page.getByRole("region", { name: "Vista de datos" });
+  const filter = card.getByRole("combobox", { name: "Sucursal" });
+  const table = card.getByRole("table");
+  await expect(table.getByRole("cell", { name: "5400", exact: true })).toBeVisible();
+  const initialCard = await card.elementHandle();
+  const firstArtifact = await card.getAttribute("data-artifact-id");
+  await filter.selectOption("Centro");
+  await expect(table.getByRole("cell", { name: "5550", exact: true })).toBeVisible();
+
+  await send("ahora por mes");
+  await expect(card).toHaveCount(1);
+  await expect(card).toHaveAttribute("data-revision", "1");
+  expect(await card.evaluate((element, initial) => element === initial, initialCard)).toBe(true);
+  await expect(filter).toHaveValue("Centro");
+  await expect(card.getByRole("heading", { name: "Ventas por mes", exact: true })).toBeVisible();
+  await expect(table.locator("tbody tr")).toHaveText(["2026-128700", "2026-116600", "2026-104500"]);
+  await expect(card.locator("figure li")).toHaveText(["2026-128700 MXN", "2026-116600 MXN", "2026-104500 MXN"]);
+  const monthlyArtifact = await card.getAttribute("data-artifact-id");
+  expect(monthlyArtifact).not.toBe(firstArtifact);
+
+  await send("Suma los nombres de los productos");
+  await expect(page.getByText(/sum requires a numeric field.*product/)).toBeVisible();
+  await expect(card).toHaveAttribute("data-artifact-id", monthlyArtifact!);
+  await expect(filter).toHaveValue("Centro");
+  await expect(table.getByRole("cell", { name: "8700", exact: true })).toBeVisible();
+
+  await send("ahora por producto");
+  await expect(card).toHaveAttribute("data-revision", "2");
+  await expect(filter).toHaveValue("Centro");
+  await expect(table.getByRole("cell", { name: "5550", exact: true })).toBeVisible();
+  const latest = await card.getAttribute("data-artifact-id");
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.reload();
+  await expect(card).toHaveCount(1);
+  await expect(card).toHaveAttribute("data-artifact-id", latest!);
+  await expect(card.getByRole("heading", { name: "Ventas por producto", exact: true })).toBeVisible();
+
+  await send("Crea una vista independiente de existencias por categoría y almacén");
+  const cards = page.getByRole("region", { name: "Vista de datos" });
+  await expect(cards).toHaveCount(2);
+  await expect(cards.first()).toHaveAttribute("data-artifact-id", latest!);
+  await expect(cards.last().getByRole("combobox", { name: "Almacén" })).toHaveValue("Central");
+});

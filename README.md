@@ -584,7 +584,9 @@ In a Fevex checkout with the **Crear vistas** agent, open the
 [data views chat](http://localhost:3000/?agent=data-views) to compose a new view
 over sales, inventory, or support tickets. The chat saves each view as an
 artifact. The session-authorized Nest route runs its queries when you open
-the view or change a filter. For local composition, sign in to Codex CLI and
+the view or change a filter. Ask for a follow-up such as “ahora por mes” to edit
+the active view. The model proposes a revision and Unfol applies it to the
+same card, preserving compatible live filters. For local composition, sign in to Codex CLI and
 set `FEVEX_PROVIDER=codex` and `FEVEX_DEMO_AUTH=1` on the Nest process.
 
 ## Review ERP orders with Fevex and ZUNO
