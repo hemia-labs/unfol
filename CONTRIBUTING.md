@@ -12,9 +12,23 @@ Search [existing issues](https://github.com/hemia-labs/unfol/issues) before open
 
 1. Follow the [quick start](README.md#quick-start) to install the workspace. Fork the repository and make your changes on a branch.
 2. Keep changes focused. Put schema and validation changes in `packages/core`, browser execution in `packages/runtime`, and host-specific components and actions in `apps/playground`.
-3. Add a regression test when changing observable behavior. Use Vitest for schema and runtime logic and Playwright for browser behavior such as focus, event dispatch, and teardown.
+3. Identify the observable behavior and [choose the test](#choosing-a-test) that would catch it breaking.
 4. Run the [development checks](README.md#development). Include the relevant test results and any compatibility impact in the pull request.
 5. Record user-facing changes under **Unreleased** in the [changelog](CHANGELOG.md).
+
+## Choosing a test
+
+Ask what could break for a user or a host application, then look for a test that would catch that failure.
+
+| Decision | When to use it | Unfol example |
+| --- | --- | --- |
+| Reuse | An existing test exercises the affected path and already asserts the expected result. Run it and cite it in the PR. | After refactoring row reconciliation, run the [keyed collection test](e2e/collections.spec.ts) that checks each draft stays with its record after reordering. |
+| Extend | The same setup and rule cover the change, but an input or an assertion is missing. Add a table row or a focused assertion. | Add a newly reported invalid input to the schema validation cases when it should produce the same diagnostic. |
+| Add | A distinct failure could still reach users while the existing tests pass. Choose the lowest layer that can reproduce it reliably. | If closing an editor loses keyboard focus, cover the interaction in Playwright and assert which control receives focus. |
+
+Use Vitest for schema and runtime logic. Use Playwright when the outcome depends on the browser, such as focus or teardown. For bugs, show the check failing on the affected revision and passing with the fix when reproducible. A temporary probe can help isolate the cause. Keep it as a regression test only if it covers a lasting gap.
+
+For documentation-only changes, check the instructions, commands, and links that changed. Report those checks in the PR.
 
 ## Versioning
 

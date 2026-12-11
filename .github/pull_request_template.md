@@ -1,0 +1,3 @@
+- **Contract** <!-- What changes for users or hosts? Mention compatibility when relevant. -->
+- **Test coverage** <!-- Which failure does the reused, extended, or new test catch? For docs, name the instructions you checked. -->
+- **Verification** <!-- List commands and results for the PR commit. Identify relevant skipped or pending checks. -->
