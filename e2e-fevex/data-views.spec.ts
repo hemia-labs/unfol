@@ -19,7 +19,7 @@ const cases = [
   },
 ];
 
-test("creates independent Fevex views, queries authorized sample data and reopens an artifact", async ({ page, request }) => {
+test("creates independent Fevex views, queries authorized sample data and reopens an artifact", { tag: "@create-data-view" }, async ({ page, request }) => {
   const agents = await (await request.get(`${api}/agents`)).json() as { name: string }[];
   test.skip(!agents.some(({ name }) => name === "data-views"), "This Fevex checkout predates the collection demo.");
   const modelCalls = async () => (await (await request.get(`${api}/unfol/test`)).json()).dataViewModelCalls as number;
@@ -74,7 +74,7 @@ test("creates independent Fevex views, queries authorized sample data and reopen
   }
 });
 
-test("applies a chat revision to the mounted view and keeps the live branch", async ({ page, request }) => {
+test("applies a chat revision to the mounted view and keeps the live branch", { tag: "@edit-data-view" }, async ({ page, request }) => {
   const agents = await (await request.get(`${api}/agents`)).json() as { name: string }[];
   test.skip(!agents.some(({ name }) => name === "data-views"), "This Fevex checkout predates the collection demo.");
   await page.setViewportSize({ width: 390, height: 850 });

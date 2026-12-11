@@ -57,7 +57,7 @@ jobs:
         with:
           repository: hemia-labs/fevex
           # Update this commit when the demo contract changes.
-          ref: 375bf358fe10cd2eef1cfe6f089268ef2b977c6e
+          ref: e06d2dc003abf12f8cc129969c05d57fc5fd3d3f
           path: fevex
           persist-credentials: false
       - uses: actions/setup-node@v6
@@ -76,6 +76,6 @@ jobs:
         working-directory: fevex
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm test:e2e:fevex
+      - run: pnpm test:e2e:fevex --reporter=list,./e2e-fevex/required-flows-reporter.ts
         env:
           FEVEX_REPO: ${{ github.workspace }}/fevex
