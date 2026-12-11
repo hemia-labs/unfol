@@ -14,6 +14,7 @@ process.env.UNFOL_E2E_PLAYGROUND = playground;
 process.env.UNFOL_E2E_API = api;
 
 export default defineConfig({
+  forbidOnly: !!process.env.CI,
   testDir: "./e2e-fevex",
   outputDir: "./test-results/fevex",
   reporter: "list",
