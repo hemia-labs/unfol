@@ -1,6 +1,72 @@
 import { describe, expect, it, vi } from "vitest";
+import { layoutContracts } from "@unfol/core";
 import type { Catalog, SpecMigration, UISpec } from "@unfol/core";
-import { createGenerator, openSavedTool, validateSavedView, type GenerateRequest } from "./index";
+import { createGenerator, openSavedTool, validateSavedView, type GenerateRequest, type LayoutDiagnostic } from "./index";
+
+it("validates a local state action against the current scope and event", () => {
+  const catalog: Catalog = { components: { Button: { events: ["press"] } }, actions: {} };
+  const makeSpec = (path = "state.detail.open", value: string | boolean = true): UISpec => ({
+    schemaVersion: "1.2", state: { detail: { open: false } }, root: {
+      type: "Button", on: { press: { action: "state.set", setState: { path, value } } },
+    },
+  });
+  const validate = (input: UISpec) => validateSavedView(input, { catalog, dataShape: {} });
+  expect(validate(makeSpec())).toMatchObject({ ok: true });
+  for (const path of ["data.detail.open", "state.absent", "item.detail.open"]) {
+    expect(validate(makeSpec(path))).toMatchObject({ ok: false, message: expect.stringContaining("setState") });
+  }
+  expect(validate(makeSpec("state.detail.open", "true"))).toMatchObject({ ok: false });
+  expect(validateSavedView(makeSpec(), { dataShape: {}, catalog: {
+    ...catalog, components: { Button: { events: ["press"], eventActions: { press: [] } } },
+  } })).toMatchObject({ ok: false });
+});
+
+it("validates structured column keys and constrains repeated child types", () => {
+  const catalog: Catalog = { actions: {}, components: {
+    Table: {
+      acceptsChildren: true, childTypes: ["TableRow"],
+      requiredSources: [["prop.columns"], ["prop.rows", "children", "repeat"]],
+      constraints: [{ fields: "columns", records: "rows", fieldKey: "field" }],
+      props: {
+        columns: { type: "array", minItems: 1, items: { type: "object",
+          properties: { field: { type: "string" }, label: { type: "string" } },
+          optionalProperties: { align: { type: "string", values: ["start", "end"] } },
+        } },
+        rows: { type: "array", items: { type: "object" } },
+      },
+    },
+    TableRow: {}, Button: {},
+  } };
+  const options = { catalog, dataShape: {
+    inventory: { type: "array", items: { type: "object", properties: { sku: { type: "string" } } } },
+  } } as const;
+  const validate = (root: UISpec["root"]) => validateSavedView({ schemaVersion: "1.2", root }, options);
+  const table: UISpec["root"] = { type: "Table",
+    props: { columns: [{ field: "sku", label: "SKU" }] },
+    bind: { rows: "data.inventory" },
+  };
+  expect(validate(table)).toMatchObject({ ok: true });
+  expect(validate({ type: "Table" })).toMatchObject({
+    ok: false, message: expect.stringContaining("provide prop.columns"),
+  });
+  expect(validate({ ...table, bind: undefined, children: [] })).toMatchObject({
+    ok: false, message: expect.stringContaining("provide prop.rows or children or repeat"),
+  });
+  expect(validate({ ...table, props: { columns: [] } })).toMatchObject({
+    ok: false, message: expect.stringContaining("invalid property"),
+  });
+  expect(validate({ ...table, props: { columns: [{ field: "missing", label: "SKU" }] } })).toMatchObject({
+    ok: false, message: expect.stringContaining("must exist in the bound rows"),
+  });
+  expect(validate({ ...table, props: { columns: [{ field: "sku", label: "SKU", align: true }] } })).toMatchObject({
+    ok: false, message: expect.stringContaining("invalid property"),
+  });
+  const repeat = { from: "data.inventory", key: "sku", template: { type: "TableRow" } };
+  expect(validate({ ...table, bind: undefined, repeat })).toMatchObject({ ok: true });
+  expect(validate({ ...table, bind: undefined, repeat: { ...repeat, template: { type: "Button" } } })).toMatchObject({
+    ok: false, message: expect.stringContaining("Table rejects Button"),
+  });
+});
 
 const request: GenerateRequest = {
   prompt: "Search orders by number and show their status",
@@ -42,6 +108,54 @@ describe("generate", () => {
     const model = vi.fn().mockResolvedValue(JSON.stringify(spec));
     expect(await createGenerator(model)(request)).toEqual({ ok: true, spec });
     expect(model).toHaveBeenCalledExactlyOnceWith(request);
+  });
+
+  it("requires a non-blank section title from literals, state and declared data", () => {
+    const context = { catalog: { components: layoutContracts, actions: {} }, dataShape: { name: { type: "string" } } } as const;
+    const section: UISpec = { schemaVersion: "1.2", root: { type: "Section", props: { title: " \t" } } };
+    expect(validateSavedView(section, context)).toMatchObject({ ok: false, message: expect.stringContaining("root.props.title") });
+
+    section.state = { name: "" };
+    section.root = { type: "Section", bind: { title: "state.name" } };
+    expect(validateSavedView(section, context)).toMatchObject({ ok: false, message: expect.stringContaining("root.bind.title") });
+
+    section.root.bind!.title = "data.name";
+    expect(validateSavedView(section, context)).toMatchObject({ ok: false, message: expect.stringContaining("root.bind.title") });
+    expect(validateSavedView(section, {
+      ...context, dataShape: { name: { type: "string", nonBlank: true } },
+    })).toMatchObject({ ok: true });
+  });
+
+  const overflow: LayoutDiagnostic = {
+    code: "HORIZONTAL_OVERFLOW", nodeId: "comparison", containerWidth: 300, actualWidth: 300, requiredWidth: 480,
+  };
+
+  it("returns the remaining layout diagnostics after one repair attempt", async () => {
+    const model = vi.fn().mockResolvedValue(spec);
+    const inspectLayout = vi.fn().mockResolvedValue([overflow]);
+    await expect(createGenerator(model, { inspectLayout })(request)).resolves.toMatchObject({
+      ok: false, code: "LAYOUT_ERROR", diagnostics: [overflow],
+    });
+    expect(model).toHaveBeenCalledTimes(2);
+    expect(model).toHaveBeenNthCalledWith(1, request);
+    expect(model).toHaveBeenNthCalledWith(2, request, { spec, diagnostics: [overflow] });
+    expect(inspectLayout).toHaveBeenCalledTimes(2);
+  });
+
+  it("validates the repair before previewing it", async () => {
+    const model = vi.fn().mockResolvedValueOnce(spec).mockResolvedValueOnce({ ...spec, root: { type: "Unregistered" } });
+    const inspectLayout = vi.fn().mockReturnValue([overflow]);
+    await expect(createGenerator(model, { inspectLayout })(request)).resolves.toMatchObject({ ok: false, code: "INVALID_SPEC" });
+    expect(inspectLayout).toHaveBeenCalledExactlyOnceWith(spec);
+  });
+
+  it("reports a failed preview without asking the model to repair the renderer", async () => {
+    const model = vi.fn().mockResolvedValue(spec);
+    const inspectLayout = vi.fn().mockRejectedValue(new Error("Browser closed."));
+    await expect(createGenerator(model, { inspectLayout })(request)).resolves.toEqual({
+      ok: false, code: "LAYOUT_ERROR", message: "Could not inspect the view: Browser closed.",
+    });
+    expect(model).toHaveBeenCalledTimes(1);
   });
 
   it("validates generated views without a host restoration state", async () => {
@@ -403,4 +517,29 @@ describe("openSavedTool", () => {
       attempts: [],
     });
   });
+});
+
+it("checks every patch target and condition branch in its declared scope", () => {
+  const catalog: Catalog = { actions: {}, components: { List: { acceptsChildren: true }, Button: {
+    events: ["press"], props: { disabled: { type: "boolean" } },
+  } } };
+  const spec = (set: Record<string, string | { from: string }>, scope?: "view") => ({
+    schemaVersion: "1.2", state: { selected: { name: "" } }, root: { type: "List", repeat: {
+      from: "data.rows", key: "name", state: { name: "" }, template: { type: "Button",
+        on: { press: { action: "state.patch", patch: { set, scope } } },
+      },
+    } },
+  });
+  const dataShape = { rows: { type: "array", items: { type: "object", properties: { name: { type: "string" } } } } } as const;
+  const check = (input: unknown) => validateSavedView(input, { catalog, dataShape });
+  expect(check(spec({ "state.selected": { from: "item" } }, "view")).ok).toBe(true);
+  expect(check(spec({ "state.name": { from: "item.name" } })).ok).toBe(true);
+  for (const invalid of [
+    spec({}), spec({ "state.selected": { from: "item" } }), spec({ "state.name": { from: "item" } }),
+    spec({ "state.selected.name": { from: "item.unknown" } }, "view"),
+    spec({ "state.selected": { from: "item" }, "state.selected.name": "other" }, "view"),
+  ]) expect(check(invalid).ok).toBe(false);
+  for (const disabled of [{ any: [] }, { all: [{ from: "state.ready", equals: true }, { from: "state.missing", equals: true }] }]) {
+    expect(check({ schemaVersion: "1.2", state: { ready: false }, root: { type: "Button", conditions: { disabled } } }).ok).toBe(false);
+  }
 });

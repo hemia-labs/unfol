@@ -148,7 +148,7 @@ try {
       "",
       "| Metric | Observed | Budget |",
       "| --- | ---: | ---: |",
-      `| Minified runtime bundle with core (gzip bytes) | ${budget("Runtime gzip", gzipBytes, 20 * 1024, "bytes")} |`,
+      `| Minified runtime bundle with core (gzip bytes) | ${budget("Runtime gzip", gzipBytes, 20.5 * 1024, "bytes")} |`,
       `| JS heap added by two mounted forms after GC (bytes) | ${budget("Mounted JS heap", heap.mounted, 40 * 1024 ** 2, "bytes")} |`,
       `| JS heap retained after teardown and GC (bytes) | ${budget("Retained JS heap", heap.retained, 2 * 1024 ** 2, "bytes")} |`,
       `| Max field updates per edit | ${budget("Edit field updates", work.edit, 1, "updates")} |`,

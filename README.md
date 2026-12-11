@@ -23,6 +23,28 @@ The web runtime is an early prototype. It supports nested components, state and 
 
 ## Quick start
 
+### Start an independent app
+
+With Node 24, pnpm 10.33.1 and dependencies installed in this checkout (`pnpm install --frozen-lockfile`), create a project in a new or empty directory:
+
+```sh
+pnpm create:app ../my-unfol-app
+cd ../my-unfol-app
+pnpm dev
+```
+
+From an already empty directory you can also run `node /path/to/unfol/scripts/create-app.mjs .`. Open the printed development URL and edit `view.json`. The browser validates your JSON against the project's catalog and previews it on save. Try typing in the scratchpad and clearing it. The scaffold includes local SDK tarballs, a lockfile and ZUNO components, so the resulting project works independently of this checkout and Fevex.
+
+For a new UI from a real agent, install [Codex CLI](https://developers.openai.com/codex/cli/), run `codex login` and use a second terminal in your new project:
+
+```sh
+pnpm generate "Build a conference signup with a name field, a session selector and a notes area."
+```
+
+Generation replaces `view.json` after validation. Manual and generated views use the same `catalog.mjs` and React renderer. The [starter guide](starters/web/README.md) explains how to extend the catalog or change providers. Run `pnpm build` inside the new project to export a static site.
+
+### Run the SDK playground
+
 Use the Node.js version in [`.nvmrc`](.nvmrc) and pnpm 10.33.1, as pinned in [`package.json`](package.json).
 
 ```bash
@@ -37,6 +59,7 @@ Open the [playground](http://localhost:5183/) to start with Orders.
 | Example | Route | Try it |
 | --- | --- | --- |
 | Orders | `/orders/` | Filter sample orders by status. |
+| Agent workspace | `/agent/` | Generate a sales view, inspect its data sources and edit blocks by ID. |
 | ERP Review with Fevex | `/erp-review/` | Start the [Fevex demo API](#review-erp-orders-with-fevex-and-zuno), review assignments, and save the review as a reusable tool. |
 
 ## Mount a view
@@ -64,11 +87,156 @@ const view = runtime.mount("#app", {
 
 Use `view.unmount()` when the host screen closes. The [interactive search example](apps/playground/src/search-core.ts) shows how an input writes to `state.query`, a button dispatches a host action, and `view.updateData()` updates a table bound to `data.orders`.
 
+### Run queries on open and filter changes
+
+In schema 1.2, declare a registered read in the top-level `queries` array. This fragment runs `searchBooks` on mount, then again whenever `state.term` changes.
+
+```json
+{
+  "state": { "term": "" },
+  "queries": [{ "query": "searchBooks", "args": { "term": { "from": "state.term" } } }]
+}
+```
+
+Register its description, argument shapes, result shape, initial value and output key in `catalog.queries.searchBooks`. Create the host with `createQueryHost({ searchBooks })` from `@unfol/core` and pass it as `queries` to `createUnfol` or `UnfolView`. Each handler receives its arguments and an `AbortSignal` as `(args, { signal })`. The generator and the saved-view validator use the same catalog to check the declaration.
+
+If the output key is `books`, bind rows to `data.books` and conditions to `data.booksStatus`. Each read owns both keys. The runtime publishes the typed initial value during `loading` and on `error`. A successful empty array produces `empty`. Other successful results produce `ready`. A state patch that changes several arguments starts one read. Old responses are ignored even if the handler finishes after cancellation. Reopening the view or accepting a new spec starts fresh reads.
+
+Try the [standalone library example](starters/web/README.md#try-reactive-queries).
+
 ## Generate a view
 
 `createGenerator(complete)` in `@unfol/generator` accepts a model adapter that returns a JSON object or string. Call the returned `generate` function with `prompt`, `schemaVersion: "1.0"`, `catalog`, and `dataShape`. The result contains either a validated `spec` or a diagnostic with `MISSING_CAPABILITY`, `INVALID_SPEC`, or `MODEL_ERROR`. The catalog describes the host's registered components and actions. Current data stays with the host and is supplied when mounting the view or applying a patch.
 
 Set `required: true` on a prop contract in the Generator catalog and the host component registry when a component needs that prop to render. A literal in `props` or a valid entry in `bind` satisfies the requirement. The Generator also checks supplied table columns against literal rows, state rows, or the declared shape of host data.
+
+### Generate from catalogs and registered queries
+
+Sign in to Codex CLI with `codex login`, run `pnpm dev` and open the [Agent workspace](http://localhost:5183/agent/).
+Ask for “Just the total for Norte in MXN” or “Compare the branches in a monthly table with a branch selector”.
+The local playground server sends the request and catalog to Codex. The model chooses the components and declares the sales query in JSON. Unfol validates the proposal and the host supplies the sample totals. Changing a generated filter runs the query locally.
+Describe a follow-up edit to the current view, or choose **start a new view** for another request. Generation requires the local server and its Codex session.
+
+- `createStarterCatalog({ components, actions })` starts with `Section`,
+  `Stack`, `Grid`, `Table`, `BarChart`, `Metric`, `Filter`, `TextField`
+  and `Button`. Supply a contract under the same name to override it.
+  `createStarterComponents()` from `@unfol/runtime/starter` provides native
+  DOM components. A host can register its own implementations for the same
+  contracts, including React components.
+- `prepareGeneration(request)` derives a prompt, a JSON Schema for the view
+  and argument schemas for the registered read queries. Catalog-driven 1.2
+  generation requires a view ID and unique block IDs in the document.
+  Register handlers on the host and send its authorized `dataCatalog` in the
+  generation request.
+  `fields` describes host data and nested fields. Each `queries` entry names
+  its arguments, result shape and distinct top-level `output` key.
+- The adapter receives the prepared request as its third argument with the
+  starter catalog, any catalog with `editableViews: true`, or a
+  `dataCatalog`. Map provider tool calls to
+  `context.runQuery(name, args)`. Unfol checks the arguments and the result,
+  projects object results with declared properties to those fields, and
+  gives the adapter a binding such as `data.sales`. The host handler
+  reads and aggregates the authorized records. Mount the generated spec
+  with the returned `data` merged into the host's existing data. Bindings
+  to declared query outputs become valid after the query succeeds.
+
+```ts
+const generate = createGenerator(async (request, repair, context) => {
+  // The host's adapter maps the prepared prompt, schema and query tools
+  // to its provider and sends registered tool calls to context.runQuery.
+  return model.complete(context ?? prepareGeneration(request), repair);
+}, { queries: { "sales.monthlyByBranch": readMonthlySales } });
+
+const result = await generate({ prompt, schemaVersion: "1.2", catalog, dataShape, dataCatalog });
+if (result.ok) {
+  runtime.mount("#view", result.spec, { data: { ...hostData, ...result.data } });
+}
+```
+
+For progressive generation, return an async iterable of complete, cumulative
+specs from the adapter and pass `onPreview` to `createGenerator`. Each frame
+passes the same validation before the callback receives it with its data.
+Display previews in an inert container and commit the returned result when
+generation finishes successfully. Mount each preview with the spec and data from
+that frame so a later query can supply new bindings.
+
+### Declare a query over a collection
+
+Register collections in `catalog.collections` and share that catalog between the
+Generator and the Runtime. Each collection describes what a row represents.
+Declare scalar fields with their types, units where applicable, and allowed
+operations (`filter`, `group`, `sum`). The collection separately grants
+`count`, `sort` and `limit`.
+
+```json
+{
+  "name": "topProducts",
+  "collection": "sales",
+  "filters": [{ "field": "branch", "op": "eq", "value": { "from": "state.branch" } }],
+  "groupBy": [{ "field": "product", "as": "label" }],
+  "measures": [{ "op": "sum", "field": "amount", "as": "value" }],
+  "orderBy": [{ "field": "value", "direction": "desc" }],
+  "limit": 5
+}
+```
+
+Put this entry in the spec's `queries` array and declare a valid initial
+`state.branch`. Bind the selector to `state.branch` and the chart and table to
+`data.topProducts`. The aliases satisfy the chart's `label` and `value` fields
+and give the table two columns. Both displays use the same result.
+
+Filters combine with AND. Use `eq` or `ne` on any filterable field, or
+`gt`, `gte`, `lt` and `lte` on filterable numbers and strings. Queries
+return one row per group, or one totals row when there are only measures.
+`count` counts matching rows. Sorting uses the projected fields and runs before
+the limit. The runtime publishes progress under `data.topProductsStatus` and
+reruns the query when a bound filter changes.
+
+Pass a collection executor as the second argument to
+`createQueryHost(registeredHandlers, executeCollection)` from `@unfol/core`.
+The executor receives the collection query with literal filter values and an
+abort signal. The playground passes authorized sample rows to
+`executeInMemoryQuery`. An ERP host can send the plan to its backend, which
+validates the plan against the session's collection catalog and applies the
+session's row permissions before aggregating. Existing registered queries
+continue to use `{ "query": "...", "args": { ... } }`.
+
+### Edit blocks by ID
+
+Use schema 1.2 with a document ID and unique IDs for the blocks you name.
+`prepareViewEdit({ ...request, spec, baseRevision })` prepares a prompt and
+schema for a model to propose `move`, `add`, `remove` or `replace` operations. Capture
+the revision before contacting the model and submit its batch to the same
+editor used for mouse or keyboard edits.
+
+```ts
+const editor = createViewEditor(spec, next => view.updateSpec(next));
+const edit = editor.apply({
+  baseRevision: editor.revision,
+  operations: [{ op: "move", id: "note", parentId: "analysis" }],
+});
+if (edit.ok) editor.undo(edit.revision);
+```
+
+Pass `beforeId` on a move or add to insert before a sibling. An omitted
+anchor appends the block. Give each new block an ID. Replacement keeps
+the ID of the block it replaces. One successful batch
+advances the revision once, as does undo. The commit callback must run
+synchronously and throw if the host rejects the proposed spec. A stale
+batch or rejected commit leaves the accepted revision available.
+An edit can also include the revised `queries` array and `state` declarations.
+The editor commits them with the block operations in one revision. Omit either
+section to keep its current declarations. Compatible live state, including an
+active branch filter, survives the revision.
+Edits address the static view tree. Bind form drafts to Unfol `state`
+to preserve their values when moving an editor across parents.
+
+`inspectView(editor.spec, result.sources)` lists each block's binding paths
+and the registered queries that populated them. Read `editor.lastRejection`
+to show a rejected edit's diagnostic. The playground inspector also accepts
+drag-and-drop and keyboard moves into static containers whose catalog contract
+declares `acceptsChildren`, including nested host components. Repeated templates
+can be inspected. Their instances are addressed by record keys at runtime.
 
 ## Render a view with React
 
@@ -86,6 +254,79 @@ their React identity during data updates, including the sample input’s focus.
 
 See the [React search example](apps/playground/src/react-demo.tsx) and
 its [browser tests](e2e/react-adapter.spec.ts).
+
+### Use ZUNO components in React
+
+The optional [`@unfol/zuno` package](packages/zuno) provides matching
+contracts and React implementations for selected ZUNO controls. Choose the
+entries you want and register them alongside your app's own components.
+The [package guide](packages/zuno/README.md) shows the catalog, renderer and
+Tailwind configuration.
+
+### Change local state from an event
+
+With schema 1.2, wire a declared event to `state.set` to assign a string,
+number or boolean to an existing field of the same type. This uses the state
+of the current view or repeated row and needs no host action registration.
+
+```json
+{
+  "press": {
+    "action": "state.set",
+    "setState": { "path": "state.detailOpen", "value": true }
+  }
+}
+```
+
+Declare `detailOpen: false` in the same scope and bind an overlay's `open`
+prop to `state.detailOpen`. The overlay can close by writing its editable
+binding through the runtime. The component contract can restrict the actions
+allowed on an event, including `state.set`.
+
+### Copy a row and update several fields together
+
+In schema 1.2, a `state.patch` event validates and commits a group of assignments together. In this repeated row, pressing the button copies the record and its ID, clears the draft and opens a shared detail panel.
+
+```json
+{
+  "press": {
+    "action": "state.patch",
+    "patch": {
+      "scope": "view",
+      "set": {
+        "state.person": { "from": "item" },
+        "state.selectedId": { "from": "item.id" },
+        "state.note": "",
+        "state.open": true
+      }
+    }
+  }
+}
+```
+
+Declare the destinations in the initial state with their expected types. Each assignment takes a string, number, boolean or a `from` binding. Objects and arrays read through a binding are copied. Every source reads the values from before the interaction, so a batch can swap two values. A missing or incompatible source, an overlapping destination path, or a rejected binding or catalog constraint leaves the previous state intact.
+
+Sources resolve in the event's scope. Inside `repeat`, `item` is the current record, `item.name` is a field on it and `state.note` is that row's draft. Omitting `scope` writes to the same scope. Setting `"scope": "view"` writes all destinations to the top-level state of the mounted view. If the catalog restricts an event with `eventActions`, allow `state.patch` for that event.
+
+A condition on a read-only boolean prop can combine comparisons using nonempty `all` and `any` arrays. Groups can be nested. The following button stays disabled until a record is selected and any required note has been entered.
+
+```json
+{
+  "conditions": {
+    "disabled": {
+      "any": [
+        { "from": "state.selectedId", "equals": "" },
+        { "all": [
+          { "from": "state.person.requiresNote", "equals": true },
+          { "from": "state.note", "equals": "" }
+        ] }
+      ]
+    }
+  }
+}
+```
+
+The standalone starter includes the [complete table and dialog](starters/web/examples/selection/view.json) and [sample host data](starters/web/examples/selection/host.json).
 
 ## Repeat a template over records
 
@@ -281,6 +522,54 @@ component and action in both renderers. Run its
 [conformance tests](e2e/contract.spec.ts) with
 `pnpm test:e2e e2e/contract.spec.ts`.
 
+### Compose views for the available width
+
+Add `layoutContracts` from `@unfol/core` to `catalog.components` and register
+the matching implementations from `createLayoutComponents()` in
+`@unfol/runtime/layout` or `createReactLayoutComponents()` in `@unfol/react/layout`.
+Both factories accept the host's CSS lengths for `gap` and `minItemWidth`.
+Use `Section` with a short, non-blank `title` to group the controls and content for one
+task. It renders a named region with a visible level-two heading and a
+full-width row for each child. Use `Stack` for reading order without a heading
+and `Grid` for compact peers. The browser fits the columns to the container
+while the view keeps its component instances and state.
+
+### Guide the model with the catalog
+
+Pass the serialized catalog to your provider. Include `layoutGuidance` from
+`@unfol/core` in `catalog.composition` when you register the layout components,
+and append the host's own rules where needed. Use a component's `description`
+to explain when to choose it, which data it expects, and which controls or
+actions belong with it. Mark full-width content and describe only the
+variants the host implements. For example, a comparison can declare
+`layout: { preferredWidth: "full", variants: { compact: "Uses tighter spacing in narrow containers." } }`.
+The host can apply the compact variant with CSS container queries.
+Use `nonBlank: true` on string shapes that must contain text. For a data
+binding to such a property, declare the same constraint in `dataShape`.
+
+| User task | Composition | Catalog and data to expose |
+| --- | --- | --- |
+| Compare | Put the controls and a single full-width comparison in one section. | A comparison of shared records and an array of selectable fields. Bind the array to the picker and comparison and use a field constraint where appropriate. |
+| Review exceptions | Give the exception list the main row and show the reason for each entry. | A collection scoped to exceptions, with the reason and only the actions the user is allowed to take. |
+| Edit a record | Group the editable fields and save action under the record's heading. | Editable state bindings and an action that receives the record identity and draft values. |
+
+For generation-time checks, call `createGenerator(complete, { inspectLayout })`.
+In the callback, render the validated
+spec with representative data at your supported container widths, without
+dispatching actions. The browser helper `inspectLayout(container, targets)`
+from `@unfol/runtime/layout` reports overflow at the view boundary or a named
+target, and reports when a target falls below its declared minimum while the
+container has room. Use `allowHorizontalScroll` on intentionally scrollable
+targets. The provider's second argument on repair contains the validated
+`spec` and its `diagnostics`. The Generator validates the new proposal and
+runs the check once more, returning `LAYOUT_ERROR` if diagnostics remain or
+the preview fails. Opening a saved view and resizing the browser use the same
+renderer and do not call the model.
+
+The [responsive layout fixture](apps/playground/tests/responsive-layout.tsx)
+uses the same spec, catalog and selection bindings in DOM and React. Run
+`pnpm test:e2e e2e/responsive-layout.spec.ts` to exercise resizing and repair.
+
 ## Run the Fevex sales dashboard
 
 Use a sibling checkout of `fevex` containing the dashboard integration. Install its Bun workspace dependencies and build its packages following the Fevex setup. Prepare Unfol from this checkout.
@@ -290,6 +579,15 @@ pnpm prepare:fevex ../fevex/examples/nest-api/.fevex/unfol
 ```
 
 Set `FEVEX_UNFOL_DIR` to the absolute path of that directory when starting `bun run dev:nest` in Fevex with a configured model provider. Run `bun run dev:next` and open the [sales dashboard chat](http://localhost:3000/?agent=sales-dashboard). The demo uses sample monthly sales and stores artifact bytes, message history, and the last loaded month on disk.
+
+In a Fevex checkout with the **Crear vistas** agent, open the
+[data views chat](http://localhost:3000/?agent=data-views) to compose a new view
+over sales, inventory, or support tickets. The chat saves each view as an
+artifact. The session-authorized Nest route runs its queries when you open
+the view or change a filter. Ask for a follow-up such as “ahora por mes” to edit
+the active view. The model proposes a revision and Unfol applies it to the
+same card, preserving compatible live filters. For local composition, sign in to Codex CLI and
+set `FEVEX_PROVIDER=codex` and `FEVEX_DEMO_AUTH=1` on the Nest process.
 
 ## Review ERP orders with Fevex and ZUNO
 
@@ -334,6 +632,7 @@ To run the Chromium acceptance suite against the two checkouts, run `pnpm test:e
 | [`packages/runtime`](packages/runtime) | DOM mounting, bindings, action dispatch, data patches, and cleanup. |
 | [`packages/generator`](packages/generator) | Provider-neutral generation and validation against host capabilities. |
 | [`packages/react`](packages/react) | Optional React renderer, component registration, and view state. |
+| [`packages/zuno`](packages/zuno) | Optional ZUNO contracts and React components. |
 | [`apps/playground`](apps/playground) | Vite host and runnable examples. |
 | [`e2e`](e2e) | Playwright acceptance tests in Chromium. |
 | [`e2e-fevex`](e2e-fevex) | Playwright acceptance tests for the Fevex chat integration. |

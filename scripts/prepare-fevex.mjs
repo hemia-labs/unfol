@@ -26,9 +26,21 @@ try {
     `await Promise.all(${JSON.stringify(packages.map((name) => `@unfol/${name}`))}.map(name => import(name)))`], temporary);
 
   mkdirSync(output, { recursive: true });
-  for (const [name, target] of [['runtime', 'browser'], ['generator', 'node']]) {
+  const entries = [
+    ['runtime', 'browser', [
+      'export * from "@unfol/runtime";',
+      'export { createQueryHost } from "@unfol/core";',
+      'export { createStarterCatalog, createStarterComponents } from "@unfol/runtime/starter";',
+    ]],
+    ['generator', 'node', [
+      'export * from "@unfol/generator";',
+      'export { validateSpec, planViewQueries, executeInMemoryQuery } from "@unfol/core";',
+      `export { completeWithCodex } from ${JSON.stringify(join(root, 'starters/web/codex.mjs'))};`,
+    ]],
+  ];
+  for (const [name, target, exports] of entries) {
     const entry = join(temporary, `${name}.mjs`);
-    writeFileSync(entry, `export * from "@unfol/${name}";\n`);
+    writeFileSync(entry, exports.join('\n'));
     run('bun', ['build', '--target', target, '--outfile', join(output, `${name}.mjs`), entry], temporary);
   }
 } finally {

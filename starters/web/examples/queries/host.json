@@ -1,0 +1,15 @@
+{
+  "dataShape": {},
+  "data": {},
+  "queries": {
+    "searchBooks": {
+      "description": "Find books in the local library by title.",
+      "args": { "term": { "type": "string" } },
+      "output": "books",
+      "result": { "type": "array", "items": { "type": "object", "properties": {
+        "id": { "type": "string" }, "title": { "type": "string" }
+      } } },
+      "initial": []
+    }
+  }
+}

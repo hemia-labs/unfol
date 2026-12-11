@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Responsive layout fixture</title>
+    <style>
+      body { font: 1rem system-ui, sans-serif; }
+      main { inline-size: 720px; max-inline-size: 100%; }
+      fieldset, .summary { border: 1px solid #b8bcc5; border-radius: .5rem; padding: .75rem; }
+      fieldset { min-inline-size: 0; margin: 0; }
+      fieldset label { display: inline-block; margin-inline-end: .75rem; }
+      .comparison { container-type: inline-size; }
+      table { inline-size: 100%; table-layout: fixed; border-collapse: collapse; }
+      caption { text-align: start; font-weight: 700; }
+      th, td { padding: .5rem; border-bottom: 1px solid #b8bcc5; overflow-wrap: anywhere; }
+      th { text-align: start; }
+      td { font-variant-numeric: tabular-nums; }
+      @container (max-width: 24rem) {
+        th, td { padding-inline: .25rem; }
+      }
+    </style>
+  </head>
+  <body>
+    <main id="view"></main>
+    <output id="generation" hidden></output>
+    <script type="module" src="./responsive-layout.tsx"></script>
+  </body>
+</html>

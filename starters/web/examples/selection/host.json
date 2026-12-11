@@ -1,0 +1,21 @@
+{
+  "dataShape": {
+    "people": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "nonBlank": true },
+          "name": { "type": "string", "nonBlank": true },
+          "requiresNote": { "type": "boolean" }
+        }
+      }
+    }
+  },
+  "data": {
+    "people": [
+      { "id": "A-17", "name": "Ada", "requiresNote": true },
+      { "id": "B-22", "name": "Lin", "requiresNote": false }
+    ]
+  }
+}
