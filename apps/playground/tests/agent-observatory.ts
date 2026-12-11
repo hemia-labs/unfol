@@ -35,7 +35,7 @@ startAgentWorkspace({
     },
   } },
   queries: { "sky.targets": () => [{ name: "Vega" }], "sky.altitude": () => 62 },
-  suggestEdit: () => undefined,
+  suggestEdit: async () => { throw new Error("Edits unavailable."); },
   async *complete(_request, _repair, context) {
     const targets = await context!.runQuery("sky.targets", {});
     const spec: UISpec = {

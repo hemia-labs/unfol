@@ -1,5 +1,6 @@
-import { createStarterCatalog, type DataCatalog, type QueryHandlers, type ViewChange } from "@unfol/generator";
-import { createUnfol, type UINode, type UISpec } from "@unfol/runtime";
+import { createQueryHost } from "@unfol/core";
+import { createStarterCatalog, type ViewEdit } from "@unfol/generator";
+import { createUnfol } from "@unfol/runtime";
 import { createStarterComponents } from "@unfol/runtime/starter";
 import { startAgentWorkspace } from "./agent";
 
@@ -12,12 +13,13 @@ const sales = [
   { month: "November", branch: "Norte", amount: 2000 },
 ];
 const branches = ["All branches", "Centro", "Norte"];
-const dataCatalog = {
+const catalog = createStarterCatalog({
   queries: {
     "sales.monthlyByBranch": {
       description: "Filter by branch, group sales by month and branch, and calculate totals in MXN.",
-      args: { branch: { type: "string", description: "All branches, Centro or Norte." } },
+      args: { branch: { type: "string", values: branches, description: "Use All branches for the combined total." } },
       output: "sales",
+      initial: { total: 0, monthly: [] },
       result: {
         type: "object",
         properties: {
@@ -38,15 +40,6 @@ const dataCatalog = {
       },
     },
   },
-} satisfies DataCatalog;
-
-const queries: QueryHandlers = {
-  "sales.monthlyByBranch": ({ branch }) => summarizeSales(String(branch)),
-};
-const catalog = createStarterCatalog({
-  actions: {
-    "sales.filter": { description: "Refresh the monthly totals for a branch.", args: { branch: { type: "string" } }, updates: ["sales"] },
-  },
 });
 
 function summarizeSales(branch: string) {
@@ -64,60 +57,31 @@ function summarizeSales(branch: string) {
   return { total, monthly: [...monthly.values()] };
 }
 
-function salesMetric(route = "data.sales"): UINode {
-  return { id: "metric", type: "Metric", props: { label: "Total sales", unit: "MXN" }, bind: { value: `${route}.total` } };
-}
-
-function salesSpec(route: string, complete: boolean): UISpec {
-  const analysis: UINode[] = [
-    {
-      id: "branch", type: "Filter", props: { label: "Branch", options: branches }, bind: { value: "state.branch" },
-      on: { change: { action: "sales.filter", args: { branch: { from: "state.branch" } } } },
-    },
-    { id: "chart", type: "BarChart", props: { label: "Monthly sales by branch", unit: "MXN" }, bind: { rows: `${route}.monthly` } },
-  ];
-  if (complete) analysis.push({
-    id: "table", type: "Table", props: { label: "Monthly sales totals (MXN)", columns: ["month", "branch", "value"] },
-    bind: { rows: `${route}.monthly` },
-  });
-  return {
-    id: "sales-view", schemaVersion: "1.2", state: { note: "", branch: "All branches" },
-    root: {
-      id: "sales-view-root", type: "Stack", children: [
-        { id: "analysis", type: "Section", props: { title: "Sales analysis" }, children: analysis },
-        ...(complete ? [{
-          id: "notes", type: "Section", props: { title: "Review notes" },
-          children: [{ id: "note", type: "TextField", props: { label: "Notes" }, bind: { value: "state.note" } }],
-        }] : []),
-      ],
-    },
-  };
-}
-
-function suggestEdit(text: string): ViewChange | undefined {
-  if (/^move notes? to analysis[.!]?$/i.test(text)) return { op: "move", id: "note", parentId: "analysis" };
-  if (/^move notes? to review notes[.!]?$/i.test(text)) return { op: "move", id: "note", parentId: "notes" };
-  if (/^add (?:a )?metric to analysis[.!]?$/i.test(text)) return { op: "add", parentId: "analysis", beforeId: "chart", node: salesMetric() };
-  const rename = /^rename notes? to (.+)$/i.exec(text)?.[1]?.trim();
-  if (rename) return { op: "replace", id: "note", node: { type: "TextField", props: { label: rename }, bind: { value: "state.note" } } };
-}
-
 const runtime = createUnfol({
   catalog, components: createStarterComponents(),
-  actions: { "sales.filter": ({ branch }, view) => view.updateData({ sales: summarizeSales(String(branch)) }) },
+  queries: createQueryHost({ "sales.monthlyByBranch": ({ branch }) => summarizeSales(String(branch)) }),
 });
 
+async function askModel(contract: { prompt: string; schema: object }) {
+  const response = await fetch("/api/agent/compose", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ prompt: contract.prompt, schema: contract.schema }),
+  });
+  if (!response.headers.get("content-type")?.includes("application/json")) {
+    throw new Error("Start the local playground with pnpm dev to use the agent.");
+  }
+  const output = await response.json();
+  if (!response.ok) throw new Error(output.message ?? "The model request failed.");
+  return output;
+}
+
 startAgentWorkspace({
-  runtime, catalog, dataCatalog, queries, suggestEdit,
-  // A scripted adapter keeps the example usable without provider credentials.
-  async *complete(request, _repair, context) {
-    if (!/sales|ventas/i.test(request.prompt)) {
-      yield { ok: false, code: "MISSING_CAPABILITY", message: "The demo agent has access to monthly sales by branch." };
-      return;
-    }
-    const { binding } = await context!.runQuery("sales.monthlyByBranch", { branch: "All branches" });
-    yield salesSpec(binding, false);
-    await new Promise(resolve => setTimeout(resolve, 500));
-    yield salesSpec(binding, true);
+  runtime, catalog,
+  complete: (_request, _repair, context) => askModel(context!),
+  async suggestEdit(contract): Promise<ViewEdit> {
+    const proposal = await askModel(contract);
+    if (proposal?.ok === false) throw new Error(proposal.message);
+    return proposal;
   },
 });

@@ -23,6 +23,9 @@ importers:
       '@base-ui/react':
         specifier: 1.8.0
         version: 1.8.0(@date-fns/tz@1.5.0)(@types/react@19.3.3)(date-fns@4.4.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
+      '@unfol/core':
+        specifier: workspace:*
+        version: link:../../packages/core
       '@unfol/react':
         specifier: workspace:*
         version: link:../../packages/react

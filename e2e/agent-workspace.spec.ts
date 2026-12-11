@@ -1,10 +1,38 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
-test("shows results progressively, inspects their source, and filters without regenerating", async ({ page }) => {
+const salesView = {
+  id: "sales", schemaVersion: "1.2", state: { branch: "All branches", note: "" },
+  queries: [{ query: "sales.monthlyByBranch", args: { branch: { from: "state.branch" } } }],
+  root: { id: "root", type: "Stack", children: [
+    { id: "analysis", type: "Section", props: { title: "Sales analysis" }, children: [
+      { id: "branch", type: "Filter", props: { label: "Branch", options: ["All branches", "Centro", "Norte"] }, bind: { value: "state.branch" } },
+      { id: "table", type: "Table", props: { label: "Monthly sales totals (MXN)", columns: ["month", "branch", "value"] }, bind: { rows: "data.sales.monthly" } },
+    ] },
+    { id: "notes", type: "Section", props: { title: "Review notes" }, children: [
+      { id: "note", type: "TextField", props: { label: "Notes" }, bind: { value: "state.note" } },
+    ] },
+  ] },
+};
+
+// Replace inference at the HTTP boundary. The catalog, validation, runtime and UI run normally.
+async function modelReplies(page: Page, ...answers: unknown[]) {
+  const prompts: string[] = [];
+  await page.route("**/api/agent/compose", async route => {
+    const { prompt, schema } = route.request().postDataJSON();
+    expect(prompt).toContain("sales.monthlyByBranch");
+    expect(schema.$defs.node).toBeDefined();
+    prompts.push(prompt);
+    expect(answers.length).toBeGreaterThan(0);
+    await route.fulfill({ json: answers.shift() });
+  });
+  return prompts;
+}
+
+test("renders the model proposal, inspects its source and filters without regenerating", async ({ page }) => {
+  const prompts = await modelReplies(page, salesView);
   await page.goto("/agent/");
   await page.getByRole("button", { name: "Generate view" }).click();
-  await expect(page.locator("#preview figcaption")).toHaveText("Monthly sales by branch");
-  await expect(page.locator("#preview table")).toHaveCount(0);
+  await page.getByRole("button", { name: "table · Table" }).click();
   const table = page.getByRole("table", { name: "Monthly sales totals (MXN)" });
   await expect(table.getByRole("row")).toHaveCount(5);
   await expect(table.getByRole("cell", { name: "4200" })).toBeVisible();
@@ -14,9 +42,16 @@ test("shows results progressively, inspects their source, and filters without re
   await expect(table.getByRole("row")).toHaveCount(3);
   await expect(table.getByRole("cell", { name: "Norte" })).toHaveCount(0);
   await expect(page.locator("#revision")).toHaveText("Revision 0");
+  expect(prompts).toHaveLength(1);
+  expect(prompts[0]).toContain("Compare monthly sales by branch");
 });
 
 test("moves a draft between sections by prompt and mouse and undoes edits", async ({ page }) => {
+  const metric = { op: "add", parentId: "analysis", node: { id: "metric", type: "Metric", props: { label: "Total", unit: "MXN" }, bind: { value: "data.sales.total" } } };
+  const prompts = await modelReplies(page, salesView,
+    { baseRevision: 0, operations: [{ op: "move", id: "note", parentId: "analysis" }] },
+    { baseRevision: 3, operations: [{ op: "replace", id: "note", node: { type: "TextField", props: { label: "Follow-up" }, bind: { value: "state.note" } } }] },
+    { baseRevision: 4, operations: [metric] }, { baseRevision: 5, operations: [metric] });
   await page.goto("/agent/");
   await page.getByRole("button", { name: "Generate view" }).click();
   const analysis = page.getByRole("region", { name: "Sales analysis" });
@@ -24,7 +59,7 @@ test("moves a draft between sections by prompt and mouse and undoes edits", asyn
   const prompt = page.getByLabel("Ask the agent");
   const send = page.getByRole("button", { name: "Send edit" });
   await notes.getByLabel("Notes").fill("Check the November shipment");
-  await prompt.fill("Move notes to analysis");
+  await prompt.fill("Pon mi borrador junto a las cifras");
   await send.click();
   await expect(analysis.getByLabel("Notes")).toHaveValue("Check the November shipment");
   await expect(notes.getByLabel("Notes")).toHaveCount(0);
@@ -44,9 +79,13 @@ test("moves a draft between sections by prompt and mouse and undoes edits", asyn
   await expect(page.getByRole("alert")).toContainText('Duplicate block ID "metric"');
   await expect(page.locator("#revision")).toHaveText("Revision 5");
   await expect(analysis.getByText("17600 MXN")).toHaveCount(1);
+  expect(prompts[1]).toContain("Pon mi borrador junto a las cifras");
+  expect(prompts[1]).toContain("Current view:");
+  expect(prompts[2]).toContain("Current revision: 3");
 });
 
 test("recovers from an unsupported prompt and supports keyboard editing on mobile", async ({ page }) => {
+  await modelReplies(page, { ok: false, code: "MISSING_CAPABILITY", message: "The demo agent has access to monthly sales by branch." }, salesView);
   await page.setViewportSize({ width: 375, height: 840 });
   await page.goto("/agent/");
   const prompt = page.getByLabel("Ask the agent");
@@ -54,7 +93,7 @@ test("recovers from an unsupported prompt and supports keyboard editing on mobil
   await prompt.press("Enter");
   await expect(page.getByRole("status")).toHaveText("The demo agent has access to monthly sales by branch.");
   await expect(page.getByText("Generate a view to get started.")).toBeVisible();
-  await prompt.fill("Compara las ventas mensuales por sucursal");
+  await prompt.fill("Compara Centro y Norte por mes");
   await prompt.press("Enter");
   const block = page.getByRole("button", { name: "note · TextField" });
   await block.press("Enter");
@@ -64,6 +103,28 @@ test("recovers from an unsupported prompt and supports keyboard editing on mobil
   await page.getByRole("button", { name: "Move", exact: true }).press("Enter");
   await expect(page.getByRole("region", { name: "Sales analysis" }).getByLabel("Notes")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
+});
+
+test("keeps the last valid view when a model edit uses an unknown data field", async ({ page }) => {
+  const summary = {
+    schemaVersion: "1.2", id: "north", queries: [{ query: "sales.monthlyByBranch", args: { branch: "Norte" } }],
+    root: { type: "Metric", id: "total", props: { label: "Norte", unit: "MXN" }, bind: { value: "data.sales.total" } },
+  };
+  const prompts = await modelReplies(page, summary, {
+    baseRevision: 0, operations: [{ op: "replace", id: "total", node: { ...summary.root, bind: { value: "data.sales.unknown" } } }],
+  });
+  await page.goto("/agent/");
+  const prompt = page.getByLabel("Ask the agent");
+  await prompt.fill("Sólo el total de Norte");
+  await prompt.press("Enter");
+  await expect(page.locator("#view")).toHaveText(/Norte.*8300 MXN/);
+  await expect(page.locator("#view table")).toHaveCount(0);
+  await prompt.fill("Usa el margen");
+  await prompt.press("Enter");
+  await expect(page.getByRole("alert")).toContainText("data.sales.unknown");
+  await expect(page.locator("#revision")).toHaveText("Revision 0");
+  await expect(page.locator("#view")).toContainText("8300 MXN");
+  expect(prompts).toHaveLength(2);
 });
 
 test("uses new query results in previews and host-defined containers for moves", async ({ page }) => {

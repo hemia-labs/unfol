@@ -1,6 +1,6 @@
 import {
-  createGenerator, createViewEditor, inspectView, type Catalog, type DataCatalog, type QueryHandlers,
-  type QuerySource, type ViewChange, type ViewEdit,
+  createGenerator, createViewEditor, inspectView, prepareViewEdit, validateSavedView, type Catalog, type DataCatalog, type QueryHandlers,
+  type QuerySource, type ViewEdit,
 } from "@unfol/generator";
 import type { createUnfol, UINode, View } from "@unfol/runtime";
 
@@ -10,11 +10,11 @@ function staticTree(node: UINode): UINode[] {
 
 type WorkspaceHost = {
   catalog: Catalog;
-  dataCatalog: DataCatalog;
-  queries: QueryHandlers;
+  dataCatalog?: DataCatalog;
+  queries?: QueryHandlers;
   runtime: ReturnType<typeof createUnfol>;
   complete: Parameters<typeof createGenerator>[0];
-  suggestEdit(text: string): ViewChange | undefined;
+  suggestEdit(contract: ReturnType<typeof prepareViewEdit>): Promise<ViewEdit>;
 };
 
 export function startAgentWorkspace({ catalog, dataCatalog, queries, runtime, complete, suggestEdit }: WorkspaceHost) {
@@ -131,7 +131,7 @@ export function startAgentWorkspace({ catalog, dataCatalog, queries, runtime, co
 
   function applyEdit(edit: ViewEdit) {
     const result = editor!.apply(edit);
-    if (result.ok) status.textContent = `View updated · revision ${result.revision}.`;
+    status.textContent = result.ok ? `View updated · revision ${result.revision}.` : "Edit rejected.";
     renderInspector();
   }
 
@@ -148,24 +148,36 @@ export function startAgentWorkspace({ catalog, dataCatalog, queries, runtime, co
   form.addEventListener("submit", async event => {
     event.preventDefault();
     const text = prompt.value.trim();
-    if (editor) {
-      const operation = suggestEdit(text);
-      if (operation) applyEdit({ baseRevision: editor.revision, operations: [operation] });
-      else status.textContent = "Try moving, renaming or adding a block using one of the examples.";
-      return;
-    }
-    if (send.disabled) return;
+    if (send.disabled || !text) return;
     send.disabled = true;
-    status.textContent = "Generating view…";
+    const request = { prompt: text, schemaVersion: "1.2" as const, catalog, dataShape: {}, dataCatalog };
+    status.textContent = editor ? "Preparing edit…" : "Generating view…";
     try {
-      const result = await generate({ prompt: text, schemaVersion: "1.2", catalog, dataShape: {}, dataCatalog });
+      if (editor) {
+        const baseRevision = editor.revision;
+        const contract = prepareViewEdit({ ...request, spec: editor.spec, baseRevision });
+        const edit = await suggestEdit(contract);
+        if (edit?.baseRevision !== baseRevision) throw new Error("The model returned an edit for a different revision.");
+        applyEdit(edit);
+        return;
+      }
+      const result = await generate(request);
       if (!result.ok) {
         status.textContent = result.message;
         return;
       }
       const view = runtime.mount("#view", result.spec, { data: result.data });
-      editor = createViewEditor(result.spec, next => view.updateSpec(next));
-      sources = result.sources ?? [];
+      const dataShape = { ...dataCatalog?.fields };
+      for (const { query, output } of result.sources ?? []) {
+        dataShape[output] = dataCatalog!.queries[query]!.result;
+      }
+      editor = createViewEditor(result.spec, next => {
+        const checked = validateSavedView(next, { catalog, dataShape });
+        if (!checked.ok) throw new Error(checked.message);
+        view.updateSpec(checked.spec);
+      });
+      const reads = (result.spec.queries ?? []).map(({ query }) => ({ query, output: catalog.queries![query]!.output }));
+      sources = [...(result.sources ?? []), ...reads];
       renderInspector();
       send.textContent = "Send edit";
       prompt.value = "";

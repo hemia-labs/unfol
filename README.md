@@ -112,9 +112,10 @@ Set `required: true` on a prop contract in the Generator catalog and the host co
 
 ### Generate from catalogs and registered queries
 
-Open [Agent workspace](http://localhost:5183/agent/) after starting `pnpm dev`.
-The demo uses sample sales and a scripted provider. The same query supplies the
-chart and table, and selecting a branch refreshes them through a host action.
+Sign in to Codex CLI with `codex login`, run `pnpm dev` and open the [Agent workspace](http://localhost:5183/agent/).
+Ask for “Just the total for Norte in MXN” or “Compare the branches in a monthly table with a branch selector”.
+The local playground server sends the request and catalog to Codex. The model chooses the components and declares the sales query in JSON. Unfol validates the proposal and the host supplies the sample totals. Changing a generated filter runs the query locally.
+Describe a follow-up edit to the current view, or choose **start a new view** for another request. Generation requires the local server and its Codex session.
 
 - `createStarterCatalog({ components, actions })` starts with `Section`,
   `Stack`, `Grid`, `Table`, `BarChart`, `Metric`, `Filter`, `TextField`
@@ -157,8 +158,7 @@ specs from the adapter and pass `onPreview` to `createGenerator`. Each frame
 passes the same validation before the callback receives it with its data.
 Display previews in an inert container and commit the returned result when
 generation finishes successfully. Mount each preview with the spec and data from
-that frame so a later query can supply new bindings. The playground renders
-the chart before the table and notes arrive.
+that frame so a later query can supply new bindings.
 
 ### Edit blocks by ID
 

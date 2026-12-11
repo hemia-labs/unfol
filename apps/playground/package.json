@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@base-ui/react": "1.8.0",
+    "@unfol/core": "workspace:*",
     "@unfol/react": "workspace:*",
     "@unfol/runtime": "workspace:*",
     "clsx": "2.1.1",
