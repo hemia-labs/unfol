@@ -1,5 +1,7 @@
 /** Runs inside Chromium. Count component updates as well as elapsed time. */
-export async function benchmarkKeyedForms({ source, samples, warmups }: { source: string; samples: number; warmups: number }) {
+export async function benchmarkKeyedForms({ source, samples, reorderSamples, warmups }: {
+  source: string; samples: number; reorderSamples: number; warmups: number;
+}) {
   const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
   try {
     const { createUnfol } = await import(url) as typeof import("../packages/runtime/src/index.ts");
@@ -61,7 +63,8 @@ export async function benchmarkKeyedForms({ source, samples, warmups }: { source
       if (record) metrics[operation].push(elapsed);
     }
 
-    async function cycle(record: boolean, captureMountedHeap?: () => Promise<void>) {
+    async function cycle(mode: "none" | "all" | "reorder", captureMountedHeap?: () => Promise<void>) {
+      const record = mode === "all";
       receipts.length = 0;
       fieldMounts = 0;
       const mountStart = performance.now();
@@ -86,7 +89,7 @@ export async function benchmarkKeyedForms({ source, samples, warmups }: { source
         if (input.getAttribute("aria-label") !== "changed" || otherInput.getAttribute("aria-label") !== String(target)) {
           throw new Error("Patching one record did not stay in its view.");
         }
-        measure("reorder", () => view.updateData({ rows: reordered }), record);
+        measure("reorder", () => view.updateData({ rows: reordered }), mode !== "none");
         const movedInputs = first.querySelectorAll("input");
         const draft = String(editsPerCycle - 1);
         if (movedInputs[rowsPerView - 1 - target] !== input || movedInputs[0]!.getAttribute("aria-label") !== String(rowsPerView - 1) ||
@@ -114,12 +117,14 @@ export async function benchmarkKeyedForms({ source, samples, warmups }: { source
       }
     }
 
-    for (let i = 0; i < warmups; i++) await cycle(false);
+    for (let i = 0; i < warmups; i++) await cycle("none");
     const before = await heapBytes();
     let mounted = 0;
-    await cycle(false, async () => { mounted = (await heapBytes()) - before; });
-    for (let i = 0; i < samples; i++) await cycle(true);
+    await cycle("none", async () => { mounted = (await heapBytes()) - before; });
+    for (let i = 0; i < samples; i++) await cycle("all");
     const retained = (await heapBytes()) - before;
+    // Keep the heap measurement at the original cycle count.
+    for (let i = samples; i < reorderSamples; i++) await cycle("reorder");
     first.remove();
     second.remove();
     const restore = createUnfol({ components: {

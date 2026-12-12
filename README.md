@@ -377,8 +377,9 @@ For SDK browser tests, GitHub Actions uploads the failed tests' traces in the `p
 ## Runtime benchmark
 
 Run `pnpm exec playwright install chromium` once, then run
-`pnpm benchmark:runtime`. CI uses the same command on Ubuntu 24.04 with
-the Node and Playwright versions pinned in the repository.
+`pnpm benchmark:runtime`. The **Runtime benchmark** job runs in parallel
+with `verify` and **Fevex acceptance**. It uses the same command on Ubuntu
+24.04 with the Node and Playwright versions pinned in the repository.
 
 The benchmark uses the native DOM runtime in headless Chromium:
 
@@ -390,10 +391,15 @@ The benchmark uses the native DOM runtime in headless Chromium:
   isolation, keyed field reuse, the save payload, and cleanup.
 - Mount forms that restore 1,000 or 2,000 top-level or nested draft fields.
 
-The report lists median and p95 synchronous times, maximum field update
-callbacks per keyed operation, and the minified runtime bundle size
-including core and validation dependencies (gzip level 9). Flat update
-samples average 11 calls. Keyed edit samples time each event separately.
+Each scenario runs 5 warmup cycles and 30 measured cycles. Each flat
+update sample averages 11 calls. Each measured keyed cycle contributes
+20 individual draft edits. After measuring retained heap, the benchmark
+runs 70 more keyed cycles and records only list reversal times. This
+brings list reversal to 100 samples with the same 80 ms p95 limit.
+
+The report lists sample counts, median and p95 synchronous times,
+maximum field update callbacks per keyed operation, and the minified
+runtime bundle size including core and validation dependencies (gzip level 9).
 Browser startup, paint, and the assertions are outside the timed work.
 
 The memory rows report V8 JavaScript heap deltas after forced garbage
