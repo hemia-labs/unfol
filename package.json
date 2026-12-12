@@ -11,6 +11,7 @@
   "scripts": {
     "dev": "pnpm --filter @unfol/playground dev",
     "build": "pnpm -r --if-present build",
+    "check:core-deps": "node scripts/check-core-deps.mjs",
     "typecheck": "tsc && pnpm -r --if-present typecheck",
     "test": "pnpm -r --if-present test",
     "test:e2e": "playwright test",
