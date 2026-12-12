@@ -22,6 +22,7 @@ jobs:
         with:
           cache: true
       - run: pnpm install --frozen-lockfile
+      - run: pnpm check:core-deps
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build

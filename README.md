@@ -357,12 +357,15 @@ UI specs accept JSON literals with finite numbers and plain objects. They allow 
 ## Development
 
 ```bash
+pnpm check:core-deps
 pnpm typecheck
 pnpm test
 pnpm build
 pnpm exec playwright install chromium
 pnpm test:e2e
 ```
+
+`@unfol/core` must work independently of React, Fevex, and the playground. After installing dependencies, run `pnpm check:core-deps` to check the core manifest, its installed production dependency tree, and source imports. CI runs the same check and reports the offending file or dependency chain.
 
 Playwright opens the composition, order search, independent views, React, and keyed collection fixtures directly. Their tests live in [`e2e/`](e2e/).
 
