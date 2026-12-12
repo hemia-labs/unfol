@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { availableParallelism, cpus, tmpdir } from "node:os";
-import { join } from "node:path";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { availableParallelism, cpus, tmpdir, totalmem } from "node:os";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { chromium } from "@playwright/test";
@@ -17,17 +17,7 @@ const samples = 30;
 const reorderSamples = 100;
 const updatesPerSample = 11;
 const root = fileURLToPath(new URL("../", import.meta.url));
-const output = mkdtempSync(join(tmpdir(), "unfol-runtime-benchmark-"));
-
-const violations: string[] = [];
-
-function budget(label: string, value: number, limit: number, unit: string) {
-  const format = (amount: number) => unit === "ms" ? amount.toFixed(3) : String(amount);
-  if (!Number.isFinite(value) || value > limit) {
-    violations.push(`${label}: ${format(value)} ${unit} exceeds ${limit} ${unit}`);
-  }
-  return `${format(value)} | ${limit}`;
-}
+const results = join(root, "benchmark-results");
 
 function timing(label: string, values: number[], limit: number, expected = samples) {
   if (values.length !== expected) throw new Error(`${label} expected ${expected} samples, got ${values.length}.`);
@@ -35,22 +25,37 @@ function timing(label: string, values: number[], limit: number, expected = sampl
   const middle = Math.floor(sorted.length / 2);
   const median = sorted.length % 2 === 0 ? (sorted[middle - 1]! + sorted[middle]!) / 2 : sorted[middle]!;
   const p95 = sorted[Math.ceil(sorted.length * 0.95) - 1]!;
-  return `| ${label} | ${values.length} | ${median.toFixed(3)} | ${budget(label, p95, limit, "ms")} |`;
+  return {
+    label, samplesMs: values, medianMs: median, p95Ms: p95, budgetMs: limit,
+    overBudget: values.filter(value => value > limit).length,
+  };
 }
 
-try {
-  execFileSync("pnpm", [
-    "--filter", "@unfol/runtime", "exec", "tsdown", "src/index.ts",
-    "--platform", "browser", "--format", "esm", "--minify", "--no-dts",
-    "--deps.always-bundle", "@unfol/core", "--out-dir", output,
-  ], { cwd: root, stdio: "inherit" });
-  const bundle = readFileSync(join(output, "index.js"));
+function buildRuntime(directory: string) {
+  const output = mkdtempSync(join(tmpdir(), "unfol-runtime-benchmark-"));
+  try {
+    execFileSync("pnpm", [
+      "--filter", "@unfol/runtime", "exec", "tsdown", "src/index.ts",
+      "--platform", "browser", "--format", "esm", "--minify", "--no-dts",
+      "--deps.always-bundle", "@unfol/core", "--out-dir", output,
+    ], { cwd: directory, stdio: "inherit" });
+    return readFileSync(join(output, "index.js"));
+  } finally {
+    rmSync(output, { recursive: true, force: true });
+  }
+}
+
+async function benchmark(directory: string, name: "candidate" | "main") {
+  const commit = existsSync(join(directory, ".git"))
+    ? execFileSync("git", ["rev-parse", "HEAD"], { cwd: directory, encoding: "utf8" }).trim()
+    : null;
+  const bundle = buildRuntime(directory);
   const gzipBytes = gzipSync(bundle, { level: 9 }).length;
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
     await page.setContent("<main></main>");
-    const rows: string[] = [];
+    const timings: ReturnType<typeof timing>[] = [];
 
     for (const limits of flatBudgets) {
       const { nodes } = limits;
@@ -113,7 +118,7 @@ try {
           URL.revokeObjectURL(moduleUrl);
         }
       }, { source: bundle.toString("utf8"), nodes, warmups, samples, updatesPerSample });
-      rows.push(
+      timings.push(
         timing(`Mount ${nodes} flat nodes`, result.mount, limits.mount),
         timing(`Update ${nodes} flat nodes`, result.update, limits.update),
       );
@@ -126,46 +131,96 @@ try {
     }
     await page.exposeFunction("benchmarkHeapBytes", heapBytes);
     const forms = await page.evaluate(benchmarkKeyedForms, { source: bundle.toString("utf8"), warmups, samples, reorderSamples });
-    const { metrics, work, heap } = forms;
-    const report = [
-      "### Unfol runtime benchmark",
-      "",
-      `Chromium ${browser.version()}, Node ${process.version}, ${process.platform}/${process.arch}, ${cpus()[0]?.model ?? "unknown CPU"} (${availableParallelism()} available CPUs).`,
-      `Each scenario runs ${warmups} warmup cycles and ${samples} measured cycles. Only list reversal collects ${reorderSamples - samples} additional samples.`,
-      `Flat updates average ${updatesPerSample} calls. Each measured keyed cycle contributes ${forms.editsPerCycle} individual draft edits.`,
-      "",
-      `Each keyed cycle mounts two independent ${forms.rowsPerView}-row forms, edits and patches one row, reorders the list, saves the moved row, and unmounts both views.`,
-      "",
-      "| Operation | Samples | Median (ms) | p95 (ms) | p95 budget (ms) |",
-      "| --- | ---: | ---: | ---: | ---: |",
-      ...rows,
-      timing("Mount two keyed forms", metrics.mount, 200),
-      timing("Edit one draft", metrics.edit, 4, samples * forms.editsPerCycle),
-      timing("Patch one record", metrics.patch, 16),
-      timing("Reverse the keyed list", metrics.reorder, 80, reorderSamples),
-      timing("Save the edited row", metrics.save, 4),
-      timing("Unmount two keyed forms", metrics.unmount, 60),
+    const { metrics: keyed, work, heap } = forms;
+    timings.push(
+      timing("Mount two keyed forms", keyed.mount, 200),
+      timing("Edit one draft", keyed.edit, 4, samples * forms.editsPerCycle),
+      timing("Patch one record", keyed.patch, 16),
+      timing("Reverse the keyed list", keyed.reorder, 80, reorderSamples),
+      timing("Save the edited row", keyed.save, 4),
+      timing("Unmount two keyed forms", keyed.unmount, 60),
       ...forms.mountDrafts.map(({ count, nested, times }) =>
         timing(`Mount and restore ${count} ${nested ? "nested" : "top-level"} fields`, times, count === 1_000 ? 60 : 120)),
-      "",
-      "| Metric | Observed | Budget |",
-      "| --- | ---: | ---: |",
-      `| Minified runtime bundle with core (gzip bytes) | ${budget("Runtime gzip", gzipBytes, 20 * 1024, "bytes")} |`,
-      `| JS heap added by two mounted forms after GC (bytes) | ${budget("Mounted JS heap", heap.mounted, 40 * 1024 ** 2, "bytes")} |`,
-      `| JS heap retained after teardown and GC (bytes) | ${budget("Retained JS heap", heap.retained, 2 * 1024 ** 2, "bytes")} |`,
-      `| Max field updates per edit | ${budget("Edit field updates", work.edit, 1, "updates")} |`,
-      `| Max field updates per patch | ${budget("Patch field updates", work.patch, 1, "updates")} |`,
-      `| Max field updates per reorder | ${budget("Reorder field updates", work.reorder, 0, "updates")} |`,
-      `| Max field updates per save | ${budget("Save field updates", work.save, 0, "updates")} |`,
-      "",
-      ...(violations.length ? ["**Runtime budgets exceeded**", ...violations.map(message => `- ${message}`), ""] : []),
-    ].join("\n");
-    console.log(report);
-    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, report + "\n");
-    if (violations.length) throw new Error(`Runtime budgets exceeded:\n${violations.join("\n")}`);
+    );
+    const metrics = [
+      { label: "Minified runtime bundle with core (gzip bytes)", value: gzipBytes, budget: 20 * 1024 },
+      { label: "JS heap added by two mounted forms after GC (bytes)", value: heap.mounted, budget: 40 * 1024 ** 2 },
+      { label: "JS heap retained after teardown and GC (bytes)", value: heap.retained, budget: 2 * 1024 ** 2 },
+      { label: "Max field updates per edit", value: work.edit, budget: 1 },
+      { label: "Max field updates per patch", value: work.patch, budget: 1 },
+      { label: "Max field updates per reorder", value: work.reorder, budget: 0 },
+      { label: "Max field updates per save", value: work.save, budget: 0 },
+    ];
+    const violations: string[] = [];
+    for (const { label, p95Ms, budgetMs } of timings) {
+      if (!Number.isFinite(p95Ms) || p95Ms > budgetMs) {
+        violations.push(`${label}: ${p95Ms.toFixed(3)} ms exceeds ${budgetMs} ms`);
+      }
+    }
+    for (const { label, value, budget } of metrics) {
+      if (!Number.isFinite(value) || value > budget) violations.push(`${label}: ${value} exceeds ${budget}`);
+    }
+    const result = {
+      commit,
+      environment: {
+        chromium: browser.version(), node: process.version, platform: process.platform, arch: process.arch,
+        cpu: cpus()[0]?.model, availableCPUs: availableParallelism(), memoryBytes: totalmem(),
+      },
+      settings: {
+        warmups, samples, reorderSamples, updatesPerSample,
+        rowsPerView: forms.rowsPerView, editsPerCycle: forms.editsPerCycle,
+      },
+      timings, metrics, violations,
+    };
+    writeFileSync(join(results, `${name}.json`), JSON.stringify(result, null, 2) + "\n");
+    return result;
   } finally {
     await browser.close();
   }
-} finally {
-  rmSync(output, { recursive: true, force: true });
 }
+
+mkdirSync(results, { recursive: true });
+for (const file of ["candidate.json", "main.json"]) rmSync(join(results, file), { force: true });
+const candidate = await benchmark(root, "candidate");
+const main = process.env.BENCHMARK_MAIN
+  ? await benchmark(resolve(root, process.env.BENCHMARK_MAIN), "main")
+  : undefined;
+const { environment: env, settings, violations } = candidate;
+const report = [
+  "### Unfol runtime benchmark",
+  "",
+  `Chromium ${env.chromium}, Node ${env.node}, ${env.platform}/${env.arch}, ${env.cpu ?? "unknown CPU"} (${env.availableCPUs} available CPUs).`,
+  `Each scenario runs ${warmups} warmup cycles and ${samples} measured cycles. Only list reversal collects ${reorderSamples - samples} additional samples.`,
+  `Flat updates average ${updatesPerSample} calls. Each measured keyed cycle contributes ${settings.editsPerCycle} individual draft edits.`,
+  "",
+  `Each keyed cycle mounts two independent ${settings.rowsPerView}-row forms, edits and patches one row, reorders the list, saves the moved row, and unmounts both views.`,
+  "",
+  ...(main ? [
+    `Candidate \`${candidate.commit}\` compared with main \`${main.commit}\`.`,
+    "Deltas subtract main from the candidate. CI enforces the candidate's absolute budgets.",
+    "",
+  ] : []),
+  "| Operation | Samples | Median (ms) | p95 (ms) | p95 budget (ms) | Over budget |" + (main ? " Main p95 (ms) | Δ p95 (ms) |" : ""),
+  "| --- | ---: | ---: | ---: | ---: | ---: |" + (main ? " ---: | ---: |" : ""),
+  ...candidate.timings.map(({ label, samplesMs, medianMs, p95Ms, budgetMs, overBudget }, i) => {
+    const row = `| ${label} | ${samplesMs.length} | ${medianMs.toFixed(3)} | ${p95Ms.toFixed(3)} | ${budgetMs} | ${overBudget} |`;
+    if (!main) return row;
+    const base = main.timings[i]!.p95Ms;
+    return `${row} ${base.toFixed(3)} | ${(p95Ms - base).toFixed(3)} |`;
+  }),
+  "",
+  "| Metric | Observed | Budget |" + (main ? " Main | Δ |" : ""),
+  "| --- | ---: | ---: |" + (main ? " ---: | ---: |" : ""),
+  ...candidate.metrics.map(({ label, value, budget }, i) => {
+    const row = `| ${label} | ${value} | ${budget} |`;
+    if (!main) return row;
+    const base = main.metrics[i]!.value;
+    return `${row} ${base} | ${value - base} |`;
+  }),
+  "",
+  ...(main?.violations.length ? ["**Main exceeded these budgets**", ...main.violations.map(message => `- ${message}`), ""] : []),
+  ...(violations.length ? ["**Runtime budgets exceeded**", ...violations.map(message => `- ${message}`), ""] : []),
+].join("\n");
+console.log(report);
+if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, report + "\n");
+if (violations.length) throw new Error(`Runtime budgets exceeded:\n${violations.join("\n")}`);
