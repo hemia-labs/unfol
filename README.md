@@ -409,11 +409,31 @@ mount and unmount cycles. These deltas describe JavaScript heap on this
 workload. Browser process memory and native DOM allocations are outside
 this measurement.
 
-The GitHub Actions job summary shows each observation and its budget.
-The command exits nonzero when a metric exceeds its budget or a
-functional check fails. The timing and heap budgets include headroom
-for runner variance. Use the recorded Chromium, CPU, and OS to compare
-runs.
+### Compare a pull request with main
+
+On pull requests the job checks out the PR head and `main` in separate
+directories and installs each revision's locked dependencies. It runs
+the candidate first and then `main`, once each on the same runner. Both
+use the candidate's benchmark code and a fresh instance of the same
+Chromium version. Pushes to `main` measure the pushed commit once.
+
+The job summary shows the candidate's absolute budgets and the difference
+between the candidate and `main` for each p95, bundle size, heap measurement
+and field update count. A positive difference means the candidate took
+longer or used more resources. Exceeding a candidate budget fails the job
+even when `main` is slower. A budget overrun on `main` is diagnostic.
+A build or functional failure on either revision fails the comparison.
+
+Download the **runtime-benchmark** artifact for `candidate.json` and, on
+pull requests, `main.json`. Each file includes the commit, environment,
+sampling settings, timings in measurement order (`samplesMs`), medians,
+p95s, counts above budget, other metrics and violations. Completed runs
+are saved even when a budget fails.
+
+Locally, `pnpm benchmark:runtime` writes `benchmark-results/candidate.json`.
+To compare with a checkout of `main` at `../main`, install its dependencies
+with `pnpm --dir ../main install --frozen-lockfile` and run
+`BENCHMARK_MAIN=../main pnpm benchmark:runtime` from the candidate checkout.
 
 ## Community
 

@@ -39,21 +39,49 @@ jobs:
   benchmark:
     name: Runtime benchmark
     runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: candidate
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: candidate
+          persist-credentials: false
+      - name: Check out main for comparison
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.base_ref == 'main' && github.event.pull_request.base.sha || 'main' }}
+          path: main
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
-          node-version-file: .nvmrc
+          node-version-file: candidate/.nvmrc
+          package-manager-cache: false
       - uses: pnpm/action-setup@v6
         with:
+          package_json_file: candidate/package.json
           cache: true
+          cache_dependency_path: candidate/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
+      - name: Install main dependencies
+        if: github.event_name == 'pull_request'
+        run: pnpm install --frozen-lockfile
+        working-directory: main
       - run: pnpm exec playwright install --with-deps chromium
       - name: Benchmark the runtime
         run: pnpm benchmark:runtime
+        env:
+          BENCHMARK_MAIN: ${{ github.event_name == 'pull_request' && '../main' || '' }}
         timeout-minutes: 5
+      - name: Upload runtime samples
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: runtime-benchmark
+          path: candidate/benchmark-results/*.json
+          if-no-files-found: error
 
   fevex:
     name: Fevex acceptance
