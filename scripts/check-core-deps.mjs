@@ -5,11 +5,15 @@ import ts from "typescript";
 
 const manifest = "packages/core/package.json";
 const core = JSON.parse(readFileSync(manifest, "utf8"));
-const forbidden = /^(?:react|react-dom|@types\/react(?:-dom)?|@unfol\/(?:react|playground)|fevex|@fevex)(?:\/|@|$)/;
-const forbiddenPaths = ["packages/react", "apps/playground", "../fevex"].map(path => resolve(path));
+// Match package names, subpaths and versioned aliases.
+const blockedPackage = /^(?:(?:@types\/)?react(?:-dom)?|@unfol\/(?:react|playground)|@?fevex)(?:[/@]|$)/;
+const blockedDirs = ["packages/react", "apps/playground", "../fevex"].map(path => resolve(path));
 
-function isForbiddenPath(path) {
-  return forbiddenPaths.some(dir => path === dir || path.startsWith(dir + sep));
+function isBlocked(file, name, alias, path) {
+  if (blockedPackage.test(name) || blockedPackage.test(alias)) return true;
+  if (!path) return false;
+  const target = resolve(dirname(file), path);
+  return blockedDirs.some(dir => target === dir || target.startsWith(dir + sep));
 }
 
 function report(location, dependency) {
@@ -21,52 +25,43 @@ for (const field of ["dependencies", "devDependencies", "optionalDependencies", 
   for (const [name, version] of Object.entries(core[field] ?? {})) {
     const alias = version.match(/^(?:npm|workspace):(.+)/)?.[1];
     const path = version.match(/^(?:file|link|workspace):(.+)/)?.[1];
-    if (forbidden.test(name) || forbidden.test(alias) || (path && isForbiddenPath(resolve(dirname(manifest), path)))) {
-      report(`${manifest} (${field})`, `${name} (${version})`);
-    }
+    if (isBlocked(manifest, name, alias, path)) report(`${manifest} (${field})`, `${name} (${version})`);
   }
 }
 
-// pnpm reports the original package name in "from" for aliased dependencies.
-function checkTree(node, chain) {
-  for (const [name, child] of Object.entries({ ...node.dependencies, ...node.optionalDependencies })) {
-    const dependency = child.from ?? name;
-    if (forbidden.test(dependency)) report(chain, dependency);
+function checkTree({ dependencies, optionalDependencies }, chain) {
+  for (const [name, child] of Object.entries({ ...dependencies, ...optionalDependencies })) {
+    const dependency = child.from ?? name; // pnpm retains the original name for aliases.
+    if (blockedPackage.test(dependency)) report(chain, dependency);
     else checkTree(child, `${chain} -> ${dependency}`);
   }
 }
 
-const [installed] = JSON.parse(execFileSync("pnpm", [
-  "--filter", core.name, "list", "--prod", "--depth", "Infinity", "--json",
-], { encoding: "utf8" }));
+const args = ["--filter", core.name, "list", "--prod", "--depth", "Infinity", "--json"];
+const [installed] = JSON.parse(execFileSync("pnpm", args, { encoding: "utf8" }));
 checkTree(installed, core.name);
 
-const { options } = ts.getParsedCommandLineOfConfigFile("packages/core/tsconfig.json", {}, ts.sys);
-
 function moduleSpecifier(node) {
-  if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) return node.moduleSpecifier;
   if (ts.isExternalModuleReference(node)) return node.expression;
-  if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) return node.argument.literal;
-  if (ts.isCallExpression(node)) {
-    const callee = node.expression;
-    if (callee.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(callee) && callee.text === "require")) {
-      return node.arguments[0];
-    }
-  }
+  if (ts.isImportTypeNode(node)) return node.argument.literal;
+  if (!ts.isCallExpression(node)) return node.moduleSpecifier;
+  const callee = node.expression;
+  if (callee.kind === ts.SyntaxKind.ImportKeyword) return node.arguments[0];
+  if (ts.isIdentifier(callee) && callee.text === "require") return node.arguments[0];
 }
 
-// Follow local imports outside src as well. The set visits each file once, even in a cycle.
+const { options } = ts.getParsedCommandLineOfConfigFile("packages/core/tsconfig.json", {}, ts.sys);
+// Adding local imports to the set follows files outside src and handles cycles.
 const files = new Set(globSync("packages/core/src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"));
 for (const file of files) {
   const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest);
   function checkImport(name, pos) {
-    const { resolvedModule } = ts.resolveModuleName(name, resolve(file), options, ts.sys);
-    const target = resolve(dirname(file), resolvedModule?.resolvedFileName ?? name);
-    if (forbidden.test(name) || forbidden.test(resolvedModule?.packageId?.name) || isForbiddenPath(target)) {
+    const { resolvedModule: target } = ts.resolveModuleName(name, resolve(file), options, ts.sys);
+    if (isBlocked(file, name, target?.packageId?.name, target?.resolvedFileName ?? name)) {
       const { line } = source.getLineAndCharacterOfPosition(pos);
       report(`${file}:${line + 1}`, name);
-    } else if (resolvedModule && !resolvedModule.isExternalLibraryImport && resolvedModule.extension !== ts.Extension.Json) {
-      files.add(relative(process.cwd(), target));
+    } else if (target && !target.isExternalLibraryImport && target.extension !== ts.Extension.Json) {
+      files.add(relative(process.cwd(), target.resolvedFileName));
     }
   }
   for (const ref of [...source.typeReferenceDirectives, ...source.referencedFiles]) checkImport(ref.fileName, ref.pos);
