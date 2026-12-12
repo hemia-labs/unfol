@@ -35,6 +35,22 @@ jobs:
           name: playwright-failure-traces
           path: test-results/**/trace.zip
           if-no-files-found: ignore
+
+  benchmark:
+    name: Runtime benchmark
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+      - uses: pnpm/action-setup@v6
+        with:
+          cache: true
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
       - name: Benchmark the runtime
         run: pnpm benchmark:runtime
         timeout-minutes: 5
