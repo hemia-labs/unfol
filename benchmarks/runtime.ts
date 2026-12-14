@@ -14,6 +14,7 @@ const flatBudgets = [
 ];
 const warmups = 5;
 const samples = 30;
+const reorderSamples = 100;
 const updatesPerSample = 11;
 const root = fileURLToPath(new URL("../", import.meta.url));
 const output = mkdtempSync(join(tmpdir(), "unfol-runtime-benchmark-"));
@@ -28,13 +29,13 @@ function budget(label: string, value: number, limit: number, unit: string) {
   return `${format(value)} | ${limit}`;
 }
 
-function timing(label: string, values: number[], limit: number) {
-  if (!values.length) throw new Error(`No measurements for ${label}.`);
+function timing(label: string, values: number[], limit: number, expected = samples) {
+  if (values.length !== expected) throw new Error(`${label} expected ${expected} samples, got ${values.length}.`);
   const sorted = [...values].sort((a, b) => a - b);
   const middle = Math.floor(sorted.length / 2);
   const median = sorted.length % 2 === 0 ? (sorted[middle - 1]! + sorted[middle]!) / 2 : sorted[middle]!;
   const p95 = sorted[Math.ceil(sorted.length * 0.95) - 1]!;
-  return `| ${label} | ${median.toFixed(3)} | ${budget(label, p95, limit, "ms")} |`;
+  return `| ${label} | ${values.length} | ${median.toFixed(3)} | ${budget(label, p95, limit, "ms")} |`;
 }
 
 try {
@@ -124,23 +125,24 @@ try {
       return (await cdp.send("Runtime.getHeapUsage")).usedSize;
     }
     await page.exposeFunction("benchmarkHeapBytes", heapBytes);
-    const forms = await page.evaluate(benchmarkKeyedForms, { source: bundle.toString("utf8"), warmups, samples });
+    const forms = await page.evaluate(benchmarkKeyedForms, { source: bundle.toString("utf8"), warmups, samples, reorderSamples });
     const { metrics, work, heap } = forms;
     const report = [
       "### Unfol runtime benchmark",
       "",
       `Chromium ${browser.version()}, Node ${process.version}, ${process.platform}/${process.arch}, ${cpus()[0]?.model ?? "unknown CPU"} (${availableParallelism()} available CPUs).`,
-      `${warmups} warmup cycles and ${samples} measured cycles per scenario. Flat updates use means of ${updatesPerSample} calls. Keyed draft edits use ${forms.editsPerCycle} individually measured input events per cycle.`,
+      `Each scenario runs ${warmups} warmup cycles and ${samples} measured cycles. Only list reversal collects ${reorderSamples - samples} additional samples.`,
+      `Flat updates average ${updatesPerSample} calls. Each measured keyed cycle contributes ${forms.editsPerCycle} individual draft edits.`,
       "",
       `Each keyed cycle mounts two independent ${forms.rowsPerView}-row forms, edits and patches one row, reorders the list, saves the moved row, and unmounts both views.`,
       "",
-      "| Operation | Median (ms) | p95 (ms) | p95 budget (ms) |",
-      "| --- | ---: | ---: | ---: |",
+      "| Operation | Samples | Median (ms) | p95 (ms) | p95 budget (ms) |",
+      "| --- | ---: | ---: | ---: | ---: |",
       ...rows,
       timing("Mount two keyed forms", metrics.mount, 200),
-      timing("Edit one draft", metrics.edit, 4),
+      timing("Edit one draft", metrics.edit, 4, samples * forms.editsPerCycle),
       timing("Patch one record", metrics.patch, 16),
-      timing("Reverse the keyed list", metrics.reorder, 80),
+      timing("Reverse the keyed list", metrics.reorder, 80, reorderSamples),
       timing("Save the edited row", metrics.save, 4),
       timing("Unmount two keyed forms", metrics.unmount, 60),
       ...forms.mountDrafts.map(({ count, nested, times }) =>
