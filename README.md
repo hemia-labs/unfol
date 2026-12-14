@@ -622,7 +622,9 @@ npx zunoui@0.1.0-alpha.6 update button --pm pnpm
 Commit the updated files together with `zuno.lock.json`. The registry files
 are distributed under the [ZUNO MIT license](apps/playground/ZUNO-LICENSE).
 
-To run the Chromium acceptance suite against the two checkouts, run `pnpm test:e2e:fevex` from Unfol after installing Chromium. Set `FEVEX_REPO` if the Fevex checkout is elsewhere. The suite starts the Fevex demos and the Unfol playground with temporary data and deterministic model gateways. It covers the dashboard and the two-operator ERP flow, including recovery after a failed confirmation and zero model calls when the saved tool is used. GitHub Actions runs the same suite against a pinned Fevex commit without API keys.
+To run the Chromium acceptance suite against the two checkouts, run `pnpm test:e2e:fevex` from Unfol after installing Chromium. Set `FEVEX_REPO` if the Fevex checkout is elsewhere. The suite starts the Fevex demos and the Unfol playground with temporary data and deterministic model gateways. It covers the dashboard and the two-operator ERP flow, including recovery after a failed confirmation and zero model calls when the saved tool is used.
+
+GitHub Actions pins the [Fevex revision in the workflow](.github/workflows/ci.yml) and requires passing results for both creating a data view and editing it from chat. To run the same acceptance check locally, check out that Fevex revision and run `CI=true pnpm test:e2e:fevex --reporter=list,./e2e-fevex/required-flows-reporter.ts`. The suite uses no API keys.
 
 ## Repository layout
 
