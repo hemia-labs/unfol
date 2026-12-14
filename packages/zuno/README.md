@@ -7,9 +7,9 @@ The package covers layout, forms, summaries and feedback.
 
 ## Choose components
 
-Add `@unfol/zuno` alongside `@unfol/react` in your workspace app. For a local
-tarball, build the workspace and run `pnpm --filter @unfol/zuno pack`.
-Use matching Unfol workspace versions for the dependencies of that tarball.
+Install `@unfol/zuno` with the matching `@unfol/react` adapter, React and React DOM.
+See the [installation guide](https://github.com/hemia-labs/unfol/blob/main/PACKAGES.md)
+for the complete set of local tarballs and supported peers.
 The example also imports the `Catalog` type from `@unfol/core`.
 
 ```tsx

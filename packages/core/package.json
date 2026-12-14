@@ -1,14 +1,21 @@
 {
   "name": "@unfol/core",
-  "version": "0.0.0",
+  "version": "0.1.0-alpha.0",
+  "description": "JSON view schemas, catalogs and validation for Unfol.",
   "license": "MIT",
-  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hemia-labs/unfol.git",
+    "directory": "packages/core"
+  },
   "type": "module",
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts"
   },
   "publishConfig": {
+    "access": "public",
+    "tag": "next",
     "exports": {
       ".": { "types": "./dist/index.d.mts", "import": "./dist/index.mjs" }
     }

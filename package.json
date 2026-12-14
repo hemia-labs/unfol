@@ -17,6 +17,7 @@
     "check:sdk-deps": "node scripts/check-sdk-deps.mjs",
     "typecheck": "tsc && pnpm -r --if-present typecheck",
     "test": "node --test scripts/test-sdk-deps.mjs scripts/test-providers.mjs && pnpm -r --if-present test",
+    "test:packages": "node scripts/test-packages.mjs",
     "test:starter": "node --test scripts/test-starter.mjs",
     "test:e2e": "playwright test",
     "benchmark:runtime": "node benchmarks/runtime.ts",
