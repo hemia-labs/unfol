@@ -4,13 +4,29 @@ Run `pnpm dev` and open the printed URL. Edit `view.json` in your editor. The pr
 
 ## Generate a new view
 
-Install a current Codex CLI with `npm install -g @openai/codex` and authenticate with `codex login`. In this directory, run:
+Choose one option in the terminal where you run `pnpm generate`. The adapters send the same prompt, catalog, data shape and JSON schema from Node. They leave the actual values in `host.json` with the app. Any content you put in the prompt or catalog goes to the chosen provider.
+
+**Codex CLI** is the default. Install it with `npm install -g @openai/codex`, authenticate with `codex login` and run the following command.
 
 ```sh
 pnpm generate "Create a reading journal with a title field, a notes area and a button that clears the notes."
 ```
 
-The Node command sends your prompt and the component contract to Codex. On success it replaces `view.json` with the validated result. Save a copy or commit the current file first if you want to keep both designs. A rejected generation leaves the existing file intact. The manual preview, build and subsequent reopening of the JSON work without Codex or credentials.
+**[OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/methods/create/)** uses `OPENAI_API_KEY`. Export it in your shell and select a model with JSON mode.
+
+```sh
+UNFOL_PROVIDER=openai UNFOL_MODEL=gpt-5-mini pnpm generate "Create a reading journal with a title field and notes."
+```
+
+**[Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create)** uses `ANTHROPIC_API_KEY`. Export it in your shell and select a model available to your account.
+
+```sh
+UNFOL_PROVIDER=anthropic UNFOL_MODEL=claude-sonnet-4-6 pnpm generate "Create a reading journal with a title field and notes."
+```
+
+Only export the key you need. Keep it out of source files and browser variables such as `VITE_*`. The API adapters use Node's built-in fetch. Set `UNFOL_PROVIDER=codex` to explicitly select the CLI again.
+
+Successful generation replaces `view.json` after validation. Save a copy first to keep both designs. An invalid spec, incomplete response or provider error leaves the file intact. There is no automatic fallback to another provider. Manual preview, build and reopening work without credentials.
 
 ## Try selection and combined conditions
 
@@ -40,6 +56,6 @@ The query in `view.json` reads `state.term`. Its registered handler in `queries.
 
 ## Customize the catalog
 
-Choose components in `catalog.mjs` from `@unfol/zuno/catalog`. The preview registers the matching ZUNO implementations by name. Both authoring paths use this catalog. To add a host action, declare its arguments under `catalog.actions` and pass its handler through the `actions` prop of `UnfolView` in `main.jsx`. To use a different model provider, replace the `complete` callback in `generate.mjs`.
+Choose components in `catalog.mjs` from `@unfol/zuno/catalog`. The preview registers the matching ZUNO implementations by name. Both authoring paths use this catalog. To add a host action, declare its arguments under `catalog.actions` and pass its handler through the `actions` prop of `UnfolView` in `main.jsx`. To add another model provider, extend `providers.mjs` with an adapter that returns the proposed JSON text. Keep validation in `generate.mjs`.
 
 Run `pnpm build` to create the static site in `dist/`. The local Unfol packages in `vendor/` travel with this project. Commit them and `pnpm-lock.yaml` to install it again on another machine.

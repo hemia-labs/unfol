@@ -4,6 +4,7 @@ Start with the observable outcome. For a bug, describe what a host application o
 
 ## Making a change
 
+- Use [Gitflow branch prefixes](CONTRIBUTING.md#branch-names) for every task, including agent-created branches. This replaces the default `codex/` prefix. Choose `feature/`, `bugfix/`, `release/`, `hotfix/` or `support/` according to the scope. Run `pnpm check:branch` before publishing.
 - Follow the [package boundaries](README.md#repository-layout). Keep host-specific components and actions in the host. When changing the schema or catalog contract, check how the Generator and both DOM and React renderers consume it.
 - For changes to saved views, check what happens when a host opens a spec created by an earlier version. Document any migration in the PR.
 - In a checkout with a `.codegraph/` index, use CodeGraph to locate the symbols and callers involved. Otherwise use the repository search tools.

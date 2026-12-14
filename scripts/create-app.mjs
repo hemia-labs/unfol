@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -23,7 +23,14 @@ function createApp(destination) {
   requireEmpty(output);
   const staging = mkdtempSync(join(tmpdir(), "unfol-app-"));
   try {
-    cpSync(join(root, "starters/web"), staging, { recursive: true });
+    // A developer may have tested the template locally with private credentials.
+    cpSync(join(root, "starters/web"), staging, {
+      recursive: true,
+      filter(source) {
+        const name = basename(source);
+        return name !== ".env" && !name.startsWith(".env.");
+      },
+    });
     const vendor = join(staging, "vendor");
     mkdirSync(vendor);
     const manifest = JSON.parse(readFileSync(join(staging, "package.json"), "utf8"));
@@ -40,7 +47,7 @@ function createApp(destination) {
     writeFileSync(join(staging, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
     // A local workspace also isolates apps created inside another pnpm workspace.
     writeFileSync(join(staging, "pnpm-workspace.yaml"), `packages: ['.']\noverrides: ${JSON.stringify(overrides)}\n`);
-    writeFileSync(join(staging, ".gitignore"), "node_modules/\ndist/\n");
+    writeFileSync(join(staging, ".gitignore"), "node_modules/\ndist/\n.env\n.env.*\n");
     requireEmpty(output);
     cpSync(staging, output, { recursive: true, force: false, errorOnExist: true });
   } finally {

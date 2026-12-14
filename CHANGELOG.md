@@ -6,6 +6,8 @@ This file records user-facing changes to Unfol. The project is in development an
 
 ### Added
 
+- The standalone starter and playground agent can use OpenAI Responses or Anthropic Messages through `UNFOL_PROVIDER` and `UNFOL_MODEL`. Codex CLI remains the default. New apps exclude local `.env` and `.env.*` files from the template and ignore them in Git.
+
 - Schema 1.2 adds nested bindings, conditional boolean props and opt-in action status with idempotency keys.
 - `openSavedTool` recovers the newest saved version compatible with the current catalog after explicit synchronous schema migrations. Migrations receive a deep copy, validation uses the same restored state and clone rules as mounting, and no action is dispatched. View generation ignores host restoration state and validates only the catalog and data shape. Rejected revisions keep the last accepted view and its drafts.
 - Action registrations can declare `cancellable` and `retryable` policy. Cancellable handlers receive an abort signal tied to view or keyed-row disposal, and non-retryable handlers start a fresh submission after an uncertain failure.

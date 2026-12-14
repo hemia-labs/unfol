@@ -72,6 +72,36 @@ test("a separate DOM host uses only the packed SDK and runs offline", async () =
   }
 });
 
+test("the shipped CLI switches providers without changing catalogs or replacing a valid view on failure", t => {
+  const file = join(app, "view.json");
+  const original = readFileSync(file, "utf8");
+  t.after(() => writeFileSync(file, original));
+  const ignore = readFileSync(join(app, ".gitignore"), "utf8").split("\n");
+  assert.ok(ignore.includes(".env") && ignore.includes(".env.*"));
+  const mock = new URL("./fixtures/provider-http.mjs", import.meta.url).href;
+  for (const provider of ["openai", "anthropic"]) {
+    function generate(text) {
+      execFileSync(process.execPath, ["--import", mock, "generate.mjs", "Compose a view"], {
+        cwd: app, stdio: "pipe",
+        env: {
+          ...process.env, UNFOL_PROVIDER: provider, UNFOL_MODEL: "fixture-model",
+          OPENAI_API_KEY: "fake-openai", ANTHROPIC_API_KEY: "fake-anthropic", UNFOL_TEST_RESPONSE: text,
+        },
+      });
+    }
+    const spec = { schemaVersion: "1.2", id: "generated", root: {
+      id: "title", type: "Heading", props: { text: provider, level: "h1" },
+    } };
+    generate(JSON.stringify(spec));
+    const saved = readFileSync(file, "utf8");
+    assert.deepEqual(JSON.parse(saved).root, spec.root);
+    assert.throws(() => generate("{"), /INVALID_SPEC/);
+    assert.throws(() => generate(JSON.stringify({ ...spec, root: { id: "bad", type: "Unknown" } })), /INVALID_SPEC/);
+    assert.throws(() => generate(""), /MODEL_ERROR: .*HTTP 429/);
+    assert.equal(readFileSync(file, "utf8"), saved);
+  }
+});
+
 test("a standalone app renders manual and generated JSON with one catalog", async () => {
   assert.throws(() => execFileSync(process.execPath, [cli, "."], { cwd: app, stdio: "pipe" }), /already contains files/);
 
@@ -113,17 +143,29 @@ const fs = require("node:fs");
 const prompt = fs.readFileSync(0, "utf8");
 if (!prompt.includes("Visual catalog:") || !prompt.includes('"Textarea"')) process.exit(1);
 const output = process.argv[process.argv.indexOf("--output-last-message") + 1];
+if (process.env.UNFOL_TEST_FAIL) {
+  console.error("private CLI diagnostic");
+  process.exit(1);
+}
 if (process.env.UNFOL_TEST_EDIT) fs.writeFileSync(process.env.UNFOL_TEST_EDIT, "manual edit");
 fs.writeFileSync(output, process.env.UNFOL_TEST_RESPONSE);
 `, { mode: 0o755 });
     function generate(response, extraEnv = {}) {
       execFileSync(process.execPath, ["generate.mjs", "Compose a view"], {
         cwd: app, stdio: "pipe",
-        env: { ...process.env, PATH: temporary + delimiter + process.env.PATH, UNFOL_TEST_RESPONSE: JSON.stringify(response), ...extraEnv },
+        env: {
+          ...process.env, UNFOL_PROVIDER: undefined, PATH: temporary + delimiter + process.env.PATH,
+          UNFOL_TEST_RESPONSE: JSON.stringify(response), ...extraEnv,
+        },
       });
     }
     writeFileSync(file, original);
     assert.throws(() => generate(invalid), /INVALID_SPEC/);
+    assert.throws(() => generate(manual, { UNFOL_TEST_FAIL: "1" }), error => {
+      assert.match(error.message, /MODEL_ERROR/);
+      assert.doesNotMatch(error.message, /private CLI diagnostic/);
+      return true;
+    });
     assert.equal(readFileSync(file, "utf8"), original);
     assert.throws(() => generate(manual, { UNFOL_TEST_EDIT: file }), /view.json changed/);
     assert.equal(readFileSync(file, "utf8"), "manual edit");
