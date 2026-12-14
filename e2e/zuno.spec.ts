@@ -162,6 +162,13 @@ test("renders the remaining ZUNO adapters and runs their controls", async ({ pag
   page.on("pageerror", error => errors.push(error));
   await page.goto("/tests/zuno.html?composition");
   await page.getByRole("tab", { name: "Controls" }).click();
+  // Hover before the expanding panels above the trigger can move it away from the pointer.
+  await page.getByRole("button", { name: "More information" }).hover();
+  await expect(page.getByRole("tooltip")).toHaveText("Service details");
+  await page.getByRole("button", { name: "Context" }).click();
+  await expect(page.getByText("Switch to the next train")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "Context" })).toBeFocused();
   await page.getByRole("button", { name: "Station" }).click();
   await expect(page.getByText("Platform changes")).toBeVisible();
   await page.getByRole("button", { name: "Expand help" }).click();
@@ -172,11 +179,6 @@ test("renders the remaining ZUNO adapters and runs their controls", async ({ pag
   await expect(page.locator(".test-skeleton")).toBeVisible();
   await expect(page.getByRole("status", { name: "Checking departures" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Service updates" })).toContainText("Updated timetable");
-  await page.getByRole("button", { name: "More information" }).hover();
-  await expect(page.getByRole("tooltip")).toHaveText("Service details");
-  await page.getByRole("button", { name: "Context" }).click();
-  await expect(page.getByText("Switch to the next train")).toBeVisible();
-  await page.keyboard.press("Escape");
   await page.getByRole("textbox", { name: "Message" }).fill("Report");
   await page.getByRole("radio", { name: "North" }).click();
   await expect(page.getByRole("radio", { name: "North" })).toBeChecked();

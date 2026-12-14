@@ -4,6 +4,8 @@ import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync
 import { createRequire, isBuiltin } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { chromium, expect } from "@playwright/test";
 import ts from "typescript";
 
 const readJson = path => JSON.parse(readFileSync(path, "utf8"));
@@ -38,6 +40,89 @@ for (const dir of [".", "apps/playground", "starters/web"]) {
 const cwd = mkdtempSync(join(tmpdir(), "unfol-npm-"));
 const archives = [];
 const tar = (...args) => execFileSync("tar", args, { cwd, encoding: "utf8" });
+
+async function checkOverlays(directory, resolve) {
+  const { createServer } = await import(pathToFileURL(resolve("vite")));
+  const server = await createServer({ root: directory, server: { host: "127.0.0.1", port: 0 } });
+  let browser;
+  try {
+    browser = await chromium.launch();
+    await server.listen();
+    for (const width of [1280, 375]) {
+      const page = await browser.newPage({ viewport: { width, height: 820 } });
+      const errors = [];
+      page.on("pageerror", error => errors.push(error.message));
+      page.on("console", message => {
+        if (message.type() === "error") errors.push(message.text());
+      });
+      await page.goto(server.resolvedUrls.local[0]);
+      await page.getByRole("button", { name: "More information" }).hover();
+      const tooltip = page.getByRole("tooltip");
+      await expect(tooltip).toHaveText("Service details");
+      await expect(tooltip).toBeVisible();
+      // On a narrow screen the tooltip can flip below its trigger and cover the next button.
+      await page.keyboard.press("Escape");
+      await expect(tooltip).toBeHidden();
+
+      const trigger = page.getByRole("button", { name: "Context" });
+      await trigger.click();
+      const popup = page.getByRole("dialog", { name: "Context" });
+      await expect(popup).toContainText("Switch to the next train");
+      // A missing trigger ref can leave a visible popup at the viewport origin.
+      const button = await trigger.boundingBox();
+      await expect.poll(async () => (await popup.boundingBox())?.y).toBeGreaterThanOrEqual(button.y + button.height);
+      await page.keyboard.press("Escape");
+      await expect(popup).toBeHidden();
+      await expect(trigger).toBeFocused();
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+  } finally {
+    await browser?.close();
+    await server.close();
+  }
+}
+
+async function checkConsumer(react, major) {
+  console.log(`Checking packed SDK with React ${react}`);
+  const directory = join(cwd, `react-${major}`);
+  mkdirSync(directory);
+  const manifest = join(directory, "package.json");
+  const { typescript } = readJson("package.json").devDependencies;
+  const { vite, tailwindcss, "@tailwindcss/vite": tailwindPlugin } = readJson("starters/web/package.json").devDependencies;
+  writeFileSync(manifest, JSON.stringify({
+    private: true, type: "module", dependencies: { react, "react-dom": react },
+    devDependencies: {
+      typescript, "@types/react": major, "@types/react-dom": major,
+      vite, tailwindcss, "@tailwindcss/vite": tailwindPlugin,
+    },
+  }));
+  for (const file of ["npm-consumer.mts", "npm-react.tsx"]) {
+    copyFileSync(`scripts/fixtures/${file}`, join(directory, file));
+  }
+  for (const file of ["vite.config.mjs", "styles.css"]) {
+    copyFileSync(`starters/web/${file}`, join(directory, file));
+  }
+  writeFileSync(join(directory, "index.html"), '<!doctype html><main></main><script type="module" src="/npm-react.tsx"></script>');
+  // Keep pnpm-specific options out of the consumer's npm configuration.
+  const env = { ...process.env };
+  delete env.npm_config_npm_globalconfig;
+  delete env.npm_config_verify_deps_before_run;
+  delete env.npm_config__jsr_registry;
+  const run = (cmd, args) => execFileSync(cmd, args, { cwd: directory, env, stdio: "inherit" });
+  run("npm", ["install", "--strict-peer-deps", "--ignore-scripts", "--no-audit", "--no-fund", ...archives.map(a => `../${a}`)]);
+  for (const pkg of packages) checkImports(join(directory, "node_modules", pkg.name));
+  run("npm", ["ls", "--all", "--omit=dev"]);
+  run(process.execPath, ["node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--module", "NodeNext",
+    "--target", "ES2022", "--jsx", "react-jsx", "npm-consumer.mts", "npm-react.tsx"]);
+  run(process.execPath, ["npm-consumer.mts"]);
+  const resolve = createRequire(manifest).resolve;
+  for (const file of ["styles.css", "theme.css"]) {
+    assert.ok(readFileSync(resolve(`@unfol/zuno/${file}`), "utf8").length);
+  }
+  assert.match(readFileSync(join(directory, "node_modules/@unfol/zuno/zuno-tokens.css"), "utf8"), /--/);
+  await checkOverlays(directory, resolve);
+}
 
 try {
   const filters = packages.flatMap(pkg => ["--filter", pkg.name]);
@@ -82,32 +167,12 @@ try {
     archives.push(archive);
   }
 
-  // npm must resolve the packed dependency graph without pnpm links or overrides.
+  // Exercise the oldest supported React and the starter's React 19 in separate npm trees.
   const { react, "react-dom": reactDom } = readJson("starters/web/package.json").dependencies;
-  const { typescript } = readJson("package.json").devDependencies;
-  const reactTypes = readJson("packages/react/package.json").devDependencies["@types/react"];
-  const manifest = join(cwd, "package.json");
-  writeFileSync(manifest, JSON.stringify({
-    private: true, type: "module", dependencies: { react, "react-dom": reactDom },
-    devDependencies: { typescript, "@types/react": reactTypes },
-  }));
-  copyFileSync("scripts/fixtures/npm-consumer.mts", join(cwd, "consumer.mts"));
-  // Keep pnpm-specific options out of the consumer's npm configuration.
-  const env = { ...process.env };
-  delete env.npm_config_npm_globalconfig;
-  delete env.npm_config_verify_deps_before_run;
-  delete env.npm_config__jsr_registry;
-  const run = (cmd, args) => execFileSync(cmd, args, { cwd, env, stdio: "inherit" });
-  run("npm", ["install", "--strict-peer-deps", "--ignore-scripts", "--no-audit", "--no-fund", ...archives.map(a => `./${a}`)]);
-  for (const pkg of packages) checkImports(join(cwd, "node_modules", pkg.name));
-  run("npm", ["ls", "--all", "--omit=dev"]);
-  run(process.execPath, ["node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--module", "NodeNext", "--target", "ES2022", "consumer.mts"]);
-  run(process.execPath, ["consumer.mts"]);
-  const resolve = createRequire(manifest).resolve;
-  for (const file of ["styles.css", "theme.css"]) {
-    assert.ok(readFileSync(resolve(`@unfol/zuno/${file}`), "utf8").length);
-  }
-  assert.match(readFileSync(join(cwd, "node_modules/@unfol/zuno/zuno-tokens.css"), "utf8"), /--/);
+  assert.match(react, /^19\./);
+  assert.equal(reactDom, react);
+  await checkConsumer("18.2.0", "18");
+  await checkConsumer(react, "19");
 
   // Only keep the exact archives that passed, in a new directory.
   const output = process.argv[2];
@@ -115,7 +180,7 @@ try {
     mkdirSync(output);
     for (const archive of archives) copyFileSync(join(cwd, archive), join(output, archive));
   }
-  console.log(`Verified ${archives.length} Unfol ${version} tarballs with npm, TypeScript and Node.`);
+  console.log(`Verified ${archives.length} Unfol ${version} tarballs with React 18 and 19, TypeScript, Node and Chromium.`);
 } finally {
   rmSync(cwd, { recursive: true, force: true });
 }

@@ -6,7 +6,7 @@ This file records user-facing changes to Unfol. The project is in development an
 
 ### Added
 
-- The five SDK packages now have matching prerelease versions. After a build, `pnpm test:packages` checks the tarballs in a standalone npm project. The [package guide](PACKAGES.md) covers local installation and the release process.
+- The five SDK packages now have matching prerelease versions. After a build, `pnpm test:packages` checks the tarballs in standalone npm projects with React 18 and 19. The [package guide](PACKAGES.md) covers local installation and the release process.
 
 - The standalone starter and playground agent can use OpenAI Responses or Anthropic Messages through `UNFOL_PROVIDER` and `UNFOL_MODEL`. Codex CLI remains the default. New apps exclude local `.env` and `.env.*` files from the template and ignore them in Git.
 
@@ -28,6 +28,7 @@ This file records user-facing changes to Unfol. The project is in development an
 
 ### Fixed
 
+- Fixed ZUNO tooltips that failed to open on hover and popovers that appeared in the corner of the viewport on React 18.
 - Kept cancellable work alive while React Suspense or Activity hides a view, and canceled it only after the tree is detached, including when a hidden view is unmounted.
 - Observed removal inside documents and Shadow DOM only for views with cancellable work, while ignoring temporary container moves.
 - Added the React removal marker after hydration only for actions that actually mount; read-only views and collapsed children keep their DOM even when a shared action registry is passed, action views install the marker before the first interaction, a revision that removes the actions or rows drops it again, and queued host errors keep the mount check until they dispatch.

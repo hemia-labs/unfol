@@ -678,15 +678,15 @@ pnpm check:sdk-deps
 pnpm typecheck
 pnpm test
 pnpm build
-pnpm test:packages
 pnpm exec playwright install chromium
+pnpm test:packages
 pnpm test:starter
 pnpm test:e2e
 ```
 
 Run `pnpm check:sdk-deps` after installing dependencies. It checks every workspace under `packages/` for Fevex and playground dependencies in manifests, installed production trees and source imports. Core also excludes React and the React adapter. The previous `pnpm check:core-deps` command runs the expanded check.
 
-After `pnpm build`, `pnpm test:packages` checks the five archives, installs them with npm outside the workspace and runs a strict TypeScript and ESM consumer. See the [package guide](PACKAGES.md) to keep the verified archives and install them in another app.
+After `pnpm build`, `pnpm test:packages` checks the five archives in separate npm projects with React 18.2 and 19. Each project runs strict TypeScript and Node checks and exercises ZUNO tooltips and popovers in Chromium. See the [package guide](PACKAGES.md) to keep the verified archives and install them in another app.
 
 `pnpm test:starter` builds the standalone starter and a separate DOM consumer from local tarballs. The consumer installs only Core, Generator and Runtime as direct dependencies. In offline Chromium it validates a simulated model response, rejects an unknown component and dispatches a custom action before and after a data update. The starter also exercises React and ZUNO.
 
