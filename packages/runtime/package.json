@@ -1,6 +1,6 @@
 {
   "name": "@unfol/runtime",
-  "version": "0.1.0-alpha.0",
+  "version": "0.1.0-alpha.1",
   "description": "DOM renderer, bindings and action dispatch for Unfol views.",
   "license": "MIT",
   "repository": {
