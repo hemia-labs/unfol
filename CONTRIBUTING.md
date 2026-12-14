@@ -10,11 +10,25 @@ Search [existing issues](https://github.com/hemia-labs/unfol/issues) before open
 
 ## Submit a change
 
-1. Follow the [quick start](README.md#quick-start) to install the workspace. Fork the repository and make your changes on a branch.
+1. Follow the [quick start](README.md#quick-start) to install the workspace. Fork the repository and make your changes on a [Gitflow branch](#branch-names).
 2. Keep changes focused. Put schema and validation changes in `packages/core`, browser execution in `packages/runtime`, and host-specific components and actions in `apps/playground`.
 3. Identify the observable behavior and [choose the test](#choosing-a-test) that would catch it breaking.
 4. Run the [development checks](README.md#development). Include the relevant test results and any compatibility impact in the pull request.
 5. Record user-facing changes under **Unreleased** in the [changelog](CHANGELOG.md).
+
+## Branch names
+
+Use a Gitflow prefix followed by a descriptive name. Include the task ID when available, for example `feature/sdk-29-ai-providers`.
+
+| Prefix | Purpose |
+| --- | --- |
+| `feature/` | New functionality, tooling or documentation |
+| `bugfix/` | Corrections during development |
+| `release/` | Preparation for a release |
+| `hotfix/` | Urgent fixes to a shipped version |
+| `support/` | Maintenance of an older release line |
+
+Run `pnpm check:branch` on your branch before pushing. CI checks the source branch of each pull request. The long-lived names `main` and `develop` are exempt. Unfol still targets `main` for integration.
 
 ## Choosing a test
 

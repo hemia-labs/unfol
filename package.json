@@ -12,6 +12,7 @@
     "create:app": "node scripts/create-app.mjs",
     "dev": "pnpm --filter @unfol/playground dev",
     "build": "pnpm -r --if-present build",
+    "check:branch": "node scripts/check-branch.mjs",
     "check:core-deps": "pnpm check:sdk-deps",
     "check:sdk-deps": "node scripts/check-sdk-deps.mjs",
     "typecheck": "tsc && pnpm -r --if-present typecheck",
