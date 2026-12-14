@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium, expect } from "@playwright/test";
 import ts from "typescript";
+import { archiveName, packages, version } from "./sdk.mjs";
 
 const readJson = path => JSON.parse(readFileSync(path, "utf8"));
 
@@ -27,12 +28,7 @@ function checkImports(directory) {
   }
 }
 
-const packages = ["core", "generator", "runtime", "react", "zuno"].map(name => {
-  const source = readJson(`packages/${name}/package.json`);
-  assert.equal(source.name, `@unfol/${name}`);
-  return source;
-});
-const version = packages[0].version;
+const registry = process.argv[2] === "--registry";
 for (const dir of [".", "apps/playground", "starters/web"]) {
   assert.equal(readJson(`${dir}/package.json`).private, true, `${dir} must stay private`);
 }
@@ -110,7 +106,8 @@ async function checkConsumer(react, major) {
   delete env.npm_config_verify_deps_before_run;
   delete env.npm_config__jsr_registry;
   const run = (cmd, args) => execFileSync(cmd, args, { cwd: directory, env, stdio: "inherit" });
-  run("npm", ["install", "--strict-peer-deps", "--ignore-scripts", "--no-audit", "--no-fund", ...archives.map(a => `../${a}`)]);
+  const specs = registry ? packages.map(pkg => `${pkg.name}@${version}`) : archives.map(a => `../${a}`);
+  run("npm", ["install", "--strict-peer-deps", "--ignore-scripts", "--no-audit", "--no-fund", ...specs]);
   for (const pkg of packages) checkImports(join(directory, "node_modules", pkg.name));
   run("npm", ["ls", "--all", "--omit=dev"]);
   run(process.execPath, ["node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--module", "NodeNext",
@@ -124,11 +121,11 @@ async function checkConsumer(react, major) {
   await checkOverlays(directory, resolve);
 }
 
-try {
+function pack() {
   const filters = packages.flatMap(pkg => ["--filter", pkg.name]);
   execFileSync("pnpm", [...filters, "-r", "pack", "--pack-destination", cwd], { stdio: "inherit" });
   for (const source of packages) {
-    const archive = `${source.name.slice(1).replace("/", "-")}-${source.version}.tgz`;
+    const archive = archiveName(source);
     const pkg = JSON.parse(tar("-xOf", archive, "package/package.json"));
     assert.equal(pkg.name, source.name);
     assert.ok(!pkg.private, `${pkg.name} is private`);
@@ -166,6 +163,10 @@ try {
     }
     archives.push(archive);
   }
+}
+
+try {
+  if (!registry) pack();
 
   // Exercise the oldest supported React and the starter's React 19 in separate npm trees.
   const { react, "react-dom": reactDom } = readJson("starters/web/package.json").dependencies;
@@ -176,11 +177,11 @@ try {
 
   // Only keep the exact archives that passed, in a new directory.
   const output = process.argv[2];
-  if (output) {
+  if (output && !registry) {
     mkdirSync(output);
     for (const archive of archives) copyFileSync(join(cwd, archive), join(output, archive));
   }
-  console.log(`Verified ${archives.length} Unfol ${version} tarballs with React 18 and 19, TypeScript, Node and Chromium.`);
+  console.log(`Verified ${packages.length} Unfol ${version} ${registry ? "registry packages" : "tarballs"} with React 18 and 19, TypeScript, Node and Chromium.`);
 } finally {
   rmSync(cwd, { recursive: true, force: true });
 }

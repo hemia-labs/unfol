@@ -1,8 +1,10 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
+  workflow_call:
+    outputs:
+      release:
+        value: ${{ jobs.verify.outputs.release }}
   pull_request:
 
 permissions:
@@ -10,27 +12,47 @@ permissions:
 
 jobs:
   verify:
+    outputs:
+      release: ${{ steps.batch.outputs.release }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version-file: .nvmrc
       - name: Check Gitflow branch name
         if: github.event_name == 'pull_request'
+        env:
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
         run: node scripts/check-branch.mjs
       - uses: pnpm/action-setup@v6
         with:
           cache: true
       - run: pnpm install --frozen-lockfile
+      - name: Check changeset coverage or version-only release
+        id: batch
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: node scripts/check-release.mjs "$BASE_SHA"
       - run: pnpm check:sdk-deps
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
       - run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm test:packages
+      - run: pnpm test:packages "$RUNNER_TEMP/npm-release"
+      - name: Save the tested SDK archives
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: npm-release
+          path: ${{ runner.temp }}/npm-release/*.tgz
+          if-no-files-found: error
+          retention-days: 14
       - run: pnpm test:starter
       - run: pnpm test:e2e
         id: playwright
