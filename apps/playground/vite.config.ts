@@ -1,10 +1,13 @@
 import tailwindcss from "@tailwindcss/vite";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import { salesAgent } from "./agent-server";
 
 export default defineConfig({
   plugins: [tailwindcss(), salesAgent()],
+  // Keep the acceptance server's optimized dependencies separate from local Vite sessions.
+  cacheDir: process.env.UNFOL_E2E_DIR ? join(process.env.UNFOL_E2E_DIR, "vite") : undefined,
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   // Scan test pages too so loading ZUNO does not reload concurrent Playwright pages.
   optimizeDeps: { entries: ["index.html", "*/index.html", "tests/*.html", "!dist/**"] },
