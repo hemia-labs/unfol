@@ -1,11 +1,30 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire, isBuiltin } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import ts from "typescript";
 
 const readJson = path => JSON.parse(readFileSync(path, "utf8"));
+
+// Installing the whole SDK together can hide a missing dependency in one tarball.
+function checkImports(directory) {
+  const pkg = readJson(join(directory, "package.json"));
+  const declared = { ...pkg.dependencies, ...pkg.peerDependencies, ...pkg.optionalDependencies };
+  const dist = join(directory, "dist");
+  for (const file of readdirSync(dist)) {
+    if (!file.endsWith(".mjs") && !file.endsWith(".d.mts")) continue;
+    const code = readFileSync(join(dist, file), "utf8");
+    for (const { fileName } of ts.preProcessFile(code, true, true).importedFiles) {
+      if (fileName.startsWith(".") || isBuiltin(fileName)) continue;
+      const name = fileName.split("/").slice(0, fileName.startsWith("@") ? 2 : 1).join("/");
+      assert.ok(name === pkg.name || Object.hasOwn(declared, name),
+        `${pkg.name}/dist/${file} imports ${fileName} without declaring ${name}`);
+    }
+  }
+}
+
 const packages = ["core", "generator", "runtime", "react", "zuno"].map(name => {
   const source = readJson(`packages/${name}/package.json`);
   assert.equal(source.name, `@unfol/${name}`);
@@ -80,6 +99,7 @@ try {
   delete env.npm_config__jsr_registry;
   const run = (cmd, args) => execFileSync(cmd, args, { cwd, env, stdio: "inherit" });
   run("npm", ["install", "--strict-peer-deps", "--ignore-scripts", "--no-audit", "--no-fund", ...archives.map(a => `./${a}`)]);
+  for (const pkg of packages) checkImports(join(cwd, "node_modules", pkg.name));
   run("npm", ["ls", "--all", "--omit=dev"]);
   run(process.execPath, ["node_modules/typescript/bin/tsc", "--noEmit", "--strict", "--module", "NodeNext", "--target", "ES2022", "consumer.mts"]);
   run(process.execPath, ["consumer.mts"]);

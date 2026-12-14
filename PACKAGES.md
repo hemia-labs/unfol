@@ -12,7 +12,9 @@ pnpm build
 pnpm test:packages ../unfol-sdk
 ```
 
-The check runs `pnpm pack` so workspace dependencies become exact versions and exports resolve to compiled files. It checks the archives, installs them together in a temporary npm project without overrides, checks the dependency tree, typechecks a consumer and runs it with Node. npm downloads third-party dependencies as needed. The command only copies the tested archives to the destination after success. Omit the path to discard them, as CI does.
+Use `pnpm pack` through this check. Running `npm pack` directly in a workspace package leaves source exports pointing at files outside the archive and can retain `workspace:*` dependencies. pnpm rewrites both for distribution.
+
+The check inspects the archives, installs them together in a temporary npm project without overrides and checks each package's compiled imports and declarations against its own dependencies. It also checks the dependency tree, typechecks a consumer and runs it with Node. npm downloads third-party dependencies as needed. The command only copies the tested archives to the destination after success. Omit the path to discard them, as CI does.
 
 ## Install in a separate application
 
@@ -24,7 +26,7 @@ Copy the tarballs to a `vendor` directory in your app. Keep those files with the
 | `@unfol/generator` | Core | |
 | `@unfol/runtime` | Core | `/layout`, `/starter`, `/view-model` |
 | `@unfol/react` | Runtime | `/layout` |
-| `@unfol/zuno` | Core and the React adapter as a peer | `/catalog`, `/theme.css`, `/styles.css` |
+| `@unfol/zuno` | Core (dependency), React adapter (peer) | `/catalog`, `/theme.css`, `/styles.css` |
 
 For a DOM app with the Generator, run the following from the app directory.
 
