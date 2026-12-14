@@ -1,0 +1,59 @@
+{
+  "schemaVersion": "1.2",
+  "id": "directory",
+  "state": {
+    "person": { "name": "", "requiresNote": false },
+    "selectedId": "",
+    "note": "",
+    "open": false
+  },
+  "root": {
+    "id": "page", "type": "Section", "props": { "title": "Directorio", "headingLevel": "h1" },
+    "children": [
+      {
+        "id": "people", "type": "Table", "props": { "label": "Personas", "columns": ["Nombre", "Ficha"] },
+        "repeat": {
+          "from": "data.people", "key": "id",
+          "template": {
+            "id": "row", "type": "TableRow", "children": [
+              { "id": "name-cell", "type": "TableCell", "children": [
+                { "id": "name", "type": "Text", "bind": { "text": "item.name" } }
+              ] },
+              { "id": "select-cell", "type": "TableCell", "children": [
+                { "id": "select", "type": "Button", "props": { "label": "Abrir ficha" }, "on": {
+                  "press": { "action": "state.patch", "patch": { "scope": "view", "set": {
+                    "state.person": { "from": "item" },
+                    "state.selectedId": { "from": "item.id" },
+                    "state.note": "",
+                    "state.open": true
+                  } } }
+                } }
+              ] }
+            ]
+          }
+        }
+      },
+      {
+        "id": "detail", "type": "Dialog", "props": { "title": "Ficha", "closeLabel": "Cerrar" },
+        "bind": { "open": "state.open" }, "children": [
+          { "id": "selected-name", "type": "Text", "bind": { "text": "state.person.name" } },
+          { "id": "selected-id", "type": "Text", "bind": { "text": "state.selectedId" } },
+          { "id": "note", "type": "Textarea", "props": { "label": "Nota" }, "bind": { "value": "state.note" } },
+          {
+            "id": "done", "type": "Button", "props": { "label": "Listo" },
+            "conditions": {
+              "disabled": { "any": [
+                { "from": "state.selectedId", "equals": "" },
+                { "all": [
+                  { "from": "state.person.requiresNote", "equals": true },
+                  { "from": "state.note", "equals": "" }
+                ] }
+              ] }
+            },
+            "on": { "press": { "action": "state.set", "setState": { "path": "state.open", "value": false } } }
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -304,6 +304,7 @@ function ErpReviewPlayground() {
     <main className="mx-auto grid max-w-3xl grid-cols-1 gap-6 px-5 py-8 sm:px-8 sm:py-12">
       <nav aria-label="Playground examples" className="flex flex-wrap gap-4 text-sm">
         <a href="/orders/" className="underline underline-offset-4">Orders</a>
+        <a href="/agent/" className="underline underline-offset-4">Agent workspace</a>
         <a href={menu} aria-current="page" className="font-semibold">ERP Review with Fevex</a>
       </nav>
       <header className="grid gap-2">

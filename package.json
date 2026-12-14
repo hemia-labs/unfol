@@ -9,10 +9,12 @@
     "node": ">=24"
   },
   "scripts": {
+    "create:app": "node scripts/create-app.mjs",
     "dev": "pnpm --filter @unfol/playground dev",
     "build": "pnpm -r --if-present build",
     "typecheck": "tsc && pnpm -r --if-present typecheck",
     "test": "pnpm -r --if-present test",
+    "test:starter": "node --test scripts/test-starter.mjs",
     "test:e2e": "playwright test",
     "benchmark:runtime": "node benchmarks/runtime.ts",
     "prepare:fevex": "node scripts/prepare-fevex.mjs",

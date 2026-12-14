@@ -6,11 +6,15 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./layout": "./src/layout.ts",
+    "./starter": "./src/starter.ts",
     "./view-model": "./src/view-model.ts"
   },
   "publishConfig": {
     "exports": {
       ".": { "types": "./dist/index.d.mts", "import": "./dist/index.mjs" },
+      "./layout": { "types": "./dist/layout.d.mts", "import": "./dist/layout.mjs" },
+      "./starter": { "types": "./dist/starter.d.mts", "import": "./dist/starter.mjs" },
       "./view-model": { "types": "./dist/view-model.d.mts", "import": "./dist/view-model.mjs" }
     }
   },
@@ -18,7 +22,7 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsdown src/index.ts src/view-model.ts --dts",
+    "build": "tsdown src/index.ts src/layout.ts src/starter.ts src/view-model.ts --dts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
