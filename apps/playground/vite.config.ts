@@ -6,6 +6,8 @@ import { salesAgent } from "./agent-server";
 export default defineConfig({
   plugins: [tailwindcss(), salesAgent()],
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
+  // Scan test pages too so loading ZUNO does not reload concurrent Playwright pages.
+  optimizeDeps: { entries: ["index.html", "*/index.html", "tests/*.html", "!dist/**"] },
   server: { port: 5183, strictPort: true },
   build: {
     rolldownOptions: {
