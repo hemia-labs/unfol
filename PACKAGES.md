@@ -9,12 +9,15 @@ From a clean checkout with Node 24, npm, pnpm 10.33.1 and tar installed, choose 
 ```sh
 pnpm install --frozen-lockfile
 pnpm build
+pnpm exec playwright install chromium
 pnpm test:packages ../unfol-sdk
 ```
 
 Use `pnpm pack` through this check. Running `npm pack` directly in a workspace package leaves source exports pointing at files outside the archive and can retain `workspace:*` dependencies. pnpm rewrites both for distribution.
 
-The check inspects the archives, installs them together in a temporary npm project without overrides and checks each package's compiled imports and declarations against its own dependencies. It also checks the dependency tree, typechecks a consumer and runs it with Node. npm downloads third-party dependencies as needed. The command only copies the tested archives to the destination after success. Omit the path to discard them, as CI does.
+The check installs the same five archives in two temporary npm projects without overrides. One uses React 18.2.0 and the other uses the starter's React 19 version. Each uses matching React DOM and type packages. npm downloads third-party dependencies as needed.
+
+For each project the check verifies the dependency tree, compiled imports and declarations, typechecks the consumers and runs the ESM example in Node. Chromium opens a small app at desktop and mobile widths to verify tooltip hover, popover placement and keyboard focus after dismissal. The command copies the archives to the destination only after both projects pass. Omit the path to discard them, as CI does.
 
 ## Install in a separate application
 
