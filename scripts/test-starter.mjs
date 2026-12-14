@@ -3,22 +3,79 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
-import { test } from "node:test";
+import { basename, delimiter, join } from "node:path";
+import { after, before, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium, expect } from "@playwright/test";
 
-test("a standalone app renders manual and generated JSON with one catalog", async t => {
-  const temporary = mkdtempSync(join(tmpdir(), "unfol-starter-test-"));
-  t.after(() => rmSync(temporary, { recursive: true, force: true }));
-  const app = join(temporary, "new app");
+const temporary = mkdtempSync(join(tmpdir(), "unfol-starter-test-"));
+const app = join(temporary, "new app");
+const cli = fileURLToPath(new URL("./create-app.mjs", import.meta.url));
+
+after(() => rmSync(temporary, { recursive: true, force: true }));
+before(() => {
   mkdirSync(app);
-  const cli = fileURLToPath(new URL("./create-app.mjs", import.meta.url));
   execFileSync(process.execPath, [cli, "."], { cwd: app });
+});
+
+function loadVite() {
+  const vite = createRequire(join(app, "package.json")).resolve("vite");
+  return import(pathToFileURL(vite));
+}
+
+test("a separate DOM host uses only the packed SDK and runs offline", async () => {
+  // Reuse the tarballs and build tool, but give the consumer its own dependency tree.
+  const cwd = join(temporary, "consumer");
+  mkdirSync(cwd);
+  const starter = JSON.parse(readFileSync(join(app, "package.json"), "utf8"));
+  const dependencies = {};
+  for (const name of ["@unfol/core", "@unfol/generator", "@unfol/runtime"]) {
+    const tarball = starter.dependencies[name].slice("file:".length);
+    dependencies[name] = `file:../${basename(app)}/${tarball}`;
+  }
+  const manifest = { private: true, type: "module", packageManager: starter.packageManager, dependencies };
+  writeFileSync(join(cwd, "package.json"), JSON.stringify(manifest));
+  writeFileSync(join(cwd, "pnpm-workspace.yaml"), `packages: ['.']\noverrides: ${JSON.stringify(dependencies)}\n`);
+  execFileSync("pnpm", ["install", "--ignore-scripts"], { cwd });
+  const tree = execFileSync("pnpm", ["list", "--prod", "--depth", "Infinity", "--json"], { cwd, encoding: "utf8" });
+  function checkDependencies({ dependencies, optionalDependencies }) {
+    for (const [name, child] of Object.entries({ ...dependencies, ...optionalDependencies })) {
+      assert.doesNotMatch(child.from ?? name, /^(?:@?fevex|react(?:-dom)?|@unfol\/(?:react|zuno))(?:\/|$)/);
+      checkDependencies(child);
+    }
+  }
+  checkDependencies(JSON.parse(tree)[0]);
+
+  const entry = join(cwd, "host.mjs");
+  copyFileSync(new URL("./fixtures/dom-host.mjs", import.meta.url), entry);
+  const { build } = await loadVite();
+  await build({
+    root: cwd, configFile: false, logLevel: "error",
+    build: { lib: { entry, formats: ["iife"], name: "Host", fileName: () => "host.js" } },
+  });
+
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ offline: true });
+    const requests = [];
+    page.on("request", request => requests.push(request.url()));
+    await page.setContent('<main id="app"></main>');
+    await page.addScriptTag({ path: join(cwd, "dist/host.js") });
+    expect(await page.evaluate(() => window.start())).toBe("INVALID_SPEC");
+    await page.getByRole("button", { name: "Solaris" }).click({ timeout: 3000 });
+    await page.evaluate(() => window.changeBook("Dune"));
+    await page.getByRole("button", { name: "Dune" }).click({ timeout: 3000 });
+    assert.deepEqual(await page.evaluate(() => window.reservations), ["Solaris", "Dune"]);
+    assert.deepEqual(requests, []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("a standalone app renders manual and generated JSON with one catalog", async () => {
   assert.throws(() => execFileSync(process.execPath, [cli, "."], { cwd: app, stdio: "pipe" }), /already contains files/);
 
-  const vite = createRequire(join(app, "package.json")).resolve("vite");
-  const { createServer } = await import(pathToFileURL(vite));
+  const { createServer } = await loadVite();
   const server = await createServer({ root: app, server: { host: "127.0.0.1", port: 0 }, logLevel: "error" });
   await server.listen();
   const browser = await chromium.launch();

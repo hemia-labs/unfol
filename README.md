@@ -658,15 +658,18 @@ UI specs accept JSON literals with finite numbers and plain objects. They allow 
 ## Development
 
 ```bash
-pnpm check:core-deps
+pnpm check:sdk-deps
 pnpm typecheck
 pnpm test
 pnpm build
 pnpm exec playwright install chromium
+pnpm test:starter
 pnpm test:e2e
 ```
 
-`@unfol/core` must work independently of React, Fevex, and the playground. After installing dependencies, run `pnpm check:core-deps` to check the core manifest, its installed production dependency tree, and source imports. CI runs the same check and reports the offending file or dependency chain.
+Run `pnpm check:sdk-deps` after installing dependencies. It checks every workspace under `packages/` for Fevex and playground dependencies in manifests, installed production trees and source imports. Core also excludes React and the React adapter. The previous `pnpm check:core-deps` command runs the expanded check.
+
+`pnpm test:starter` builds the standalone starter and a separate DOM consumer from local tarballs. The consumer installs only Core, Generator and Runtime as direct dependencies. In offline Chromium it validates a simulated model response, rejects an unknown component and dispatches a custom action before and after a data update. The starter also exercises React and ZUNO.
 
 Playwright opens the composition, order search, independent views, React, and keyed collection fixtures directly. Their tests live in [`e2e/`](e2e/).
 
