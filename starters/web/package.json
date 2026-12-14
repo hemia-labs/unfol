@@ -1,0 +1,21 @@
+{
+  "name": "unfol-app",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.33.1",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "dev": "vite",
+    "generate": "node generate.mjs",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "react": "19.2.8",
+    "react-dom": "19.2.8"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.3",
+    "tailwindcss": "4.3.3",
+    "vite": "8.4.0"
+  }
+}

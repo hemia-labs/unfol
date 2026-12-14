@@ -1,6 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
 export default defineConfig({
+  forbidOnly: !!process.env.CI,
   testDir: "./e2e",
   reporter: "list",
   use: {

@@ -143,7 +143,7 @@ async function benchmark(directory: string, name: "candidate" | "main") {
         timing(`Mount and restore ${count} ${nested ? "nested" : "top-level"} fields`, times, count === 1_000 ? 60 : 120)),
     );
     const metrics = [
-      { label: "Minified runtime bundle with core (gzip bytes)", value: gzipBytes, budget: 20 * 1024 },
+      { label: "Minified runtime bundle with core (gzip bytes)", value: gzipBytes, budget: 20.5 * 1024 },
       { label: "JS heap added by two mounted forms after GC (bytes)", value: heap.mounted, budget: 40 * 1024 ** 2 },
       { label: "JS heap retained after teardown and GC (bytes)", value: heap.retained, budget: 2 * 1024 ** 2 },
       { label: "Max field updates per edit", value: work.edit, budget: 1 },

@@ -1,12 +1,20 @@
 import * as v from "valibot";
 import type { CatalogVersion } from "./catalog";
+import type { CollectionQuery, QueryOperand } from "./collection-query";
 
-export { allowsEventAction, catalogEntry, matchesShape, recordsHaveFields,
-  type ActionContract, type Catalog, type CatalogVersion, type ComponentContract, type FieldConstraint, type PropContract, type Shape,
+export { allowsEventAction, catalogEntry, matchesShape, missingRequiredSource, recordFieldNames, recordsHaveFields, rejectsChild,
+  type ActionContract, type Catalog, type CatalogVersion, type ComponentContract, type FieldConstraint, type PropContract, type RequiredSource, type Shape,
 } from "./catalog";
 
+export { layoutContracts, layoutGuidance, type LayoutDiagnostic } from "./layout";
+export { createStarterCatalog, starterContracts } from "./starter";
+export { assertEditableIds, createViewEditor, type EditResult, type EditDiagnostic, type ViewChange, type ViewEdit } from "./view-editor";
 export { bindingPath, fieldTarget, fieldValue, replaceField, type BindingPath } from "./bindings";
 export { snapshotState } from "./snapshot";
+
+export { createQueryHost, planViewQueries, declaredValue, type QueryContract, type ViewQueryContract, type ViewQueryCatalog, type ViewQueryHandlers, type ViewQueries, type ViewQueryFactory } from "./queries";
+export type { CollectionCatalog, CollectionQuery, CollectionQueryExecutor, DataCollection, ResolvedCollectionQuery } from "./collection-query";
+export { executeInMemoryQuery } from "./in-memory-query";
 
 export const SUPPORTED_SCHEMA_VERSION = "1.2";
 
@@ -18,10 +26,24 @@ const objectConstructor = Function.prototype.toString.call(Object);
 export type UIAction = {
   status?: string;
   action: string;
+  patch?: StatePatch;
   args?: Record<string, { from: string }>;
+  setState?: { path: string; value: string | number | boolean };
 };
+export { localStateTarget } from "./bindings";
 
-export type Condition = { from: string; equals: string | number | boolean; negate?: boolean };
+export type Scalar = string | number | boolean;
+export type StatePatch = { scope?: "view"; set: Record<string, Scalar | { from: string }> };
+export type Comparison = { from: string; equals: Scalar; negate?: boolean };
+export type Condition = Comparison | { all: Condition[] } | { any: Condition[] };
+export { statePatchWrites, type StateWrite } from "./bindings";
+
+export function foldCondition<T>(condition: Condition, compare: (term: Comparison) => T, group: (op: "all" | "any", terms: T[]) => T): T {
+  if ("from" in condition) return compare(condition);
+  const op = "all" in condition ? "all" : "any";
+  const terms = "all" in condition ? condition.all : condition.any;
+  return group(op, terms.map(term => foldCondition(term, compare, group)));
+}
 
 export type UINode = {
   id?: string;
@@ -46,7 +68,10 @@ export function acceptsCatalog(version: string | undefined, catalog?: CatalogVer
   return !version || version === catalog?.version || !!catalog?.compatibleVersions?.includes(version);
 }
 
+export type ViewQuery = { query: string; args?: Record<string, QueryOperand> } | CollectionQuery;
+
 export type UISpec = {
+  queries?: ViewQuery[];
   catalogVersion?: string;
   schemaVersion: string;
   id?: string;
@@ -92,45 +117,100 @@ export function missingRequiredProp(node: UINode, declared?: Readonly<Record<str
   }
 }
 
+const text = v.custom<string>(value => typeof value === "string", "Expected a string.");
+function checkedText(check: (value: string) => boolean, message: string) {
+  return v.custom<string>(value => typeof value === "string" && check(value), message);
+}
+const nonempty = checkedText(value => value.length > 0, "Expected a nonempty string.");
+const unsupported = v.custom<never>(() => false, "Unsupported in this schema version.");
+const fields = v.record(text, v.custom<unknown>(() => true));
+
 function documentSchema(collections: boolean, composable = false) {
-  const route = composable ? v.string() : v.pipe(v.string(), v.check(
+  const route = composable ? text : checkedText(
     path => !path.startsWith("item.") && path.indexOf(".", path.indexOf(".") + 1) === -1,
     "Nested bindings require schema 1.2.",
-  ));
+  );
+  const scalar = v.custom<Scalar>(value => typeof value === "string" || typeof value === "number" || typeof value === "boolean", "Expected a string, number or boolean.");
+  const children = v.array(v.lazy((): v.GenericSchema<Condition> => condition));
+  const terms = v.lazy(value => Array.isArray(value) && value.length === 0 ? unsupported : children);
+  const comparison = v.object({ from: route, equals: scalar, negate: v.optional(v.custom<boolean>(value => typeof value === "boolean", "Expected a boolean.")) });
+  const all = v.strictObject({ all: terms });
+  const any = v.strictObject({ any: terms });
+  const condition: v.GenericSchema<Condition> = v.lazy(value => {
+    if (value && typeof value === "object") {
+      if (Object.hasOwn(value, "all")) return all;
+      if (Object.hasOwn(value, "any")) return any;
+    }
+    return comparison;
+  });
+  const from = v.strictObject({ from: route });
+  const operand = v.lazy(value => typeof value === "object" ? from : scalar);
+  const choice = <T extends string>(...options: T[]) =>
+    v.custom<T>(value => options.includes(value as T), `Expected one of: ${options.join(", ")}.`);
+  const projection = { field: nonempty, as: v.optional(nonempty) };
+  const sum = v.strictObject({ op: choice("sum"), field: nonempty, as: nonempty });
+  const count = v.strictObject({ op: choice("count"), as: nonempty });
+  const registered = v.strictObject({ query: nonempty, args: v.optional(v.record(text, operand)) });
+  const collectionQuery = v.strictObject({
+    name: nonempty,
+    collection: nonempty,
+    filters: v.optional(v.array(v.strictObject({
+      field: nonempty, op: choice("eq", "ne", "gt", "gte", "lt", "lte"), value: operand,
+    }))),
+    groupBy: v.optional(v.array(v.strictObject(projection))),
+    measures: v.optional(v.array(v.lazy(value => ownsValue(value, "op") === "count" ? count : sum))),
+    orderBy: v.optional(v.array(v.strictObject({ field: nonempty, direction: choice("asc", "desc") }))),
+    limit: v.optional(v.custom<number>(value => Number.isSafeInteger(value) && (value as number) > 0, "Expected a positive integer.")),
+  });
+  const query: v.GenericSchema<ViewQuery> = v.lazy(value =>
+    value && typeof value === "object" && Object.hasOwn(value, "collection") ? collectionQuery : registered);
+  const collectionRoute = composable ? /^(data|item)(\.[^.]+)+$/ : /^data\.[^.]+$/;
   const ActionSchema = v.object({
-    status: v.optional(composable ? v.pipe(v.string(), v.regex(/^[^.]+$/)) : v.never()),
-    action: v.string(),
-    args: v.optional(v.record(v.string(), v.object({ from: route }))),
+    status: v.optional(composable ? checkedText(name => name.length > 0 && !name.includes("."), "Expected a state key.") : unsupported),
+    action: text,
+    args: v.optional(v.record(text, v.object({ from: route }))),
+    patch: v.optional(composable ? v.strictObject({
+      scope: v.optional(v.custom<"view">(scope => scope === "view")),
+      set: v.record(text, operand),
+    }) : unsupported),
+    setState: v.optional(composable ? v.strictObject({
+      path: text, value: scalar,
+    }) : unsupported),
   });
   const node: v.GenericSchema<UINode> = v.object({
-    id: v.optional(composable ? v.pipe(v.string(), v.minLength(1)) : v.never()),
-    type: v.string(),
-    props: v.optional(v.record(v.string(), v.unknown())),
-    conditions: v.optional(composable ? v.record(v.string(), v.object({
-      from: route, equals: v.union([v.string(), v.number(), v.boolean()]), negate: v.optional(v.boolean()),
-    })) : v.never()),
-    bind: v.optional(v.record(v.string(), route)),
-    on: v.optional(v.record(v.string(), ActionSchema)),
+    id: v.optional(composable ? nonempty : unsupported),
+    type: text,
+    props: v.optional(fields),
+    conditions: v.optional(composable ? v.record(text, condition) : unsupported),
+    bind: v.optional(v.record(text, route)),
+    on: v.optional(v.record(text, ActionSchema)),
     children: v.optional(v.array(v.lazy(() => node))),
     repeat: v.optional(collections ? v.object({
-      from: v.pipe(v.string(), v.regex(composable ? /^(data|item)(\.[^.]+)+$/ : /^data\.[^.]+$/)),
-      key: v.pipe(v.string(), v.minLength(1)),
-      state: v.optional(v.record(v.string(), v.unknown())),
+      from: checkedText(path => collectionRoute.test(path), "Expected a collection path."),
+      key: nonempty,
+      state: v.optional(fields),
       template: v.lazy(() => node),
-    }) : v.never()),
+    }) : unsupported),
   });
   return v.object({
-    schemaVersion: v.string(),
-    catalogVersion: v.optional(composable ? v.pipe(v.string(), v.minLength(1)) : v.never()),
-    id: v.optional(v.string()),
-    state: v.optional(v.record(v.string(), v.unknown())),
+    queries: v.optional(composable ? v.array(query) : unsupported),
+    schemaVersion: text,
+    catalogVersion: v.optional(composable ? nonempty : unsupported),
+    id: v.optional(text),
+    state: v.optional(fields),
     root: node,
   });
 }
 
-const legacySchema = documentSchema(false);
-const collectionSchema = documentSchema(true);
-const currentSchema = documentSchema(true, true);
+function ownsValue(value: unknown, key: string): unknown {
+  return value && typeof value === "object" ? Object.getOwnPropertyDescriptor(value, key)?.value : undefined;
+}
+
+const versions = new Map([
+  ["1.0", documentSchema(false)],
+  ["1.1", documentSchema(true)],
+  [SUPPORTED_SCHEMA_VERSION, documentSchema(true, true)],
+]);
 
 /** Validates a UI spec. The schema version check lives only here. */
 export function validateSpec(input: unknown): ValidateResult {
@@ -153,7 +233,8 @@ function validateDocument(input: object): ValidateResult {
   const problem = checkDocument(input);
   if (problem) return fail("", problem.reference, problem.message);
 
-  if (schemaVersion !== "1.0" && schemaVersion !== "1.1" && schemaVersion !== SUPPORTED_SCHEMA_VERSION) {
+  const schema = versions.get(schemaVersion);
+  if (!schema) {
     return {
       ok: false,
       diagnostic: {
@@ -165,7 +246,7 @@ function validateDocument(input: object): ValidateResult {
     };
   }
 
-  const result = v.safeParse(schemaVersion === "1.0" ? legacySchema : schemaVersion === "1.1" ? collectionSchema : currentSchema, input, { abortEarly: true });
+  const result = v.safeParse(schema, input, { abortEarly: true });
   if (!result.success) {
     const issue = result.issues[0]!;
     const path = issue.path
@@ -176,8 +257,8 @@ function validateDocument(input: object): ValidateResult {
   }
 
   if (schemaVersion === "1.2") {
-    const duplicate = duplicateNodeId(result.output.root, "root");
-    if (duplicate) return fail(duplicate, undefined, "Sibling node IDs must be unique.");
+    const problem = checkNode(result.output.root, "root");
+    if (problem) return problem;
   }
   return { ok: true, spec: result.output };
 }
@@ -192,7 +273,7 @@ export function migrateSpec(input: unknown, options: {
 }): MigrationResult {
   const saved = validateSpec(input);
   if (!saved.ok) return saved;
-  if (options.to !== "1.0" && options.to !== "1.1" && options.to !== SUPPORTED_SCHEMA_VERSION) {
+  if (!versions.has(options.to)) {
     return migrationFailure("UNSUPPORTED_SCHEMA_VERSION", "schemaVersion", options.to,
       `Unsupported target schemaVersion "${options.to}".`);
   }
@@ -300,16 +381,22 @@ function errorText(error: unknown): string {
   }
 }
 
-function duplicateNodeId(node: UINode, path: string): string | undefined {
+function checkNode(node: UINode, path: string): Extract<ValidateResult, { ok: false }> | undefined {
+  for (const [event, handler] of Object.entries(node.on ?? {})) {
+    if (handler.patch && (handler.action !== "state.patch" || handler.args || handler.status !== undefined ||
+        handler.setState || !Object.keys(handler.patch.set).length)) {
+      return fail(`${path}.on.${event}`, undefined, "Invalid state.patch handler.");
+    }
+  }
   const seen = new Set<string>();
   for (const [index, child] of (node.children ?? []).entries()) {
     const childPath = `${path}.children[${index}]`;
-    if (child.id && seen.has(child.id)) return `${childPath}.id`;
+    if (child.id && seen.has(child.id)) return fail(`${childPath}.id`, undefined, "Sibling node IDs must be unique.");
     if (child.id) seen.add(child.id);
-    const duplicate = duplicateNodeId(child, childPath);
-    if (duplicate) return duplicate;
+    const problem = checkNode(child, childPath);
+    if (problem) return problem;
   }
-  if (node.repeat) return duplicateNodeId(node.repeat.template, `${path}.repeat.template`);
+  if (node.repeat) return checkNode(node.repeat.template, `${path}.repeat.template`);
 }
 
 function checkDocument(input: object): Pick<Diagnostic, "reference" | "message"> | undefined {
@@ -383,6 +470,6 @@ export function isPlainObject(value: object): boolean {
     && Function.prototype.toString.call(constructor) === objectConstructor;
 }
 
-function fail(path: string, reference: string | undefined, message: string): ValidateResult {
+function fail(path: string, reference: string | undefined, message: string): Extract<ValidateResult, { ok: false }> {
   return { ok: false, diagnostic: { code: "INVALID_SPEC", path, reference, message } };
 }

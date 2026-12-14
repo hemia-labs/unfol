@@ -1,3 +1,4 @@
+import { createQueryHost } from "@unfol/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { captureFocus, revisionState } from "./view-model";
 import {
@@ -154,6 +155,78 @@ function typeQuery(input: HTMLInputElement, query: string): void {
   input.value = query;
   input.dispatchEvent(new Event("input"));
 }
+
+it("refreshes registered reads once per filter patch and isolates late results across revisions and unmount", async () => {
+  const calls: { args: Record<string, unknown>; signal: AbortSignal; finish(value: unknown): void }[] = [];
+  const catalog = { queries: { lookup: { description: "Search", args: { term: { type: "string" }, page: { type: "number" } },
+    initial: "", result: { type: "string" }, output: "answer" } } } as const;
+  const queries = createQueryHost({ lookup: (args, { signal }) =>
+    new Promise(resolve => calls.push({ args, signal, finish: resolve })) });
+  const runtime = createUnfol({ components: { Stack, Button, Input }, queries, catalog });
+  const container = document.createElement("div");
+  const querySpec: UISpec = {
+    schemaVersion: "1.2", id: "search", state: { filters: { term: "a" }, page: 4, note: "" },
+    queries: [{ query: "lookup", args: { term: { from: "state.filters.term" }, page: { from: "state.page" } } }],
+    root: { type: "Stack", children: [
+      { type: "Input", props: { label: "" }, bind: { value: "state.note" } },
+      { type: "Button", bind: { text: "data.answerStatus" }, on: { press: { action: "state.patch", patch: {
+        set: { "state.filters.term": "b", "state.page": 1 },
+      } } } },
+      { type: "Button", bind: { text: "data.answer" } },
+    ] },
+  };
+  const view = runtime.mount(container, querySpec);
+  const buttons = container.querySelectorAll("button");
+  typeQuery(container.querySelector("input")!, "draft");
+  expect(calls.map(call => call.args)).toEqual([{ term: "a", page: 4 }]);
+  buttons[0]!.click();
+  buttons[0]!.click();
+  expect(calls.map(call => call.args)).toEqual([{ term: "a", page: 4 }, { term: "b", page: 1 }]);
+  expect(calls[0]!.signal.aborted).toBe(true);
+  expect(buttons[0]!.textContent).toBe("loading");
+  expect(() => view.updateSpec({ ...querySpec, queries: [{ query: "missing" }] })).toThrow("unknown query");
+  calls[1]!.finish("latest");
+  calls[0]!.finish("obsolete");
+  await Promise.resolve();
+  expect(container.textContent).toBe("readylatest");
+  view.updateSpec(querySpec);
+  expect(calls).toHaveLength(3);
+  calls[2]!.finish(123);
+  await Promise.resolve();
+  expect(container.textContent).toBe("error");
+  expect(() => view.updateData({ answer: "external" })).toThrow("read-only");
+  view.updateSpec(querySpec);
+  view.unmount();
+  expect(calls[3]!.signal.aborted).toBe(true);
+  calls[3]!.finish("late");
+  await Promise.resolve();
+  expect(container.textContent).toBe("");
+  const reopened = runtime.mount(container, querySpec);
+  calls[4]!.signal.addEventListener("abort", () => container.querySelector("button")!.click());
+  reopened.unmount();
+  expect(calls).toHaveLength(5);
+});
+
+it("writes only the current repeat row and leaves the view state intact", () => {
+  const runtime = createUnfol({ components: { Stack, Input, Button } });
+  const container = document.createElement("div");
+  document.body.append(container);
+  runtime.mount(container, {
+    schemaVersion: "1.2", state: { value: "filter" }, root: { type: "Stack", children: [
+      { type: "Input", bind: { value: "state.value" } },
+      { type: "Stack", repeat: { from: "data.records", key: "id", state: { value: "closed" }, template: {
+        type: "Stack", children: [
+          { type: "Input", bind: { value: "state.value" } },
+          { type: "Button", props: { text: "Open" }, on: {
+            press: { action: "state.set", setState: { path: "state.value", value: "open" } },
+          } },
+        ],
+      } } },
+    ] },
+  }, { data: { records: [{ id: "a" }, { id: "b" }] } });
+  container.querySelector("button")!.click();
+  expect(Array.from(container.querySelectorAll("input"), input => input.value)).toEqual(["filter", "open", "closed"]);
+});
 
 beforeEach(() => {
   document.body.innerHTML = "";
@@ -2136,4 +2209,42 @@ it("calls an action method with its registration as the receiver", () => {
   });
   host.querySelector("button")!.click();
   expect(action.calls).toBe(1);
+});
+
+it("copies the current keyed row into one view-state commit and rolls back a rejected batch", () => {
+  const paints: unknown[][] = [];
+  const onError = vi.fn();
+  const Summary = defineComponent({
+    props: { first: { type: "string" }, second: { type: "string", values: ["initial", "A", "B"] }, disabled: { type: "boolean" } },
+    mount({ props }) {
+      const element = document.createElement("output");
+      const update = (next: Record<string, unknown>) => { paints.push([next.first, next.second, next.disabled]); };
+      update(props);
+      return { element, update };
+    },
+  });
+  const runtime = createUnfol({ components: { Stack, Button, Summary } }, { onError });
+  const target = document.createElement("main");
+  const view = runtime.mount(target, {
+    schemaVersion: "1.2", state: { first: "initial", second: "initial" }, root: { type: "Stack", children: [
+      { type: "Summary", bind: { first: "state.first", second: "state.second" }, conditions: { disabled: { any: [
+        { from: "state.first", equals: "A" }, { all: [{ from: "state.first", equals: "B" }, { from: "state.second", equals: "B" }] },
+      ] } } },
+      { type: "Stack", repeat: { from: "data.rows", key: "id", template: { type: "Button", bind: { text: "item.id" }, on: {
+        press: { action: "state.patch", patch: { scope: "view", set: { "state.first": { from: "item.id" }, "state.second": { from: "item.value" } } } },
+      } } } },
+      { type: "Button", props: { text: "swap" }, on: { press: { action: "state.patch", patch: { set: {
+        "state.first": { from: "state.second" }, "state.second": { from: "state.first" },
+      } } } } },
+    ] },
+  }, { data: { rows: [{ id: "A", value: "B" }, { id: "B", value: "invalid" }] } });
+  const [a, b, swap] = target.querySelectorAll("button");
+  a!.click();
+  swap!.click();
+  b!.click();
+  expect(onError).toHaveBeenCalledTimes(1);
+  expect(paints).toEqual([["initial", "initial", false], ["A", "B", true], ["B", "A", false]]);
+  view.updateData({ rows: [{ id: "B", value: "B" }, { id: "A", value: "A" }] });
+  b!.click();
+  expect(paints.at(-1)).toEqual(["B", "B", true]);
 });

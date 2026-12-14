@@ -1,0 +1,20 @@
+@import "@unfol/zuno/theme.css";
+@import "tailwindcss";
+@import "@unfol/zuno/styles.css";
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans), system-ui, sans-serif;
+}
+main {
+  max-inline-size: 64rem;
+  margin-inline: auto;
+  padding: clamp(1rem, 5vw, 4rem);
+}
+#diagnostic {
+  margin-block-end: 1rem;
+  color: var(--destructive);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

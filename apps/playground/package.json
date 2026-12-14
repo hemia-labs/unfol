@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@base-ui/react": "1.8.0",
+    "@unfol/core": "workspace:*",
     "@unfol/react": "workspace:*",
     "@unfol/runtime": "workspace:*",
     "clsx": "2.1.1",
@@ -23,6 +24,7 @@
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "@unfol/generator": "workspace:*",
+    "@unfol/zuno": "workspace:*",
     "tailwindcss": "4.3.3",
     "typescript": "^5.9.3",
     "vite": "^8.4.0"

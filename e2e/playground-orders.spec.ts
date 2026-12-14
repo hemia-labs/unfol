@@ -1,10 +1,10 @@
 import { expect, test } from "@playwright/test";
 
-test("opens Orders by default and links only the two public examples", async ({ page }) => {
+test("opens Orders by default and links the public examples", async ({ page }) => {
   await page.goto("/");
   await expect(page).toHaveURL("/orders/");
   const navigation = page.getByRole("navigation", { name: "Playground examples" });
-  const examples = ["Orders", "ERP Review with Fevex"];
+  const examples = ["Orders", "Agent workspace", "ERP Review with Fevex"];
   await expect(navigation.getByRole("link")).toHaveText(examples);
   await expect(navigation.getByRole("link", { name: "Orders", exact: true })).toHaveAttribute("aria-current", "page");
 
@@ -12,6 +12,11 @@ test("opens Orders by default and links only the two public examples", async ({ 
   await expect(page).toHaveURL("/erp-review/");
   await expect(navigation.getByRole("link")).toHaveText(examples);
   await expect(navigation.getByRole("link", { name: "ERP Review with Fevex" })).toHaveAttribute("aria-current", "page");
+
+  await navigation.getByRole("link", { name: "Agent workspace" }).click();
+  await expect(page).toHaveURL("/agent/");
+  await expect(navigation.getByRole("link")).toHaveText(examples);
+  await expect(navigation.getByRole("link", { name: "Agent workspace" })).toHaveAttribute("aria-current", "page");
 
   await navigation.getByRole("link", { name: "Orders" }).click();
   await expect(page).toHaveURL("/orders/");
