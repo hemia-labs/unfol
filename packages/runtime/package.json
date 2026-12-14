@@ -1,8 +1,13 @@
 {
   "name": "@unfol/runtime",
-  "version": "0.0.0",
+  "version": "0.1.0-alpha.0",
+  "description": "DOM renderer, bindings and action dispatch for Unfol views.",
   "license": "MIT",
-  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hemia-labs/unfol.git",
+    "directory": "packages/runtime"
+  },
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
@@ -11,6 +16,8 @@
     "./view-model": "./src/view-model.ts"
   },
   "publishConfig": {
+    "access": "public",
+    "tag": "next",
     "exports": {
       ".": { "types": "./dist/index.d.mts", "import": "./dist/index.mjs" },
       "./layout": { "types": "./dist/layout.d.mts", "import": "./dist/layout.mjs" },

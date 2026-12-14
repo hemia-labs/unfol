@@ -29,6 +29,7 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      - run: pnpm test:packages
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:starter
       - run: pnpm test:e2e

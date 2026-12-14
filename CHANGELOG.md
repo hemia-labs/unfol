@@ -6,6 +6,8 @@ This file records user-facing changes to Unfol. The project is in development an
 
 ### Added
 
+- The five SDK packages now have matching prerelease versions. After a build, `pnpm test:packages` checks the tarballs in a standalone npm project. The [package guide](PACKAGES.md) covers local installation and the release process.
+
 - The standalone starter and playground agent can use OpenAI Responses or Anthropic Messages through `UNFOL_PROVIDER` and `UNFOL_MODEL`. Codex CLI remains the default. New apps exclude local `.env` and `.env.*` files from the template and ignore them in Git.
 
 - Schema 1.2 adds nested bindings, conditional boolean props and opt-in action status with idempotency keys.

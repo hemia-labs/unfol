@@ -1,8 +1,13 @@
 {
   "name": "@unfol/zuno",
-  "version": "0.0.0",
+  "version": "0.1.0-alpha.0",
+  "description": "ZUNO component contracts, React implementations and styles for Unfol.",
   "license": "MIT",
-  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hemia-labs/unfol.git",
+    "directory": "packages/zuno"
+  },
   "type": "module",
   "exports": {
     ".": "./src/index.tsx",
@@ -11,6 +16,8 @@
     "./theme.css": "./theme.css"
   },
   "publishConfig": {
+    "access": "public",
+    "tag": "next",
     "exports": {
       ".": {
         "types": "./dist/index.d.mts",

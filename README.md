@@ -19,7 +19,7 @@ An agent can [generate a view spec from a prompt](#generate-a-view), and the Unf
 
 ## Status
 
-The web runtime is an early prototype. It supports nested components, state and data bindings, registered actions, data patches, and independent view lifecycles. The first-party Generator validates model proposals against a host catalog. The Fevex playground can save those specs as artifacts and reopen interactive dashboards from chat history. The packages are currently distributed through workspace builds and local tarballs.
+The web runtime is an early prototype. It supports nested components, state and data bindings, registered actions, data patches, and independent view lifecycles. The first-party Generator validates model proposals against a host catalog. The Fevex playground can save those specs as artifacts and reopen interactive dashboards from chat history. The SDK is available as workspace builds and [local npm tarballs](PACKAGES.md). The first public npm release is pending.
 
 ## Quick start
 
@@ -678,12 +678,15 @@ pnpm check:sdk-deps
 pnpm typecheck
 pnpm test
 pnpm build
+pnpm test:packages
 pnpm exec playwright install chromium
 pnpm test:starter
 pnpm test:e2e
 ```
 
 Run `pnpm check:sdk-deps` after installing dependencies. It checks every workspace under `packages/` for Fevex and playground dependencies in manifests, installed production trees and source imports. Core also excludes React and the React adapter. The previous `pnpm check:core-deps` command runs the expanded check.
+
+After `pnpm build`, `pnpm test:packages` checks the five archives, installs them with npm outside the workspace and runs a strict TypeScript and ESM consumer. See the [package guide](PACKAGES.md) to keep the verified archives and install them in another app.
 
 `pnpm test:starter` builds the standalone starter and a separate DOM consumer from local tarballs. The consumer installs only Core, Generator and Runtime as direct dependencies. In offline Chromium it validates a simulated model response, rejects an unknown component and dispatches a custom action before and after a data update. The starter also exercises React and ZUNO.
 
