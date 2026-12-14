@@ -624,7 +624,9 @@ are distributed under the [ZUNO MIT license](apps/playground/ZUNO-LICENSE).
 
 To run the Chromium acceptance suite against the two checkouts, run `pnpm test:e2e:fevex` from Unfol after installing Chromium. Set `FEVEX_REPO` if the Fevex checkout is elsewhere. The suite starts the Fevex demos and the Unfol playground with temporary data and deterministic model gateways. It covers the dashboard and the two-operator ERP flow, including recovery after a failed confirmation and zero model calls when the saved tool is used.
 
-GitHub Actions pins the [Fevex revision in the workflow](.github/workflows/ci.yml) and requires passing results for both creating a data view and editing it from chat. To run the same acceptance check locally, check out that Fevex revision and run `CI=true pnpm test:e2e:fevex --reporter=list,./e2e-fevex/required-flows-reporter.ts`. The suite uses no API keys.
+The [Fevex integration workflow](.github/workflows/fevex.yml) runs separately on pushes to `main`. To check a branch before merging, select **Actions → Fevex integration → Run workflow** and choose that branch. Both creating a data view and editing it from chat must pass.
+
+To run the same acceptance check locally, install dependencies in the Fevex checkout at the revision pinned in that workflow. Set `FEVEX_REPO` to the checkout path and run `CI=true pnpm test:e2e:fevex --reporter=list,./e2e-fevex/required-flows-reporter.ts`. The suite uses no API keys.
 
 ## Repository layout
 
@@ -657,6 +659,8 @@ UI specs accept JSON literals with finite numbers and plain objects. They allow 
 
 ## Development
 
+The [SDK CI workflow](.github/workflows/ci.yml) runs on pull requests and pushes to `main`. Its verification and benchmark jobs run with just the Unfol checkout, Node, pnpm and Chromium. You can run the same checks without Bun, a Fevex checkout or a running Fevex API.
+
 ```bash
 pnpm check:sdk-deps
 pnpm typecheck
@@ -685,7 +689,7 @@ For SDK browser tests, GitHub Actions uploads the failed tests' traces in the `p
 
 Run `pnpm exec playwright install chromium` once, then run
 `pnpm benchmark:runtime`. The **Runtime benchmark** job runs in parallel
-with `verify` and **Fevex acceptance**. It uses the same command on Ubuntu
+with `verify`. It uses the same command on Ubuntu
 24.04 with the Node and Playwright versions pinned in the repository.
 
 The benchmark uses the native DOM runtime in headless Chromium:
