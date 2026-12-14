@@ -35,7 +35,7 @@ pnpm dev
 
 From an already empty directory you can also run `node /path/to/unfol/scripts/create-app.mjs .`. Open the printed development URL and edit `view.json`. The browser validates your JSON against the project's catalog and previews it on save. Try typing in the scratchpad and clearing it. The scaffold includes local SDK tarballs, a lockfile and ZUNO components, so the resulting project works independently of this checkout and Fevex.
 
-For a new UI from a real agent, install [Codex CLI](https://developers.openai.com/codex/cli/), run `codex login` and use a second terminal in your new project:
+To generate a view, choose a [model provider](#choose-a-model-provider). The default uses [Codex CLI](https://developers.openai.com/codex/cli/). After `codex login`, run this in a second terminal in your new project.
 
 ```sh
 pnpm generate "Build a conference signup with a name field, a session selector and a notes area."
@@ -110,12 +110,24 @@ Try the [standalone library example](starters/web/README.md#try-reactive-queries
 
 Set `required: true` on a prop contract in the Generator catalog and the host component registry when a component needs that prop to render. A literal in `props` or a valid entry in `bind` satisfies the requirement. The Generator also checks supplied table columns against literal rows, state rows, or the declared shape of host data.
 
+### Choose a model provider
+
+The standalone starter and the playground agent share [Node adapters](starters/web/providers.mjs). Choose a provider in the shell that launches the command. The examples use the same catalog and validation path. No provider packages or keys are needed to render an existing view.
+
+| Provider | Setup | Start the playground from the repository root |
+| --- | --- | --- |
+| Codex CLI (default) | Install the CLI and run `codex login` | `pnpm dev` |
+| [OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/methods/create/) | Export `OPENAI_API_KEY` | `UNFOL_PROVIDER=openai UNFOL_MODEL=gpt-5-mini pnpm dev` |
+| [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) | Export `ANTHROPIC_API_KEY` | `UNFOL_PROVIDER=anthropic UNFOL_MODEL=claude-sonnet-4-6 pnpm dev` |
+
+Use a model available to your account. OpenAI requires a model that supports JSON mode. Restart the local server to switch providers. In a [generated project](starters/web/README.md#generate-a-new-view), use the same variables with `pnpm generate`. Keep credentials in the Node process environment. Never use a `VITE_` prefix for keys or put them in the view or host data.
+
 ### Generate from catalogs and registered queries
 
-Sign in to Codex CLI with `codex login`, run `pnpm dev` and open the [Agent workspace](http://localhost:5183/agent/).
+Start the playground with your chosen provider and open the [Agent workspace](http://localhost:5183/agent/).
 Ask for “Just the total for Norte in MXN” or “Compare the branches in a monthly table with a branch selector”.
-The local playground server sends the request and catalog to Codex. The model chooses the components and declares the sales query in JSON. Unfol validates the proposal and the host supplies the sample totals. Changing a generated filter runs the query locally.
-Describe a follow-up edit to the current view, or choose **start a new view** for another request. Generation requires the local server and its Codex session.
+The local playground server sends the prompt and contract to the configured provider. Follow-up edits can include the current specification. The model chooses the components and declares the sales query in JSON. Unfol validates the proposal and the host supplies the sample totals. Changing a generated filter runs the query locally.
+Describe a follow-up edit to the current view, or choose **start a new view** for another request. Only the server selects the provider and model. A failed request never switches providers automatically.
 
 - `createStarterCatalog({ components, actions })` starts with `Section`,
   `Stack`, `Grid`, `Table`, `BarChart`, `Metric`, `Filter`, `TextField`

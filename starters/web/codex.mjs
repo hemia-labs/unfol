@@ -2,20 +2,17 @@ import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { modelInput } from "./model-input.mjs";
 
 /**
  * @param {{ prompt: string, schema: object }} contract
  * @param {AbortSignal} [signal]
  */
-export async function completeWithCodex({ prompt, schema }, signal) {
+export async function completeWithCodex(contract, signal) {
   const cwd = await mkdtemp(join(tmpdir(), "unfol-agent-"));
   const output = join(cwd, "answer.json");
   try {
-    const input = [
-      "Return only the requested JSON object. Do not use tools or write files.",
-      prompt,
-      JSON.stringify(schema),
-    ].join("\n");
+    const input = modelInput(contract);
     await new Promise((resolve, reject) => {
       const proc = execFile("codex", [
         "exec", "--ephemeral", "--ignore-user-config", "--sandbox", "read-only",

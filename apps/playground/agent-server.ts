@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
-import { completeWithCodex } from "../../starters/web/codex.mjs";
+import { completeWithProvider, ProviderError } from "../../starters/web/providers.mjs";
 
 const loopback = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 
@@ -37,12 +37,14 @@ async function compose(req: IncomingMessage, res: ServerResponse) {
         !contract.schema || typeof contract.schema !== "object" || Array.isArray(contract.schema)) {
       return fail(400, "Expected a prompt and a JSON Schema.");
     }
-    const answer = await completeWithCodex(contract, controller.signal);
+    const answer = await completeWithProvider(contract, controller.signal);
     try { JSON.parse(answer); }
     catch { return fail(502, "The model returned invalid JSON. Try again."); }
     res.end(answer);
-  } catch {
-    if (!controller.signal.aborted) fail(502, "Codex could not complete the request. Check that Codex CLI is installed and signed in, then try again.");
+  } catch (error) {
+    if (!controller.signal.aborted) fail(502, error instanceof ProviderError
+      ? error.message
+      : "Generation failed. Check the provider settings and sign-in on the playground server.");
   }
 }
 
