@@ -16,15 +16,18 @@
     "check:core-deps": "pnpm check:sdk-deps",
     "check:sdk-deps": "node scripts/check-sdk-deps.mjs",
     "typecheck": "tsc && pnpm -r --if-present typecheck",
-    "test": "node --test scripts/test-sdk-deps.mjs scripts/test-providers.mjs && pnpm -r --if-present test",
+    "test": "node --test scripts/test-sdk-deps.mjs scripts/test-providers.mjs scripts/test-release.mjs && pnpm -r --if-present test",
     "test:packages": "node scripts/test-packages.mjs",
     "test:starter": "node --test scripts/test-starter.mjs",
     "test:e2e": "playwright test",
     "benchmark:runtime": "node benchmarks/runtime.ts",
     "prepare:fevex": "node scripts/prepare-fevex.mjs",
-    "test:e2e:fevex": "node scripts/test-fevex.mjs"
+    "test:e2e:fevex": "node scripts/test-fevex.mjs",
+    "changeset": "changeset",
+    "ci:version": "changeset version && pnpm install --lockfile-only --ignore-scripts"
   },
   "devDependencies": {
+    "@changesets/cli": "3.2.0",
     "@playwright/test": "^1.65.1",
     "@types/node": "^24.19.4",
     "typescript": "^5.9.3"

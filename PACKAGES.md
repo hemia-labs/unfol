@@ -1,6 +1,6 @@
 # Installing and releasing the Unfol SDK
 
-The first candidate is `0.1.0-alpha.0`. It is available from local builds. The registry release is pending. All five packages use the same version, independently of the JSON schema version. They provide ESM and TypeScript declarations. Use an ESM project with TypeScript module resolution set to `NodeNext` or `Bundler`.
+Check the [release history](https://github.com/hemia-labs/unfol/releases) and `npm view @unfol/core dist-tags` for availability. You can always test a local build. All five packages use the same version, independently of the JSON schema version. They provide ESM and TypeScript declarations. Use an ESM project with TypeScript module resolution set to `NodeNext` or `Bundler`.
 
 ## Build a set of tarballs
 
@@ -17,7 +17,7 @@ Use `pnpm pack` through this check. Running `npm pack` directly in a workspace p
 
 The check installs the same five archives in two temporary npm projects without overrides. One uses React 18.2.0 and the other uses the starter's React 19 version. Each uses matching React DOM and type packages. npm downloads third-party dependencies as needed.
 
-For each project the check verifies the dependency tree, compiled imports and declarations, typechecks the consumers and runs the ESM example in Node. Chromium opens a small app at desktop and mobile widths to verify tooltip hover, popover placement and keyboard focus after dismissal. The command copies the archives to the destination only after both projects pass. Omit the path to discard them, as CI does.
+For each project the check verifies the dependency tree, compiled imports and declarations, typechecks the consumers and runs the ESM example in Node. Chromium opens a small app at desktop and mobile widths to verify tooltip hover, popover placement and keyboard focus after dismissal. The command copies the archives to the destination only after both projects pass. Omit the path to discard them. Main builds retain the tested archives as the `npm-release` artifact for 14 days.
 
 ## Install in a separate application
 
@@ -55,10 +55,31 @@ if (!result.ok) throw new Error(result.message);
 console.log(result.spec.root.type); // Metric
 ```
 
-## Maintainer checklist for a future release
+## Automated releases
 
-1. Confirm write access to the `@unfol` scope and availability of all five package names and versions on the intended npm registry. Confirm the release version, distribution tag and changelog. Keep the workspace root, playground and starter private.
-2. Update the five versions together. Keep internal references as `workspace:*` in source. Use `next` for this prerelease. Review the tag before any stable release.
-3. Run the [development checks](README.md#development) and build the tarballs above from the reviewed commit. Inspect the packed manifests, licenses, README files and contents. Preserve this exact set and record the commit and checksums.
-4. Only after release approval, publish each verified archive from outside the workspace with `npm publish <archive.tgz> --registry=https://registry.npmjs.org/ --access public --tag next`. Start with Core, then Generator, Runtime, React and ZUNO. Wait for each version to resolve before continuing. Publishing from a source directory would bypass the tested pnpm packaging step.
-5. Verify registry versions, integrity and tags. Repeat the clean consumer check using the exact registry versions in place of the tarballs. Record the release separately from the merge. If a version was already published, compare its integrity before resuming. Use a new version for corrections.
+Run `pnpm changeset` for SDK changes and select each directly changed package. Commit the new note under `.changeset/`. The fixed group versions all five packages together. Keep the internal references at `workspace:*`. Changesets manages alpha counters and package changelogs. Files under `.changeset/pre/` have already been consumed.
+
+1. After a source PR reaches `main`, [Package releases](.github/workflows/publish-packages.yml) runs CI. The Hemia app creates or updates the draft `chore: release packages (alpha)` on `changeset-release/main`. Review the versions, notes, test results and exact internal dependencies.
+2. Merging that PR consumes the changesets. Only a complete version and changelog batch with no unrelated edits can publish. A manual run on `main` only rehearses. Merging while disabled consumes the notes without publishing. Enabling later requires a new version PR.
+3. With publication enabled, the `npm` job uses GitHub OIDC and the exact tested archives. It checks all five registry entries before writing. It publishes Core, Generator, Runtime, React and ZUNO in order with public access and tag `next`. The workflow accepts alpha versions only. Review the tag policy before leaving prerelease mode.
+4. After npm confirms each SHA-512 integrity and tag, a separate job runs `pnpm test:packages --registry` against those exact versions on React 18 and 19. GitHub then records one prerelease for the SDK under `v<version>`.
+
+For a local rehearsal, build and test as above and run `node scripts/release.mjs dry-run ../unfol-sdk`. For a partial publication, inspect the registry and rerun failed jobs from the original workflow while the artifact is available. Matching versions are skipped. A different integrity, unexpected tag or newer release stops publication. Use a new version for changed content.
+
+### First publication and activation
+
+Keep the repository variable `ENABLE_NPM_PUBLISH=false` until the npm setup is complete. Install `hemia-ci` on Unfol with contents and pull requests write access. Grant the repository access to the organization variable `RELEASE_APP_CLIENT_ID` and secret `RELEASE_APP_PRIVATE_KEY`. Restrict the GitHub environment `npm` to the branch `main`.
+
+Before merging the first version PR, sign in with 2FA and confirm write access to the `@unfol` scope. Check each name and existing version. For missing packages, use the reviewed `0.1.0-alpha.0` archives from the main workflow, outside the workspace. Publish each missing archive with `npm publish <archive.tgz> --ignore-scripts --registry=https://registry.npmjs.org/ --access public --tag next` in the order above. Verify version, tag and integrity against the rehearsal before proceeding. Run the registry checks from the same commit.
+
+Configure [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/) on every package. Allow direct publication only. With npm 11.15.0, review each connection and complete the requested 2FA challenges.
+
+```sh
+for package in core generator runtime react zuno; do
+  npm trust github "@unfol/$package" --repo=hemia-labs/unfol \
+    --file=publish-packages.yml --env=npm --allow-publish || break
+  npm trust list "@unfol/$package" || break
+done
+```
+
+Set `ENABLE_NPM_PUBLISH=true` only after verifying all five connections. Merge the reviewed version PR in time for the first successful OIDC publication within npm's two-day activation window. No npm token is needed in GitHub.

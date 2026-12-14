@@ -671,7 +671,7 @@ UI specs accept JSON literals with finite numbers and plain objects. They allow 
 
 ## Development
 
-The [SDK CI workflow](.github/workflows/ci.yml) runs on pull requests and pushes to `main`. Its verification and benchmark jobs run with just the Unfol checkout, Node, pnpm and Chromium. You can run the same checks without Bun, a Fevex checkout or a running Fevex API.
+The [SDK CI workflow](.github/workflows/ci.yml) runs on pull requests and is called by [Package releases](.github/workflows/publish-packages.yml) on pushes to `main`. Its verification and benchmark jobs run with just the Unfol checkout, Node, pnpm and Chromium. You can run the same checks without Bun, a Fevex checkout or a running Fevex API.
 
 ```bash
 pnpm check:sdk-deps
