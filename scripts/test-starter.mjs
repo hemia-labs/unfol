@@ -76,6 +76,8 @@ test("the shipped CLI switches providers without changing catalogs or replacing 
   const file = join(app, "view.json");
   const original = readFileSync(file, "utf8");
   t.after(() => writeFileSync(file, original));
+  const ignore = readFileSync(join(app, ".gitignore"), "utf8").split("\n");
+  assert.ok(ignore.includes(".env") && ignore.includes(".env.*"));
   const mock = new URL("./fixtures/provider-http.mjs", import.meta.url).href;
   for (const provider of ["openai", "anthropic"]) {
     function generate(text) {
@@ -141,7 +143,10 @@ const fs = require("node:fs");
 const prompt = fs.readFileSync(0, "utf8");
 if (!prompt.includes("Visual catalog:") || !prompt.includes('"Textarea"')) process.exit(1);
 const output = process.argv[process.argv.indexOf("--output-last-message") + 1];
-if (process.env.UNFOL_TEST_FAIL) process.exit(1);
+if (process.env.UNFOL_TEST_FAIL) {
+  console.error("private CLI diagnostic");
+  process.exit(1);
+}
 if (process.env.UNFOL_TEST_EDIT) fs.writeFileSync(process.env.UNFOL_TEST_EDIT, "manual edit");
 fs.writeFileSync(output, process.env.UNFOL_TEST_RESPONSE);
 `, { mode: 0o755 });
@@ -156,7 +161,11 @@ fs.writeFileSync(output, process.env.UNFOL_TEST_RESPONSE);
     }
     writeFileSync(file, original);
     assert.throws(() => generate(invalid), /INVALID_SPEC/);
-    assert.throws(() => generate(manual, { UNFOL_TEST_FAIL: "1" }), /MODEL_ERROR/);
+    assert.throws(() => generate(manual, { UNFOL_TEST_FAIL: "1" }), error => {
+      assert.match(error.message, /MODEL_ERROR/);
+      assert.doesNotMatch(error.message, /private CLI diagnostic/);
+      return true;
+    });
     assert.equal(readFileSync(file, "utf8"), original);
     assert.throws(() => generate(manual, { UNFOL_TEST_EDIT: file }), /view.json changed/);
     assert.equal(readFileSync(file, "utf8"), "manual edit");

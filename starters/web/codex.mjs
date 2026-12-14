@@ -18,9 +18,11 @@ export async function completeWithCodex(contract, signal) {
         "exec", "--ephemeral", "--ignore-user-config", "--sandbox", "read-only",
         "--disable", "shell_tool", "-c", 'web_search="disabled"',
         "--skip-git-repo-check", "--output-last-message", output, "-",
-      ], { cwd, signal, timeout: 180_000 }, (error, _stdout, stderr) => {
+      ], { cwd, signal, timeout: 180_000 }, error => {
         if (error?.code === "ENOENT") return reject(new Error("Install Codex CLI and run codex login to generate a view."));
-        if (error) return reject(new Error(stderr.trim().slice(-1200) || error.message));
+        if (signal?.aborted) return reject(signal.reason);
+        // CLI diagnostics can include the prompt and private provider details.
+        if (error) return reject(new Error("Codex CLI could not generate a view. Check your login and try again."));
         resolve();
       });
       proc.stdin.on("error", error => { if (error.code !== "EPIPE") reject(error); });

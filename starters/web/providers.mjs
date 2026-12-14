@@ -34,9 +34,14 @@ async function post(url, headers, body, signal) {
 }
 
 function textFrom(blocks, type) {
-  const text = blocks.filter(block => block?.type === type && typeof block.text === "string")
-    .map(block => block.text).join("");
-  if (!text?.trim()) throw new ProviderError("The model returned no text.");
+  let text = "";
+  for (const block of blocks) {
+    if (typeof block?.type !== "string") throw new ProviderError("The model returned an invalid content block.");
+    if (block.type !== type) continue;
+    if (typeof block.text !== "string") throw new ProviderError("The model returned an invalid text block.");
+    text += block.text;
+  }
+  if (!text.trim()) throw new ProviderError("The model returned no text.");
   return text;
 }
 
@@ -49,8 +54,15 @@ async function openai(model, input, signal) {
   if (result?.status !== "completed" || !Array.isArray(result.output)) {
     throw new ProviderError("OpenAI did not complete the response.");
   }
-  const blocks = result.output.flatMap(item => item?.type === "message" && Array.isArray(item.content) ? item.content : []);
-  if (blocks.some(block => block?.type === "refusal")) throw new ProviderError("OpenAI declined the request.");
+  const blocks = [];
+  for (const item of result.output) {
+    if (item?.type !== "message" || item.phase === "commentary") continue;
+    if ((item.status !== undefined && item.status !== "completed") || !Array.isArray(item.content)) {
+      throw new ProviderError("OpenAI did not complete the message.");
+    }
+    if (item.content.some(block => block?.type === "refusal")) throw new ProviderError("OpenAI declined the request.");
+    blocks.push(...item.content);
+  }
   return textFrom(blocks, "output_text");
 }
 

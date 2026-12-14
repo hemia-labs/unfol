@@ -25,6 +25,37 @@ test("unknown providers and incomplete configuration fail before sending data", 
   assert.equal(send.mock.callCount(), 0);
 });
 
+test("OpenAI uses the final answer without commentary or reasoning", async t => {
+  Object.assign(process.env, config);
+  const progress = { type: "message", phase: "commentary", content: [{ type: "output_text", text: "Working..." }] };
+  const output = [progress, { type: "reasoning" }, {
+    type: "message", phase: "final_answer", status: "completed",
+    content: [{ type: "output_text", text: '{"ok":' }, { type: "output_text", text: "true}" }],
+  }];
+  t.mock.method(globalThis, "fetch", async () => Response.json({ status: "completed", output }));
+  assert.equal(await completeWithProvider(contract), '{"ok":true}');
+  output.pop();
+  await assert.rejects(completeWithProvider(contract), /no text/);
+});
+
+test("an incomplete message cannot produce a usable OpenAI answer", async t => {
+  Object.assign(process.env, config);
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    status: "completed",
+    output: [{ type: "message", status: "incomplete", content: [{ type: "output_text", text: "{}" }] }],
+  }));
+  await assert.rejects(completeWithProvider(contract), /did not complete/);
+});
+
+test("malformed text blocks cannot be silently dropped from a proposal", async t => {
+  Object.assign(process.env, config, { UNFOL_PROVIDER: "anthropic" });
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    stop_reason: "end_turn",
+    content: [{ type: "text", text: "{" }, { type: "text", text: null }, { type: "text", text: "}" }],
+  }));
+  await assert.rejects(completeWithProvider(contract), /invalid text/);
+});
+
 test("truncated, refused and empty outputs never become views", async t => {
   let reply;
   t.mock.method(globalThis, "fetch", async () => Response.json(reply));
